@@ -1,0 +1,11 @@
+{
+    .id = "mosaic.sandbox.render"
+    .version = "0.1.0"
+    .entry = "mods/render/main.tess"
+    .deps = [
+        { .id = "mosaic.sandbox.gameplay", .version_req = "^0.1.0", .optional = false }
+    ]
+    .provides = []
+    .requested_caps = ["kit.ecs", "kit.ecs.slab", "kit.events", "kit.time", "mosaic.render"]
+    .assets = []
+}

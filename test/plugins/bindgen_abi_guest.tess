@@ -1,0 +1,57 @@
+;;; Wasm32 guest fixture exercising `tess bindgen --lang=tess <abi.json>` across:
+;;; - `flat_mem` (2-field `Pair` struct passed/returned in Wasm registers)
+;;; - `indirect_mem` + `sret` (6-field `BigRec` struct passed via Memory 0 + hidden `sret`)
+;;; - Memory-0 `slice<default, u8>` (`ptr 'Constant slice U8` arg staged into scratch)
+;;; - Imported `'Ecs` zero-copy `slice<ecs, Pair>`
+;;; - Wasm EH `Unwind` error tag (`__tag_BadInput`)
+
+Ecs = external "kit"/"ecs" [/attr/minPages 1, /attr/maxPages 1024] Region
+
+public BadInput = /ctrl/Unwind I32
+
+public Pair = newtype struct {
+    .a: F32
+    .b: F32
+}
+
+public BigRec = newtype struct {
+    .x0: F32
+    .x1: F32
+    .x2: F32
+    .x3: F32
+    .x4: F32
+    .x5: F32
+}
+
+public add_pair = fun p: Pair, scale: F32 -> Pair.
+    Pair{ .a = p.a * scale, .b = p.b * scale }
+
+public transform_big = fun r: BigRec, bias: F32 -> BigRec.
+    BigRec{
+        .x0 = r.x0 + bias
+        .x1 = r.x1 + bias
+        .x2 = r.x2 + bias
+        .x3 = r.x3 + bias
+        .x4 = r.x4 + bias
+        .x5 = r.x5 + bias
+    }
+
+public hash_bytes = fun s: ptr 'Constant slice U8 -> U32.
+    acc = local U32 0
+    i = local USize 0
+    while i < s.len.
+        acc <- acc + /instr/castWrap U32 s[i]
+        i <- i + 1
+    acc
+
+public scale_ecs_pairs = fun items: ptr Ecs slice Pair, factor: F32 -> U32 with [/mem/ReadWrite Ecs].
+    i = local USize 0
+    while i < items.len.
+        cur = items[i]
+        items[i] <- Pair{ .a = cur.a * factor, .b = cur.b * factor }
+        i <- i + 1
+    /instr/castWrap U32 items.len
+
+public checked_div = fun a: I32, b: I32 -> I32 with [BadInput].
+    when b == 0. unwind (I32 -1)
+    a / b

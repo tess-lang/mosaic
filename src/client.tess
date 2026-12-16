@@ -1,0 +1,138 @@
+;;; Main entry point for realtime Mosaic clients: manages `/kit/window/GlfwRuntime` (vendored GLFW 3.4),
+;;; Vulkan Instance, Device, Gpu, primary Window/SwapChain, and per-frame CommandBuffers in strict
+;;; dependency order.
+
+KW = /kit/window
+
+public Client = newtype struct {
+    .inst: opt ptr 'C ~/gpu/inst/Instance = null
+    .device: opt ptr 'C ~/gpu/device/Device = null
+    .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
+    .main_window: opt ptr 'C ~/window/Window = null
+    .cmd0: opt ptr 'C ~/gpu/cmd/CommandBuffer = null
+    .cmd1: opt ptr 'C ~/gpu/cmd/CommandBuffer = null
+    .glfw: KW/GlfwRuntime = KW/GlfwRuntime{}
+} with
+    init = fun config: ~/api/Config -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /thread/Affinity 'Main
+        /host/Interop
+        /ctrl/Err
+    ].
+        self_loc = local Self{ .../refl/defaults }
+        unwind defer self_loc.deinit ()
+
+        req_plat : KW/WindowPlatform = if config.render_doc_compat. .x11 else .any
+        self_loc.glfw <- KW/GlfwRuntime.initWithPlatform req_plat
+
+        /ctrl/assert 'VulkanUnsupported ((@self_loc.glfw).vulkanSupported ()).
+            "GLFW reported Vulkan is not supported"
+
+        ext_sl = (@self_loc.glfw).requiredVulkanExtensions ()
+
+        inst_ptr = /mem/createZeroed 'C ~/gpu/inst/Instance
+        self_loc.inst <- inst_ptr
+        inst_ptr.* <- ~/gpu/inst/Instance.init
+            config.validation
+            config.application_name
+            config.application_version
+            ext_sl
+
+        win_ptr = /mem/createZeroed 'C ~/window/Window
+        self_loc.main_window <- win_ptr
+        win_ptr.* <- ~/window/Window.beginPreinit inst_ptr config.main_window
+
+        dev_ptr = /mem/createZeroed 'C ~/gpu/device/Device
+        self_loc.device <- dev_ptr
+        dev_ptr.* <- ~/gpu/device/Device.init inst_ptr (val win_ptr.surface)
+
+        gpu_ptr = /mem/createZeroed 'C ~/gpu/gpu/Gpu
+        self_loc.gpu <- gpu_ptr
+        gpu_ptr.* <- ~/gpu/gpu/Gpu.init dev_ptr
+
+        win_ptr.finalizePreinit gpu_ptr
+
+        c0_ptr = /mem/createZeroed 'C ~/gpu/cmd/CommandBuffer
+        self_loc.cmd0 <- c0_ptr
+        c0_ptr.* <- ~/gpu/cmd/CommandBuffer.init gpu_ptr
+
+        c1_ptr = /mem/createZeroed 'C ~/gpu/cmd/CommandBuffer
+        self_loc.cmd1 <- c1_ptr
+        c1_ptr.* <- ~/gpu/cmd/CommandBuffer.init gpu_ptr
+
+        self_loc
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        when self.gpu is val g.
+            g.waitDeviceIdle () catch ()
+
+        when self.cmd1 is val c1.
+            c1.deinit () catch ()
+            /mem/destroy c1
+            self.cmd1 <- null
+
+        when self.cmd0 is val c0.
+            c0.deinit () catch ()
+            /mem/destroy c0
+            self.cmd0 <- null
+
+        when self.main_window is val mw.
+            mw.swap_chain.deinit ()
+            match self.inst.
+                null => mw.deinit ()
+                val ip => mw.destroyPreinit ip
+            /mem/destroy mw
+            self.main_window <- null
+
+        when self.gpu is val g.
+            g.deinit ()
+            /mem/destroy g
+            self.gpu <- null
+
+        when self.device is val d.
+            d.deinit ()
+            /mem/destroy d
+            self.device <- null
+
+        when self.inst is val ip.
+            ip.deinit ()
+            /mem/destroy ip
+            self.inst <- null
+
+        (@self.glfw).deinit ()
+
+    pollEvents = fun self: ptr $R Self -> () with [
+        /mem/Read R
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.glfw).pollEvents ()
+
+    getCommandBuffer = fun
+        self: ptr $R Self
+        frame_id: ~/frame/FrameId
+    -> ptr 'C ~/gpu/cmd/CommandBuffer with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        cmd_opt = if frame_id == 0. self.cmd0 else self.cmd1
+        cmd = cmd_opt orelse /ctrl/fail 'InvalidState "Client command buffer uninitialized"
+        cmd.reset ()
+        cmd
+
+    validationErrors = fun self: ptr $R Self -> U32 with [/mem/Read R, /mem/Read 'C].
+        when self.inst is val ip.
+            return ip.validationErrors ()
+        0
+
+    platform = fun self: ptr $R Self -> KW/WindowPlatform with [/mem/Read R].
+        (@self.glfw).activePlatform ()

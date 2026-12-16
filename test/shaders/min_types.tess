@@ -1,0 +1,19 @@
+;;; shared host, guest, and shader data layouts for mosaic's minimal bindless quad pipeline
+
+public Vertex = struct [/attr/scalar] {
+    .pos: vec 2 F32
+    .uv: vec 2 F32
+    .color: vec 3 F32
+    .img: /mosaic/gpu/shader_types/ImageHandle
+    .samp: /mosaic/gpu/shader_types/SamplerHandle
+}
+
+public DynamicData = struct [/attr/scalar] {
+    .offset: vec 2 F32
+    .time: F32
+}
+
+public PushConstants = struct [/attr/scalar] {
+    .vbo: /mosaic/gpu/shader_types/DeviceBuf Vertex
+    .dyn_data: /mosaic/gpu/shader_types/DevicePtr DynamicData
+}

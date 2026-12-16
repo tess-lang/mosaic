@@ -1,0 +1,769 @@
+;;; Vulkan 1.3 dynamic-rendering graphics Pipeline abstraction:
+;;; - Low-level `RawPipeline` (with arbitrary SPIR-V entry-point names)
+;;; - Statically push-constant-typed `Pipeline PC` validated against `.tess-spv.json`
+;;; - Live dev-time mtime-polled `HotPipeline PC` with rollback on reload errors
+
+public PipelineKind = enum {
+    .p2d
+    .p3d
+    .compute
+}
+
+public PipelineDimensions = enum {
+    .d2d
+    .d3d
+}
+
+public ReloadStatus = enum {
+    .unchanged
+    .reloaded
+    .failed
+}
+
+defaultStencilOp = fun () -> ~/ffi/vk/VkStencilOpState.
+    keep: ~/ffi/vk/VkStencilOp = ~/ffi/vk/VK_STENCIL_OP_KEEP
+    ~/ffi/vk/VkStencilOpState{
+        .failOp = keep
+        .passOp = keep
+        .depthFailOp = keep
+        .compareOp = ~/ffi/vk/VK_COMPARE_OP_NEVER
+        .compareMask = 0
+        .writeMask = 0
+        .reference = 0
+    }
+
+depthStencilState2D = fun () -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+    st = defaultStencilOp ()
+    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
+        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        .pNext = null
+        .flags = 0
+        .depthTestEnable = ~/ffi/vk/VK_FALSE
+        .depthWriteEnable = ~/ffi/vk/VK_FALSE
+        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_ALWAYS
+        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
+        .stencilTestEnable = ~/ffi/vk/VK_FALSE
+        .front = st
+        .back = st
+        .minDepthBounds = 0.0
+        .maxDepthBounds = 1.0
+    }
+
+depthStencilState3D = fun () -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+    st = defaultStencilOp ()
+    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
+        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        .pNext = null
+        .flags = 0
+        .depthTestEnable = ~/ffi/vk/VK_TRUE
+        .depthWriteEnable = ~/ffi/vk/VK_TRUE
+        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_LESS
+        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
+        .stencilTestEnable = ~/ffi/vk/VK_FALSE
+        .front = st
+        .back = st
+        .minDepthBounds = 0.0
+        .maxDepthBounds = 1.0
+    }
+
+PushConstantList = /mem/ArrayList 'C ~/ffi/vk/VkPushConstantRange
+
+;;; Low-level untyped Vulkan graphics pipeline (used internally by `Pipeline PC` and `CommandBuffer`).
+public RawPipeline = newtype struct {
+    .kind: PipelineKind = .p2d
+    .handle: ~/ffi/vk/VkPipeline = null
+    .layout: ~/ffi/vk/VkPipelineLayout = null
+    .push_constants: PushConstantList = PushConstantList.empty
+} with
+    graphicsWithEntries = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        vertex_mod: ~/gpu/gpu/ShaderModule
+        vertex_entry: /c/CStr
+        fragment_mod: ~/gpu/gpu/ShaderModule
+        fragment_entry: /c/CStr
+        dimensions: PipelineDimensions
+        format: ~/ffi/vk/VkFormat
+        samples: ~/gpu/util/SampleCount
+        push_constants: ptr $RP slice ~/ffi/vk/VkPushConstantRange
+    -> Self with [
+        /mem/Read RG
+        /mem/Read RP
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        dev = gpu.deviceHandle ()
+        /ctrl/assert 'InvalidState (dev != null). "Gpu missing device handle"
+
+        kind: PipelineKind = match dimensions.
+            .d2d => .p2d
+            .d3d => .p3d
+
+        ds_state = local (match dimensions.
+            .d2d => depthStencilState2D ()
+            .d3d => depthStencilState3D ())
+
+        pc_list = local PushConstantList.empty
+        layout = local ~/ffi/vk/VkPipelineLayout null
+        unwind defer do
+            when layout != null. ~/ffi/vk/vkDestroyPipelineLayout dev layout null
+            pc_list.deinit ()
+
+        pc_list.appendSlice push_constants
+        pc_sl = pc_list.slice ()
+
+        dl = local gpu.descriptor_layout
+        plci = local ~/ffi/vk/VkPipelineLayoutCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .setLayoutCount = 1
+            .pSetLayouts = ~/util/asCPtr @dl
+            .pushConstantRangeCount = /instr/castWrap U32 pc_sl.len
+            .pPushConstantRanges = if pc_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPushConstantRange) pc_sl.ptr else null
+        }
+
+        rc_pl = ~/ffi/vk/vkCreatePipelineLayout dev (~/util/asCPtr @plci) null (~/util/asCPtr @layout)
+        ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout failed"
+
+        color_fmt = local format
+        rendering_ci = local ~/ffi/vk/VkPipelineRenderingCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
+            .pNext = null
+            .viewMask = 0
+            .colorAttachmentCount = 1
+            .pColorAttachmentFormats = ~/util/asCPtr @color_fmt
+            .depthAttachmentFormat = ~/ffi/vk/VK_FORMAT_UNDEFINED
+            .stencilAttachmentFormat = ~/ffi/vk/VK_FORMAT_UNDEFINED
+        }
+
+        input_asm = local ~/ffi/vk/VkPipelineInputAssemblyStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .topology = ~/ffi/vk/VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+            .primitiveRestartEnable = ~/ffi/vk/VK_FALSE
+        }
+
+        vertex_input = local ~/ffi/vk/VkPipelineVertexInputStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .vertexBindingDescriptionCount = 0
+            .pVertexBindingDescriptions = null
+            .vertexAttributeDescriptionCount = 0
+            .pVertexAttributeDescriptions = null
+        }
+
+        dyn_states = local [
+            U32 ~/ffi/vk/VK_DYNAMIC_STATE_VIEWPORT
+            U32 ~/ffi/vk/VK_DYNAMIC_STATE_SCISSOR
+        ]
+        dyn_state_ci = local ~/ffi/vk/VkPipelineDynamicStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .dynamicStateCount = 2
+            .pDynamicStates = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDynamicState) @dyn_states
+        }
+
+        viewport_state = local ~/ffi/vk/VkPipelineViewportStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .viewportCount = 1
+            .pViewports = null
+            .scissorCount = 1
+            .pScissors = null
+        }
+
+        raster_state = local ~/ffi/vk/VkPipelineRasterizationStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .depthClampEnable = ~/ffi/vk/VK_FALSE
+            .rasterizerDiscardEnable = ~/ffi/vk/VK_FALSE
+            .polygonMode = ~/ffi/vk/VK_POLYGON_MODE_FILL
+            .cullMode = ~/ffi/vk/VK_CULL_MODE_BACK_BIT
+            .frontFace = ~/ffi/vk/VK_FRONT_FACE_COUNTER_CLOCKWISE
+            .depthBiasEnable = ~/ffi/vk/VK_FALSE
+            .depthBiasConstantFactor = 0.0
+            .depthBiasClamp = 0.0
+            .depthBiasSlopeFactor = 0.0
+            .lineWidth = 1.0
+        }
+
+        msaa_state = local ~/gpu/util/sampleCountCreateInfo samples
+
+        rgba_mask = ~/ffi/vk/VK_COLOR_COMPONENT_R_BIT
+            bor ~/ffi/vk/VK_COLOR_COMPONENT_G_BIT
+            bor ~/ffi/vk/VK_COLOR_COMPONENT_B_BIT
+            bor ~/ffi/vk/VK_COLOR_COMPONENT_A_BIT
+
+        blend_att = local ~/ffi/vk/VkPipelineColorBlendAttachmentState{
+            .blendEnable = ~/ffi/vk/VK_TRUE
+            .srcColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .colorBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .srcAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .alphaBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .colorWriteMask = rgba_mask
+        }
+
+        blend_state = local ~/ffi/vk/VkPipelineColorBlendStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .logicOpEnable = ~/ffi/vk/VK_FALSE
+            .logicOp = ~/ffi/vk/VK_LOGIC_OP_COPY
+            .attachmentCount = 1
+            .pAttachments = ~/util/asCPtr @blend_att
+            .blendConstants = [0.0, 0.0, 0.0, 0.0]
+        }
+
+        stages = local [
+            ~/ffi/vk/VkPipelineShaderStageCreateInfo{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
+                .pNext = null
+                .flags = 0
+                .stage = ~/ffi/vk/VK_SHADER_STAGE_VERTEX_BIT
+                .module = vertex_mod.handle
+                .pName = vertex_entry
+                .pSpecializationInfo = null
+            }
+            ~/ffi/vk/VkPipelineShaderStageCreateInfo{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
+                .pNext = null
+                .flags = 0
+                .stage = ~/ffi/vk/VK_SHADER_STAGE_FRAGMENT_BIT
+                .module = fragment_mod.handle
+                .pName = fragment_entry
+                .pSpecializationInfo = null
+            }
+        ]
+
+        gpci = local ~/ffi/vk/VkGraphicsPipelineCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO
+            .pNext = ~/util/asCOpaque @rendering_ci
+            .flags = 0
+            .stageCount = 2
+            .pStages = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPipelineShaderStageCreateInfo) @stages
+            .pVertexInputState = ~/util/asCPtr @vertex_input
+            .pInputAssemblyState = ~/util/asCPtr @input_asm
+            .pTessellationState = null
+            .pViewportState = ~/util/asCPtr @viewport_state
+            .pRasterizationState = ~/util/asCPtr @raster_state
+            .pMultisampleState = ~/util/asCPtr @msaa_state
+            .pDepthStencilState = ~/util/asCPtr @ds_state
+            .pColorBlendState = ~/util/asCPtr @blend_state
+            .pDynamicState = ~/util/asCPtr @dyn_state_ci
+            .layout = layout
+            .renderPass = null
+            .subpass = 0
+            .basePipelineHandle = null
+            .basePipelineIndex = -1
+        }
+
+        pipe = local ~/ffi/vk/VkPipeline null
+        rc_gp = ~/ffi/vk/vkCreateGraphicsPipelines
+            dev
+            null
+            1
+            (~/util/asCPtr @gpci)
+            null
+            (~/util/asCPtr @pipe)
+        ~/gpu/util/checkVk rc_gp "vkCreateGraphicsPipelines failed"
+
+        Self{
+            .kind = kind
+            .handle = pipe
+            .layout = layout
+            .push_constants = pc_list
+        }
+
+    graphics = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        vertex_mod: ~/gpu/gpu/ShaderModule
+        fragment_mod: ~/gpu/gpu/ShaderModule
+        dimensions: PipelineDimensions
+        format: ~/ffi/vk/VkFormat
+        samples: ~/gpu/util/SampleCount
+        push_constants: ptr $RP slice ~/ffi/vk/VkPushConstantRange
+    -> Self with [
+        /mem/Read RG
+        /mem/Read RP
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        entry_main = ~/util/cStr "main"
+        graphicsWithEntries gpu vertex_mod entry_main fragment_mod entry_main dimensions format samples push_constants
+
+    ;;; Create a Vulkan compute pipeline bound to Mosaic's global bindless descriptor set layout.
+    compute = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        compute_mod: ~/gpu/gpu/ShaderModule
+        compute_entry: /c/CStr
+        push_constants: ptr $RP slice ~/ffi/vk/VkPushConstantRange
+    -> Self with [
+        /mem/Read RG
+        /mem/Read RP
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        dev = gpu.deviceHandle ()
+        /ctrl/assert 'InvalidState (dev != null). "Gpu missing device handle"
+
+        pc_list = local PushConstantList.empty
+        layout = local ~/ffi/vk/VkPipelineLayout null
+        unwind defer do
+            when layout != null. ~/ffi/vk/vkDestroyPipelineLayout dev layout null
+            pc_list.deinit ()
+
+        pc_list.appendSlice push_constants
+        pc_sl = pc_list.slice ()
+
+        dl = local gpu.descriptor_layout
+        plci = local ~/ffi/vk/VkPipelineLayoutCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .setLayoutCount = 1
+            .pSetLayouts = ~/util/asCPtr @dl
+            .pushConstantRangeCount = /instr/castWrap U32 pc_sl.len
+            .pPushConstantRanges = if pc_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPushConstantRange) pc_sl.ptr else null
+        }
+        rc_pl = ~/ffi/vk/vkCreatePipelineLayout dev (~/util/asCPtr @plci) null (~/util/asCPtr @layout)
+        ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout (compute) failed"
+
+        cpci = local ~/ffi/vk/VkComputePipelineCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .stage = ~/ffi/vk/VkPipelineShaderStageCreateInfo{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
+                .pNext = null
+                .flags = 0
+                .stage = ~/ffi/vk/VK_SHADER_STAGE_COMPUTE_BIT
+                .module = compute_mod.handle
+                .pName = compute_entry
+                .pSpecializationInfo = null
+            }
+            .layout = layout
+            .basePipelineHandle = null
+            .basePipelineIndex = -1
+        }
+        pipe = local ~/ffi/vk/VkPipeline null
+        rc_cp = ~/ffi/vk/vkCreateComputePipelines dev null 1 (~/util/asCPtr @cpci) null (~/util/asCPtr @pipe)
+        ~/gpu/util/checkVk rc_cp "vkCreateComputePipelines failed"
+
+        Self{
+            .kind = .compute
+            .handle = pipe
+            .layout = layout
+            .push_constants = pc_list
+        }
+
+    deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
+        /mem/ReadWrite R
+        /mem/Read RG
+        /mem/Read 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        dev = gpu.deviceHandle ()
+        when dev != null.
+            when self.handle != null.
+                ~/ffi/vk/vkDestroyPipeline dev self.handle null
+                self.handle <- null
+            when self.layout != null.
+                ~/ffi/vk/vkDestroyPipelineLayout dev self.layout null
+                self.layout <- null
+        self.push_constants.deinit ()
+
+    getPushConstantRange = fun self: ptr $R Self, idx: U32 -> ~/ffi/vk/VkPushConstantRange with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        self.push_constants.get (/instr/castWrap USize idx) catch (/ctrl/fail 'OutOfBounds "push constant range index out of bounds")
+
+;;; Statically push-constant-typed graphics `Pipeline PC`.
+;;; Validates `PC`'s exact size, alignment, and `/refl/layoutHash` against `.tess-spv.json`.
+public Pipeline = fun PC: Type -> Type.
+    newtype struct {
+        .raw: RawPipeline = RawPipeline{ .../refl/defaults }
+    } with
+        ;;; Build a typed graphics pipeline from a multi-stage `ShaderProgram`,
+        ;;; validating stages, push-constant size/align/layout_hash, and deriving ranges automatically.
+        fromProgram = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            program: ptr $RP ~/gpu/shader/ShaderProgram
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+        -> Self with [
+            /mem/Read RG
+            /mem/Read RP
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            pc_size = /instr/castWrap U32 (/refl/sizeOf PC)
+            pc_align = /instr/castWrap U32 (USize (/refl/alignOf PC))
+            pc_hash = /refl/layoutHash PC
+            mf = @program.manifest
+            /ctrl/assert 'ShaderManifestMismatch (mf.has_vertex and mf.has_fragment).
+                "graphics pipeline requires both vertex and fragment stages in .tess-spv.json"
+
+            v_entry = mf.vertEntryCStr ()
+            f_entry = mf.fragEntryCStr ()
+            vk_fmt = ~/gpu/types/formatToVk format
+
+            if pc_size == 0.
+                /ctrl/assert 'ShaderManifestMismatch (not mf.has_push_constant or mf.push_constant_size == 0).
+                    "shader manifest expects push constants but Pipeline PC is zero-sized"
+                empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
+                empty_sl = (@empty_arr)[0 ..< 0]
+                raw = RawPipeline.graphicsWithEntries
+                    gpu
+                    program.module
+                    v_entry
+                    program.module
+                    f_entry
+                    dimensions
+                    vk_fmt
+                    samples
+                    empty_sl
+                Self{ .raw = raw }
+            else do
+                /ctrl/assert 'ShaderManifestMismatch mf.has_push_constant.
+                    "Pipeline PC expects push constants but .tess-spv.json declares none"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_size == pc_size).
+                    "push constant byte size mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_align == pc_align).
+                    "push constant alignment mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_layout_hash == pc_hash).
+                    "push constant layout_hash mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (not mf.push_constant_stages.isEmpty ()).
+                    "push constant stage mask is empty in .tess-spv.json"
+
+                pc_range = ~/ffi/vk/VkPushConstantRange{
+                    .stageFlags = mf.push_constant_stages.toVk ()
+                    .offset = mf.push_constant_offset
+                    .size = pc_size
+                }
+                pc_arr = local [pc_range]
+                pc_sl = (@pc_arr)[0 ..< 1]
+                raw = RawPipeline.graphicsWithEntries
+                    gpu
+                    program.module
+                    v_entry
+                    program.module
+                    f_entry
+                    dimensions
+                    vk_fmt
+                    samples
+                    pc_sl
+                Self{ .raw = raw }
+
+        ;;; Build a typed graphics pipeline directly from an inline `/gpu/ShaderBlob`
+        ;;; without any disk I/O or JSON parsing.
+        fromBlob = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            blob: /gpu/ShaderBlob
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+        -> Self with [
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
+            defer prog.deinit gpu
+            fromProgram gpu @prog dimensions format samples
+
+        ;;; Build a typed graphics pipeline from separate vertex/fragment modules with explicit stage flags.
+        graphics = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            vertex_mod: ~/gpu/gpu/ShaderModule
+            fragment_mod: ~/gpu/gpu/ShaderModule
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+            pc_stages: ~/gpu/types/ShaderStageFlags
+        -> Self with [/mem/Read RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+            pc_size = /instr/castWrap U32 (/refl/sizeOf PC)
+            vk_fmt = ~/gpu/types/formatToVk format
+            if pc_size == 0.
+                empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
+                empty_sl = (@empty_arr)[0 ..< 0]
+                raw = RawPipeline.graphics gpu vertex_mod fragment_mod dimensions vk_fmt samples empty_sl
+                Self{ .raw = raw }
+            else do
+                pc_range = ~/ffi/vk/VkPushConstantRange{
+                    .stageFlags = pc_stages.toVk ()
+                    .offset = 0
+                    .size = pc_size
+                }
+                pc_arr = local [pc_range]
+                pc_sl = (@pc_arr)[0 ..< 1]
+                raw = RawPipeline.graphics gpu vertex_mod fragment_mod dimensions vk_fmt samples pc_sl
+                Self{ .raw = raw }
+
+        deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/Read 'C
+            /mem/Alloc 'C
+            /host/Interop
+        ].
+            self.raw.deinit gpu
+
+;;; Live mtime-polled hot-reloadable graphics pipeline (`HotPipeline PC`).
+;;; Watches `.spv` + `.tess-spv.json` via ambient `/fs/FsRead 'C` and `/time/Clock`,
+;;; keeping the last valid pipeline active if a reload fails.
+public HotPipeline = fun PC: Type -> Type.
+    newtype struct {
+        .program: ~/gpu/shader/ShaderProgram = ~/gpu/shader/ShaderProgram{ .../refl/defaults }
+        .active: Pipeline PC = (Pipeline PC){ .../refl/defaults }
+        .spv_path: /fs/PathBuf = /fs/PathBuf.empty
+        .manifest_path: /fs/PathBuf = /fs/PathBuf.empty
+        .last_spv_mtime_ns: I128 = 0
+        .last_manifest_mtime_ns: I128 = 0
+        .check_interval: /time/Duration = /time/Duration.fromMs 250
+        .last_check: /time/Instant = /time/Instant.fromNs 0
+        .dimensions: PipelineDimensions = .d2d
+        .format: ~/gpu/types/Format = .unknown
+        .samples: ~/gpu/util/SampleCount = .s1
+        .reload_count: U32 = 0
+        .is_disk_watched: Bool = false
+    } with
+        ;;; Initialize a hot-reloadable pipeline from an inline `/gpu/ShaderBlob`.
+        ;;; Supports programmatic live swaps via `swapFromBlob`, `swapFromBytes`, and `swapFromEmbedded`.
+        fromBlob = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            blob: /gpu/ShaderBlob
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+        -> Self with [
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
+            unwind defer prog.deinit gpu
+            pipe = (Pipeline PC).fromProgram gpu @prog dimensions format samples
+            Self{
+                .program = prog
+                .active = pipe
+                .dimensions = dimensions
+                .format = format
+                .samples = samples
+                .reload_count = 0
+                .is_disk_watched = false
+            }
+
+        init = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            spv_path: ptr $RP1 slice U8
+            manifest_path: ptr $RP2 slice U8
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+            check_interval: /time/Duration
+        -> Self with [
+            /mem/Read RG
+            /mem/Read RP1
+            /mem/Read RP2
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /fs/FsRead 'C
+            /time/Clock
+            /host/Interop
+            /ctrl/Err
+        ].
+            spv_pb = /fs/PathBuf.fromSlice spv_path
+            mf_pb = /fs/PathBuf.fromSlice manifest_path
+            spv_mt = /fs/mtimeNs 'C spv_path
+            mf_mt = /fs/mtimeNs 'C manifest_path
+
+            prog = local ~/gpu/shader/ShaderProgram.load gpu spv_path manifest_path
+            unwind defer prog.deinit gpu
+
+            pipe = (Pipeline PC).fromProgram gpu @prog dimensions format samples
+            Self{
+                .program = prog
+                .active = pipe
+                .spv_path = spv_pb
+                .manifest_path = mf_pb
+                .last_spv_mtime_ns = spv_mt
+                .last_manifest_mtime_ns = mf_mt
+                .check_interval = check_interval
+                .last_check = /time/now ()
+                .dimensions = dimensions
+                .format = format
+                .samples = samples
+                .reload_count = 0
+                .is_disk_watched = true
+            }
+
+        deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+        ].
+            self.active.deinit gpu
+            self.program.deinit gpu
+
+        ;;; Return the current active SPIR-V reflection hash.
+        currentHash = fun self: ptr $R Self -> U64 with [/mem/Read R].
+            self.program.manifest.spv_hash
+
+        ;;; Atomically swap the live pipeline to a new inline `/gpu/ShaderBlob`, preserving the active pipeline on error.
+        swapFromBlob = fun
+            self: ptr $R Self
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            blob: /gpu/ShaderBlob
+        -> ReloadStatus with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+        ].
+            when blob.spv_hash != 0, blob.spv_hash == self.program.manifest.spv_hash.
+                return .unchanged
+            do
+                new_prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
+                unwind defer new_prog.deinit gpu
+                new_pipe = local (Pipeline PC).fromProgram gpu @new_prog self.dimensions self.format self.samples
+                unwind defer new_pipe.deinit gpu
+                gpu.waitDeviceIdle ()
+                self.active.deinit gpu
+                self.program.deinit gpu
+                self.program <- new_prog
+                self.active <- new_pipe
+                self.reload_count <- self.reload_count + 1
+                .reloaded
+            where
+                /ctrl/Err => fun _: /ctrl/Error -> ReloadStatus.
+                    .failed
+
+        ;;; Atomically swap the live pipeline from raw `.spv` + `.tess-spv.json` bytes, rolling back cleanly on error.
+        swapFromBytes = fun
+            self: ptr $R Self
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            spv_bytes: ptr $RS slice U8
+            manifest_json: ptr $RJ slice U8
+        -> ReloadStatus with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/Read RS
+            /mem/Read RJ
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+        ].
+            do
+                new_prog = local ~/gpu/shader/ShaderProgram.fromBytes gpu spv_bytes manifest_json
+                unwind defer new_prog.deinit gpu
+                when
+                    new_prog.manifest.spv_hash != 0
+                    new_prog.manifest.spv_hash == self.program.manifest.spv_hash
+                .
+                    new_prog.deinit gpu
+                    return .unchanged
+                new_pipe = local (Pipeline PC).fromProgram gpu @new_prog self.dimensions self.format self.samples
+                unwind defer new_pipe.deinit gpu
+                gpu.waitDeviceIdle ()
+                self.active.deinit gpu
+                self.program.deinit gpu
+                self.program <- new_prog
+                self.active <- new_pipe
+                self.reload_count <- self.reload_count + 1
+                .reloaded
+            where
+                /ctrl/Err => fun _: /ctrl/Error -> ReloadStatus.
+                    .failed
+
+        ;;; Atomically swap the live pipeline from a Wasm-embedded `tess.shaders` entry (`spv_hash`-gated).
+        swapFromEmbedded = fun
+            self: ptr $R Self
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            entry: /ext/EmbeddedShaderEntry $Rw
+        -> ReloadStatus with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/Read Rw
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+        ].
+            when entry.spv_hash != 0, entry.spv_hash == self.program.manifest.spv_hash.
+                return .unchanged
+            self.swapFromBytes gpu entry.spv_bytes entry.manifest_json
+
+        ;;; Poll `.spv` and `.tess-spv.json` mtimes at `check_interval`; rebuild and swap on change.
+        ;;; On any error (partial write, invalid SPIR-V, manifest mismatch), preserves the active pipeline and returns `.failed`.
+        pollReload = fun
+            self: ptr $R Self
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+        -> ReloadStatus with [
+            /mem/ReadWrite R
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /fs/FsRead 'C
+            /time/Clock
+            /host/Interop
+        ].
+            unless self.is_disk_watched. return .unchanged
+            elapsed = /time/elapsed self.last_check
+            when elapsed.asNs () < self.check_interval.asNs ().
+                return .unchanged
+            self.last_check <- /time/now ()
+
+            do
+                spv_sl = (@self.spv_path).slice ()
+                mf_sl = (@self.manifest_path).slice ()
+                spv_mt = /fs/mtimeNs 'C spv_sl
+                mf_mt = /fs/mtimeNs 'C mf_sl
+                when spv_mt == self.last_spv_mtime_ns, mf_mt == self.last_manifest_mtime_ns.
+                    return .unchanged
+
+                ;; load and validate the replacement shader and pipeline before touching live state
+                new_prog = local ~/gpu/shader/ShaderProgram.load gpu spv_sl mf_sl
+                unwind defer new_prog.deinit gpu
+
+                new_pipe = local (Pipeline PC).fromProgram gpu @new_prog self.dimensions self.format self.samples
+                unwind defer new_pipe.deinit gpu
+
+                ;; wait for in-flight command buffers before destroying old pipeline
+                gpu.waitDeviceIdle ()
+                self.active.deinit gpu
+                self.program.deinit gpu
+                self.program <- new_prog
+                self.active <- new_pipe
+
+                self.last_spv_mtime_ns <- spv_mt
+                self.last_manifest_mtime_ns <- mf_mt
+                self.reload_count <- self.reload_count + 1
+                .reloaded
+            where
+                /ctrl/Err => fun _: /ctrl/Error -> ReloadStatus.
+                    .failed

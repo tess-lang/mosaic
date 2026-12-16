@@ -1,0 +1,54 @@
+;;; unified multi-stage bindless shader (vertex + fragment in one spir-v 1.6 module)
+
+Vertex = ~/shaders/min_types/Vertex
+DynamicData = ~/shaders/min_types/DynamicData
+PushConstants = ~/shaders/min_types/PushConstants
+
+pc = shared 'PushConstant PushConstants
+vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+vs_color = shared 'Output [/attr/location 0] (vec 3 F32)
+vs_uv = shared 'Output [/attr/location 1] (vec 2 F32)
+vs_img = shared 'Output [/attr/location 2, /attr/flat] U32
+vs_samp = shared 'Output [/attr/location 3, /attr/flat] U32
+
+fs_color = shared 'Input [/attr/location 0] (vec 3 F32)
+fs_uv = shared 'Input [/attr/location 1] (vec 2 F32)
+fs_img = shared 'Input [/attr/location 2, /attr/flat] U32
+fs_samp = shared 'Input [/attr/location 3, /attr/flat] U32
+out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
+global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
+
+public vert = fun () -> () with [
+    /attr/stage .vertex
+    /mem/Read 'PushConstant
+    /mem/Read 'Device
+    /mem/Read 'Input
+    /mem/Write 'Output
+    /unsafe/Transmute
+].
+    p: PushConstants = pc
+    v: Vertex = p.vbo[vertex_index]
+    dyn: DynamicData = p.dyn_data.*
+    scale = 1.0 + /math/sin dyn.time * 0.2
+    pos = v.pos * scale + dyn.offset
+    position <- /gpu/vec4 pos[0] pos[1] 0.0 1.0
+    vs_color <- v.color
+    vs_uv <- v.uv
+    vs_img <- v.img.index ()
+    vs_samp <- v.samp.index ()
+
+public frag = fun () -> () with [
+    /attr/stage .fragment
+    /mem/Read 'Input
+    /mem/Read 'UniformConstant
+    /mem/Write 'Output
+    /unsafe/Transmute
+].
+    img: /gpu/Image2D = global_images[fs_img]
+    samp: /gpu/Sampler = global_samplers[fs_samp]
+    tex = /gpu/sample2d img samp fs_uv
+    a = tex[3]
+    out_color <- /gpu/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a

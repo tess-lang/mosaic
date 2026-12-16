@@ -1,0 +1,77 @@
+;;; Unified multi-stage inline bindless instanced 2D renderer shader (SPIR-V 1.6 PhysicalStorageBuffer64).
+;;; Shares `QuadInstance`, `Camera2DUniform`, and `PushConstants2D` directly with host code.
+
+QuadInstance = ~/render2d/types/QuadInstance
+Camera2DUniform = ~/render2d/types/Camera2DUniform
+PushConstants2D = ~/render2d/types/PushConstants2D
+
+public render2d_shader = shader [/attr/target .spirv64].
+    pc = shared 'PushConstant PushConstants2D
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
+    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+    vs_color = shared 'Output [/attr/location 0] (vec 4 F32)
+    vs_uv = shared 'Output [/attr/location 1] (vec 2 F32)
+    vs_img = shared 'Output [/attr/location 2, /attr/flat] U32
+    vs_samp = shared 'Output [/attr/location 3, /attr/flat] U32
+
+    fs_color = shared 'Input [/attr/location 0] (vec 4 F32)
+    fs_uv = shared 'Input [/attr/location 1] (vec 2 F32)
+    fs_img = shared 'Input [/attr/location 2, /attr/flat] U32
+    fs_samp = shared 'Input [/attr/location 3, /attr/flat] U32
+    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+    global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
+    global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
+
+    public vert = fun () -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        p: PushConstants2D = pc
+        inst: QuadInstance = p.instances[instance_index]
+        cam: Camera2DUniform = p.camera.*
+
+        ;; CCW quad corners in Vulkan NDC (+x right, +y down):
+        ;; 0=(0,0) 1=(0,1) 2=(1,0) | 3=(1,0) 4=(0,1) 5=(1,1)
+        vi = vertex_index
+        cx: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else 0.0
+        cy: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else 0.0
+        corner = /gpu/vec2 cx cy
+
+        origin = /gpu/vec2 inst.pos_size[0] inst.pos_size[1]
+        size = /gpu/vec2 inst.pos_size[2] inst.pos_size[3]
+        local_p = (corner - 0.5) * size
+
+        c = /math/cos inst.rot
+        s = /math/sin inst.rot
+        rot_p = /gpu/vec2 (local_p[0] * c - local_p[1] * s) (local_p[0] * s + local_p[1] * c)
+        world_p = origin + size * 0.5 + rot_p
+        ndc = (world_p - cam.center) / cam.half_extent
+
+        uv0 = /gpu/vec2 inst.uv_rect[0] inst.uv_rect[1]
+        uv1 = /gpu/vec2 inst.uv_rect[2] inst.uv_rect[3]
+        uv = uv0 + (uv1 - uv0) * corner
+
+        position <- /gpu/vec4 ndc[0] ndc[1] 0.0 1.0
+        vs_color <- inst.color
+        vs_uv <- uv
+        vs_img <- inst.img.index ()
+        vs_samp <- inst.samp.index ()
+
+    public frag = fun () -> () with [
+        /attr/stage .fragment
+        /mem/Read 'Input
+        /mem/Read 'UniformConstant
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        img: /gpu/Image2D = global_images[fs_img]
+        samp: /gpu/Sampler = global_samplers[fs_samp]
+        tex = /gpu/sample2d img samp fs_uv
+        a = tex[3] * fs_color[3]
+        out_color <- /gpu/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a

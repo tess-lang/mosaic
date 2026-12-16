@@ -1,0 +1,241 @@
+;;; Primary desktop window, Vulkan surface, and SwapChain abstraction built on Layer 2 `/kit/window`.
+
+KW = /kit/window
+
+;;; Render target returned by `Window.beginFrame` / `Window.withFrame` when a swapchain image is acquired.
+public FrameTarget = struct {
+    .target: ~/gpu/types/RenderTarget
+    .extent: /math/UVec2
+}
+
+public Window = newtype struct {
+    .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
+    .kit_win: KW/GlfwWindow = KW/GlfwWindow{}
+    .state: KW/WindowState = KW/WindowState{}
+    .surface: ~/ffi/vk/VkSurfaceKHR = null
+    .vsync: Bool = true
+    .swap_chain: ~/gpu/swap_chain/SwapChain = ~/gpu/swap_chain/SwapChain{ .../refl/defaults }
+} with
+    ;;; Pre-device initialization: creates the vendored GLFW 3.4 window via `/kit/window/GlfwWindow`
+    ;;; and its `VkSurfaceKHR` before logical device creation.
+    beginPreinit = fun
+        inst: ptr $RI ~/gpu/inst/Instance
+        config: ~/api/WindowConfig
+    -> Self with [
+        /mem/Read RI
+        /mem/ReadWrite 'C
+        /thread/Affinity 'Main
+        /host/Interop
+        /ctrl/Err
+    ].
+        /ctrl/assert 'InvalidState (inst.handle != null). "Instance handle is null"
+
+        kwin = local KW/GlfwWindow.create config
+        unwind defer kwin.destroy ()
+
+        surf_opaque = local (opt ptr 'C Opaque) null
+        vk_inst_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C Opaque) inst.handle
+        rc = kwin.createVulkanSurfaceRaw vk_inst_opaque @surf_opaque
+        when rc != ~/ffi/vk/VK_SUCCESS.
+            ~/gpu/util/checkVk rc "glfwCreateWindowSurface failed"
+
+        surf : ~/ffi/vk/VkSurfaceKHR = /unsafe/eraseAction. /refl/bitCast ~/ffi/vk/VkSurfaceKHR surf_opaque
+        st = local KW/WindowState{}
+        kwin.syncState @st
+
+        Self{
+            .kit_win = kwin
+            .state = st
+            .surface = surf
+            .vsync = config.vsync
+            .../refl/defaults
+        }
+
+    ;;; Post-device initialization: attaches the `Gpu` and creates the initial `SwapChain`.
+    finalizePreinit = fun
+        self: ptr $R Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.gpu <- ~/util/asCPtr gpu
+        ext = self.extent ()
+        self.swap_chain <- ~/gpu/swap_chain/SwapChain.initWithVsync gpu ext self.vsync
+
+    ;;; Destroys the Vulkan surface and GLFW window created by `beginPreinit`.
+    destroyPreinit = fun
+        self: ptr $R Self
+        inst: ptr $RI ~/gpu/inst/Instance
+    -> () with [/mem/ReadWrite R, /mem/Read RI, /thread/Affinity 'Main, /host/Interop].
+        when self.surface != null, inst.handle != null.
+            ~/ffi/vk/vkDestroySurfaceKHR inst.handle self.surface null
+            self.surface <- null
+        (@self.kit_win).destroy ()
+
+    ;;; Convenience one-shot initialization for windows created after `Gpu` already exists.
+    init = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        config: ~/api/WindowConfig
+    -> Self with [
+        /mem/Read RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /thread/Affinity 'Main
+        /host/Interop
+        /ctrl/Err
+    ].
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        inst = dev.inst orelse /ctrl/fail 'InvalidState "Device missing instance"
+        w = local beginPreinit inst config
+        unwind defer w.destroyPreinit inst
+        w.finalizePreinit gpu
+        w
+
+    ;;; Full teardown: destroys swapchain, Vulkan surface, and GLFW window.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        self.swap_chain.deinit ()
+        when self.gpu is val gpu, gpu.device is val dev, dev.inst is val inst.
+            self.destroyPreinit inst
+        (@self.kit_win).destroy ()
+        self.gpu <- null
+
+    show = fun self: ptr $R Self -> () with [/mem/Read R, /thread/Affinity 'Main, /host/Interop].
+        (@self.kit_win).show ()
+
+    hide = fun self: ptr $R Self -> () with [/mem/Read R, /thread/Affinity 'Main, /host/Interop].
+        (@self.kit_win).hide ()
+
+    shouldClose = fun self: ptr $R Self -> Bool with [/mem/Read R, /host/Interop].
+        (@self.kit_win).shouldClose ()
+
+    setShouldClose = fun self: ptr $R Self, close: Bool -> () with [
+        /mem/Read R
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.kit_win).setShouldClose close
+
+    setTitle = fun self: ptr $R Self, title: ptr $Rt slice U8 -> () with [
+        /mem/Read R
+        /mem/Read Rt
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.kit_win).setTitle title
+
+    setSize = fun self: ptr $R Self, size: /math/UVec2 -> () with [
+        /mem/Read R
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.kit_win).setSize size[0] size[1]
+
+    extent = fun self: ptr $R Self -> /math/UVec2 with [/mem/Read R, /host/Interop].
+        (@self.kit_win).framebufferSize ()
+
+    surfaceFormat = fun self: ptr $R Self -> ~/gpu/types/Format with [/mem/Read R, /ctrl/Err].
+        ~/gpu/types/formatFromVk self.swap_chain.surface_format.format
+
+    ;;; Sample keyboard and mouse state into a portable `/kit/window/InputState` and refresh `WindowState`.
+    pollInput = fun
+        self: ptr $R Self
+        dst: ptr $RI KW/InputState
+    -> () with [/mem/ReadWrite R, /mem/ReadWrite RI, /thread/Affinity 'Main, /host/Interop].
+        (@self.kit_win).pollInput dst
+        (@self.kit_win).syncState @self.state
+
+    ;;; Mirror live window state into Host `MetaWorld`'s `WindowHandle` component on `entity`.
+    syncMetaWorld = fun
+        self: ptr $R Self
+        meta: ptr $Rm (/kit/ecs/MetaWorld $RM)
+        entity: /kit/ecs/EntityId
+    -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite Rm
+        /mem/ReadWrite RM
+        /mem/Alloc RM
+        /host/Interop
+        /ctrl/Err
+    ].
+        (@self.kit_win).syncMetaWorld @self.state meta entity
+
+    beginFrame = fun
+        self: ptr $R Self
+        frame_id: ~/frame/FrameId
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> opt FrameTarget with [
+        /mem/ReadWrite R
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        size = self.extent ()
+        view = self.swap_chain.beginFrame frame_id size cmd
+        when view == null. return null
+        fmt = self.surfaceFormat ()
+        ext = self.swap_chain.extent
+        FrameTarget{
+            .target = ~/gpu/types/RenderTarget.fromVkView view ext fmt
+            .extent = ext
+        }
+
+    endFrame = fun
+        self: ptr $R Self
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> () with [
+        /mem/Read R
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.swap_chain.endFrame cmd
+
+    present = fun self: ptr $R Self -> ~/gpu/swap_chain/PresentState with [
+        /mem/ReadWrite R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.swap_chain.presentImage ()
+
+    ;;; Scoped frame lifecycle: acquires swapchain image, runs `body`, transitions & submits `cmd`, and presents.
+    ;;; Returns `true` if a frame was rendered and presented, or `false` if skipped (minimized / out-of-date).
+    withFrame = fun
+        self: ptr $R Self
+        frame_id: ~/frame/FrameId
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        body: fun tgt: FrameTarget -> () with [/ctrl/Err, ...$Rest]
+    -> Bool with [
+        /mem/ReadWrite R
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+        ...Rest
+    ].
+        match self.beginFrame frame_id cmd.
+            null => do
+                cmd.submit ()
+                false
+            val tgt => do
+                body tgt
+                self.endFrame cmd
+                cmd.submit ()
+                self.present ()
+                true

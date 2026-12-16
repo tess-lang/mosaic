@@ -1,0 +1,156 @@
+;;; Vulkan Logical Device, queue handles, Vulkan 1.2/1.3 feature activation, and device properties.
+
+public Queue = struct {
+    .handle: ~/ffi/vk/VkQueue = null
+    .family: U32 = 0
+}
+
+public getQueue = fun dev: ~/ffi/vk/VkDevice, family: U32 -> Queue with [/host/Interop].
+    q = local ~/ffi/vk/VkQueue null
+    ~/ffi/vk/vkGetDeviceQueue dev family 0 (~/util/asCPtr @q)
+    Queue{ .handle = q, .family = family }
+
+public PresentContext = struct {
+    .surface: ~/ffi/vk/VkSurfaceKHR
+    .queue: Queue
+}
+
+public Device = newtype struct {
+    .inst: opt ptr 'C ~/gpu/inst/Instance = null
+    .pdev: ~/ffi/vk/VkPhysicalDevice = null
+    .props: ~/ffi/vk/VkPhysicalDeviceProperties = undefined
+    .handle: ~/ffi/vk/VkDevice = null
+    .mem_props: ~/ffi/vk/VkPhysicalDeviceMemoryProperties = undefined
+    .vulkan11_props: ~/ffi/vk/VkPhysicalDeviceVulkan11Properties = undefined
+    .indexing_props: ~/ffi/vk/VkPhysicalDeviceDescriptorIndexingProperties = undefined
+    .graphics_queue: Queue = Queue{ .../refl/defaults }
+    .present: opt PresentContext = null
+} with
+    init = fun
+        inst: ptr $RI ~/gpu/inst/Instance
+        surface: opt ~/ffi/vk/VkSurfaceKHR
+    -> Self with [/mem/Read RI, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        req_feats = ~/gpu/inst/default_required_features
+
+        all_exts = local [
+            ~/util/cStr ~/ffi/vk/VK_KHR_STORAGE_BUFFER_STORAGE_CLASS_EXTENSION_NAME
+            ~/util/cStr ~/ffi/vk/VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME
+            ~/util/cStr ~/ffi/vk/VK_KHR_SWAPCHAIN_EXTENSION_NAME
+        ]
+        ext_len: USize = if surface == null. 2 else 3
+        ext_sl = (@all_exts)[0 ..< ext_len]
+
+        candidate = inst.pickPhysicalDevice surface req_feats ext_sl
+
+        priority = local F32 1.0
+        qci = local /mem/zeroes (array 2 ~/ffi/vk/VkDeviceQueueCreateInfo)
+
+        qci[0] <- {
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .queueFamilyIndex = candidate.queues.graphics_family
+            .queueCount = 1
+            .pQueuePriorities = ~/util/asCPtr @priority
+        }
+
+        queue_count = local U32 1
+        when candidate.queues.present_family is val pf, pf != candidate.queues.graphics_family.
+            qci[1] <- {
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
+                .pNext = null
+                .flags = 0
+                .queueFamilyIndex = pf
+                .queueCount = 1
+                .pQueuePriorities = ~/util/asCPtr @priority
+            }
+            queue_count <- 2
+
+        t: ~/ffi/vk/VkBool32 = ~/ffi/vk/VK_TRUE
+
+        features_12 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan12Features
+        features_12.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
+        features_12.bufferDeviceAddress <- t
+        features_12.descriptorIndexing <- t
+        features_12.runtimeDescriptorArray <- t
+        features_12.descriptorBindingPartiallyBound <- t
+        features_12.descriptorBindingUpdateUnusedWhilePending <- t
+        features_12.descriptorBindingSampledImageUpdateAfterBind <- t
+        features_12.shaderSampledImageArrayNonUniformIndexing <- t
+        features_12.scalarBlockLayout <- t
+
+        features_13 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan13Features
+        features_13.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
+        features_13.pNext <- ~/util/asCOpaque @features_12
+        features_13.dynamicRendering <- t
+
+        features_10 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceFeatures
+        features_10.samplerAnisotropy <- t
+        features_10.shaderInt64 <- t
+
+        dci = local ~/ffi/vk/VkDeviceCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO
+            .pNext = ~/util/asCOpaque @features_13
+            .flags = 0
+            .queueCreateInfoCount = queue_count
+            .pQueueCreateInfos = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDeviceQueueCreateInfo) @qci
+            .enabledLayerCount = 0
+            .ppEnabledLayerNames = null
+            .enabledExtensionCount = /instr/castWrap U32 ext_len
+            .ppEnabledExtensionNames = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C /c/CStr) @all_exts
+            .pEnabledFeatures = ~/util/asCPtr @features_10
+        }
+
+        dev_handle = local ~/ffi/vk/VkDevice null
+        rc = ~/ffi/vk/vkCreateDevice candidate.pdev (~/util/asCPtr @dci) null (~/util/asCPtr @dev_handle)
+        ~/gpu/util/checkVk rc "vkCreateDevice failed"
+
+        gfx_q = getQueue dev_handle candidate.queues.graphics_family
+        present_ctx: opt PresentContext = match surface.
+            null => null
+            val srf => do
+                pf = candidate.queues.present_family orelse candidate.queues.graphics_family
+                PresentContext{
+                    .surface = srf
+                    .queue = getQueue dev_handle pf
+                }
+
+        mem_props = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceMemoryProperties
+        ~/ffi/vk/vkGetPhysicalDeviceMemoryProperties candidate.pdev (~/util/asCPtr @mem_props)
+
+        vk11_props = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan11Properties
+        vk11_props.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES
+
+        idx_props = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceDescriptorIndexingProperties
+        idx_props.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES
+        idx_props.pNext <- ~/util/asCOpaque @vk11_props
+
+        props2 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceProperties2
+        props2.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2
+        props2.pNext <- ~/util/asCOpaque @idx_props
+        ~/ffi/vk/vkGetPhysicalDeviceProperties2 candidate.pdev (~/util/asCPtr @props2)
+
+        Self{
+            .inst = ~/util/asCPtr inst
+            .pdev = candidate.pdev
+            .props = candidate.props
+            .handle = dev_handle
+            .mem_props = mem_props
+            .vulkan11_props = vk11_props
+            .indexing_props = idx_props
+            .graphics_queue = gfx_q
+            .present = present_ctx
+        }
+
+    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /host/Interop].
+        when self.handle != null.
+            ~/ffi/vk/vkDestroyDevice self.handle null
+            self.handle <- null
+
+    waitIdle = fun self: ptr $R Self -> () with [/mem/Read R, /host/Interop, /ctrl/Err].
+        rc = ~/ffi/vk/vkDeviceWaitIdle self.handle
+        ~/gpu/util/checkVk rc "vkDeviceWaitIdle failed"
+
+    nameLen = fun self: ptr $R Self -> USize with [/mem/Read R, /host/Interop].
+        name_ptr: /c/CStr = /unsafe/eraseAction. /refl/bitCast /c/CStr @self.props.deviceName
+        /c/strlen name_ptr

@@ -1,0 +1,9 @@
+{
+    .id = "mosaic.sandbox.gameplay"
+    .version = "0.1.0"
+    .entry = "mods/gameplay/main.tess"
+    .deps = []
+    .provides = []
+    .requested_caps = ["kit.ecs", "kit.ecs.slab", "kit.events", "kit.time", "kit.input"]
+    .assets = []
+}

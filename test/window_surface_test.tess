@@ -1,0 +1,57 @@
+;;; Two-phase `Window` creation, live `VkSurfaceKHR`, present-capable `Device`,
+;;; `SwapChain` initialization, window state helpers, and teardown with 0 validation errors.
+
+KW = /kit/window
+
+test window_two_phase_init_and_swapchain = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        /thread/onMainThread. fun ().
+            rt = local KW/GlfwRuntime.init ()
+            defer rt.deinit ()
+
+            ext_sl = rt.requiredVulkanExtensions ()
+
+            inst = local /mosaic/gpu/inst/Instance.init true "mosaic_window_surface_test" /mosaic/api/engine_version ext_sl
+            defer inst.deinit ()
+
+            win_cfg = /mosaic/api/WindowConfig{
+                .title = "mosaic surface test"
+                .width = 320
+                .height = 240
+                .flags = /mosaic/api/default_window_flags
+                .../refl/defaults
+            }
+
+            win = local /mosaic/window/Window.beginPreinit @inst win_cfg
+            win_finalized = local false
+            defer (when not win_finalized. win.destroyPreinit @inst)
+
+            /ctrl/assert 'AssertionFailed (win.kit_win.handle != null and win.surface != null). "Window.beginPreinit returned null handle or surface"
+            /ctrl/assert 'AssertionFailed (not win.shouldClose ()). "fresh window should not report shouldClose"
+            win.setShouldClose true
+            /ctrl/assert 'AssertionFailed (win.shouldClose ()). "setShouldClose(true) did not take effect"
+            win.setShouldClose false
+            win.setTitle "mosaic surface test updated"
+
+            dev = local /mosaic/gpu/device/Device.init @inst (val win.surface)
+            defer dev.deinit ()
+            /ctrl/assert 'AssertionFailed (dev.present != null). "Device.init with surface should populate present context"
+
+            gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+            defer gpu.deinit ()
+
+            win.finalizePreinit @gpu
+            win_finalized <- true
+            defer win.deinit ()
+
+            /ctrl/assert 'AssertionFailed (win.swap_chain.handle != null). "SwapChain handle should be non-null"
+            /ctrl/assert 'AssertionFailed (win.swap_chain.swap_image_count >= 2). "SwapChain should allocate at least 2 images"
+            /ctrl/assert 'AssertionFailed (win.swap_chain.extent[0] > 0 and win.swap_chain.extent[1] > 0). "SwapChain extent should be non-zero"
+
+            gpu.waitDeviceIdle ()
+            /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
+                "Vulkan validation layer reported errors during Window/SwapChain lifecycle"

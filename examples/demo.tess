@@ -1,0 +1,224 @@
+;;; Minimal single-file interactive Vulkan 1.3 bindless desktop demo of `mosaic`:
+;;; - No Vulkan or GLFW FFI imports
+;;; - Compiles an inline multi-stage SPIR-V shader (`shader [/attr/target .spirv64].`) sharing
+;;;   `Vertex`, `DynamicData`, and `PushConstants` directly with host code (BDA + bindless images)
+;;; - Uses `defer`-backed trailing-dot scoped frame, render pass, and typed pipeline blocks
+;;; - Press Escape or close the window to exit cleanly
+
+Vertex = struct [/attr/scalar] {
+    .pos: vec 2 F32
+    .uv: vec 2 F32
+    .color: vec 3 F32
+    .img: ~/gpu/shader_types/ImageHandle
+    .samp: ~/gpu/shader_types/SamplerHandle
+}
+
+DynamicData = struct [/attr/scalar] {
+    .offset: vec 2 F32
+    .time: F32
+}
+
+PushConstants = struct [/attr/scalar] {
+    .vbo: ~/gpu/shader_types/DeviceBuf Vertex
+    .dyn_data: ~/gpu/shader_types/DevicePtr DynamicData
+}
+
+;;; Inline multi-stage bindless shader (`spirv64`) compiled directly alongside host demo code.
+min_shader = shader [/attr/target .spirv64].
+    pc = shared 'PushConstant PushConstants
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+    vs_color = shared 'Output [/attr/location 0] (vec 3 F32)
+    vs_uv = shared 'Output [/attr/location 1] (vec 2 F32)
+    vs_img = shared 'Output [/attr/location 2, /attr/flat] U32
+    vs_samp = shared 'Output [/attr/location 3, /attr/flat] U32
+
+    fs_color = shared 'Input [/attr/location 0] (vec 3 F32)
+    fs_uv = shared 'Input [/attr/location 1] (vec 2 F32)
+    fs_img = shared 'Input [/attr/location 2, /attr/flat] U32
+    fs_samp = shared 'Input [/attr/location 3, /attr/flat] U32
+    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+    global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
+    global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
+
+    public vert = fun () -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        p: PushConstants = pc
+        v: Vertex = p.vbo[vertex_index]
+        dyn: DynamicData = p.dyn_data.*
+        scale = 1.0 + /math/sin dyn.time * 0.2
+        pos = v.pos * scale + dyn.offset
+        position <- /gpu/vec4 pos[0] pos[1] 0.0 1.0
+        vs_color <- v.color
+        vs_uv <- v.uv
+        vs_img <- v.img.index ()
+        vs_samp <- v.samp.index ()
+
+    public frag = fun () -> () with [
+        /attr/stage .fragment
+        /mem/Read 'Input
+        /mem/Read 'UniformConstant
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        img: /gpu/Image2D = global_images[fs_img]
+        samp: /gpu/Sampler = global_samplers[fs_samp]
+        tex = /gpu/sample2d img samp fs_uv
+        a = tex[3]
+        out_color <- /gpu/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
+
+runDemo = fun () -> () with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /fs/FsRead 'C
+    /time/Clock
+    /thread/Affinity 'Main
+    /host/Interop
+    /ctrl/Err
+].
+    use_validation = do
+        val_str = /host/envGet "MOSAIC_VALIDATION"
+        val_str.len > 0 and val_str[0] != '0'
+    where
+        /ctrl/Err => fun _: /ctrl/Error -> Bool. false
+
+    cfg = ~/api/Config{
+        .validation = use_validation
+        .application_name = "mosaic engine demo"
+        .application_version = ~/api/engine_version
+        .main_window = {
+            .title = "Mosaic Minimal Demo — inline SPIR-V bindless quad (Esc to quit)"
+            .width = 800
+            .height = 600
+            .flags = ~/api/default_window_flags
+            .../refl/defaults
+        }
+        .../refl/defaults
+    }
+
+    client = local ~/client/Client.init cfg
+    defer client.deinit ()
+
+    gpu = client.gpu orelse unreachable
+    mw = client.main_window orelse unreachable
+
+    HotPipe = ~/gpu/pipeline/HotPipeline PushConstants
+    hot_pipe = local (HotPipe.fromBlob
+        gpu
+        min_shader.blob
+        .d2d
+        (mw.surfaceFormat ())
+        .s1)
+    defer hot_pipe.deinit gpu
+
+    ;; procedural 64x64 rgba checkerboard texture
+    tex_w: U32 = 64
+    tex_h: U32 = 64
+    tex_buf = /mem/allocZeroed 'C U8 (tex_w * tex_h * 4)
+    defer /mem/free tex_buf
+    y = local U32 0
+    while y < tex_h.
+        x = local U32 0
+        while x < tex_w.
+            cell = ((x / 8) + (y / 8)) % 2
+            base_off: USize = (y * tex_w + x) * 4
+            if cell == 0.
+                tex_buf[base_off + 0] <- 245
+                tex_buf[base_off + 1] <- 245
+                tex_buf[base_off + 2] <- 250
+                tex_buf[base_off + 3] <- 255
+            else
+                tex_buf[base_off + 0] <- 52
+                tex_buf[base_off + 1] <- 73
+                tex_buf[base_off + 2] <- 94
+                tex_buf[base_off + 3] <- 255
+            x <- x + 1
+        y <- y + 1
+
+    tex_img = gpu.createImage tex_w tex_h
+    defer (gpu.destroyImage tex_img catch ())
+    lin_samp = gpu.linearSampler ()
+
+    vbo = gpu.createBuffer Vertex 6
+    defer (gpu.destroyBuffer vbo catch ())
+
+    DynRing = ~/gpu/gpu/RingBuffer DynamicData
+    dyn_ring = local DynRing.init gpu
+    defer (dyn_ring.deinit gpu catch ())
+
+    verts = local [
+        Vertex{ .pos = [-0.5, -0.5], .uv = [0.0, 0.0], .color = [1.0, 0.3, 0.3], .img = tex_img.handle (), .samp = lin_samp.handle () }
+        Vertex{ .pos = [-0.5, 0.5], .uv = [0.0, 1.0], .color = [0.3, 1.0, 0.4], .img = tex_img.handle (), .samp = lin_samp.handle () }
+        Vertex{ .pos = [0.5, -0.5], .uv = [1.0, 0.0], .color = [0.3, 0.5, 1.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+        Vertex{ .pos = [0.5, -0.5], .uv = [1.0, 0.0], .color = [0.3, 0.5, 1.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+        Vertex{ .pos = [-0.5, 0.5], .uv = [0.0, 1.0], .color = [0.3, 1.0, 0.4], .img = tex_img.handle (), .samp = lin_samp.handle () }
+        Vertex{ .pos = [0.5, 0.5], .uv = [1.0, 1.0], .color = [1.0, 0.8, 0.2], .img = tex_img.handle (), .samp = lin_samp.handle () }
+    ]
+    verts_sl = (@verts)[0 ..< 6]
+
+    ;; upload vertex buffer and texture once
+    cmd_init = client.getCommandBuffer 0
+    cmd_init.uploadBuffer vbo verts_sl
+    cmd_init.syncImage tex_img tex_buf
+    cmd_init.submit ()
+    gpu.waitDeviceIdle ()
+
+    mw.show ()
+
+    clear_col: /math/Vec4 = [0.1, 0.1, 0.12, 1.0]
+    vbo_ptr = gpu.bufferPtr vbo
+    inp = local /kit/window/InputState{}
+    start_time = /time/now ()
+    frame_index = local U64 0
+
+    while not mw.shouldClose ().
+        client.pollEvents ()
+        mw.pollInput @inp
+        when inp.isKeyPressed /kit/window/key_escape.
+            mw.setShouldClose true
+
+        fid = ~/frame/idFromIndex frame_index
+        cmd = client.getCommandBuffer fid
+
+        t_sec = /refl/convert F32 ((/time/elapsed start_time).asMs ()) / 1000.0
+        dyn_ring.write fid {
+            .offset = [0.0, /math/sin (t_sec * 2.0) * 0.18]
+            .time = t_sec
+        }
+        dyn_ptr = dyn_ring.devicePtr fid
+
+        mw.withFrame fid cmd. fun tgt.
+            cmd.withRendering tgt.target clear_col. fun ().
+                cmd.setViewportAndScissor tgt.extent
+                cmd.withPipeline (@hot_pipe.active). fun bound.
+                    bound.pushConstants {
+                        .vbo = vbo_ptr
+                        .dyn_data = dyn_ptr
+                    }
+                    bound.draw 6 1 0 0
+
+        frame_index <- frame_index + 1
+
+    gpu.waitDeviceIdle ()
+    val_errs = client.validationErrors ()
+    /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during demo run"
+
+public main = fun () -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+    do
+        /thread/onMainThread. fun ().
+            /c/c_allocator.run. fun ().
+                /time/host_clock.run. fun ().
+                    (/fs/hostFsRead 'C).run. fun ().
+                        runDemo ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1

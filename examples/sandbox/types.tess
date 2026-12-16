@@ -1,0 +1,210 @@
+;;; Shared portable ECS components, events, relations, and atlas UV helpers
+;;; for the 2D bindless simulation sandbox.
+;;; Fixed-width target-invariant layouts (`[/refl/isPortableLayout]`) shared across
+;;; native host, Wasm32 plugins, and automated parity tests.
+
+Ecs = /kit/ecs
+Component = Ecs/Component
+Resource = Ecs/Resource
+Event = Ecs/Event
+Relation = Ecs/Relation
+KitEcs = Ecs/KitEcs
+Vec2 = /math/Vec2
+Vec2i = /math/IVec2
+Color = /mosaic/sdk/render/Color
+
+;; tile kinds
+public tile_floor: U32 = 0
+public tile_floor_alt: U32 = 1
+public tile_wall: U32 = 2
+public tile_wall_cracked: U32 = 3
+public tile_lava: U32 = 4
+public tile_frost: U32 = 5
+
+;; atlas sprite indices (8x8 grid in `generateSandboxAtlasImage`)
+public spr_floor: U32 = 0
+public spr_floor_alt: U32 = 1
+public spr_wall: U32 = 2
+public spr_wall_cracked: U32 = 3
+public spr_lava: U32 = 4
+public spr_frost: U32 = 5
+public spr_hero: U32 = 6
+public spr_goblin: U32 = 7
+public spr_wraith: U32 = 8
+public spr_sword: U32 = 9
+public spr_armor: U32 = 10
+public spr_phase_aura: U32 = 11
+public spr_spark: U32 = 12
+public spr_projectile: U32 = 13
+public spr_heart: U32 = 14
+public spr_white: U32 = 15
+
+;; actor and status constants
+public actor_hero: U32 = 1
+public actor_goblin: U32 = 2
+public actor_wraith: U32 = 3
+
+public team_player: U32 = 1
+public team_enemy: U32 = 2
+
+public status_phase_shift: U32 = 1
+public status_burning: U32 = 2
+public status_chilled: U32 = 3
+
+public map_width: I32 = 20
+public map_height: I32 = 14
+
+;;; Target-neutral zero-copy sandbox configuration loaded from `.asset.tess` / `.tesspack`.
+public SandboxConfigAsset = struct {
+    .title: /asset/RelStr = /asset/RelStr.empty
+    .window_width: U32 = 1024
+    .window_height: U32 = 768
+    .fixed_hz: U32 = 60
+    .camera_zoom: F32 = 1.05
+}
+
+;; portable ecs components
+
+public Tile = struct {
+    .pos: Vec2i = [0, 0]
+    .kind: U32 = 0
+    .sprite_id: U32 = 0
+}
+
+public GridPos = Vec2i
+
+public WorldPos = Vec2
+
+public Velocity = Vec2
+
+public Sprite = struct {
+    .sprite_id: U32 = 0
+    .layer: F32 = 1.0
+    .color: Color = [1.0, 1.0, 1.0, 1.0]
+    .scale: F32 = 1.0
+    .rot: F32 = 0.0
+}
+
+public Health = struct {
+    .hp: I32 = 10
+    .max_hp: I32 = 10
+}
+
+public Actor = struct {
+    .kind: U32 = 0
+    .team: U32 = 0
+    .attack: I32 = 5
+    .facing: Vec2i = [1, 0]
+    .ai_timer: F32 = 0.0
+}
+
+public Armor = struct {
+    .defense: I32 = 0
+    .thorns: I32 = 0
+}
+
+public StatusEffect = struct {
+    .kind: U32 = 0
+    .power: I32 = 0
+    .stacks: I32 = 1
+}
+
+public Particle = struct {
+    .life: F32 = 0.5
+    .max_life: F32 = 0.5
+    .size: F32 = 0.35
+    .rot_speed: F32 = 4.0
+}
+
+public Projectile = struct {
+    .owner_raw: U64 = 0
+    .team: U32 = 0
+    .damage: I32 = 6
+    .life: F32 = 2.0
+}
+
+;; portable hierarchical events
+
+public CanMoveTo = struct {
+    .actor_raw: U64 = 0
+    .target: Vec2i = [0, 0]
+    .target_tile_kind: U32 = 0
+    .phase_allowed: U32 = 0
+    .blocked_reason: U32 = 0
+}
+
+public BeforeApplyDamage = struct {
+    .attacker_raw: U64 = 0
+    .amount: I32 = 0
+    .applied_armor: I32 = 0
+    .damage_kind: U32 = 0
+}
+
+public GetDisplayTint = struct {
+    .color: Color = [1.0, 1.0, 1.0, 1.0]
+    .elapsed_sec: F32 = 0.0
+}
+
+public SandboxStats = struct {
+    .ticks: U32 = 0
+    .hero_hp: I32 = 40
+    .enemy_count: U32 = 0
+}
+
+public SandboxHandles = struct {
+    .tile_c: Component Tile
+    .grid_c: Component GridPos
+    .pos_c: Component WorldPos
+    .vel_c: Component Velocity
+    .sprite_c: Component Sprite
+    .hp_c: Component Health
+    .actor_c: Component Actor
+    .armor_c: Component Armor
+    .status_c: Component StatusEffect
+    .part_c: Component Particle
+    .proj_c: Component Projectile
+    .stats_r: Resource SandboxStats
+    .can_move_ev: Event CanMoveTo
+    .dmg_ev: Event BeforeApplyDamage
+    .tint_ev: Event GetDisplayTint
+    .equipped_by: Relation
+    .effect_of: Relation
+    .in_tile: Relation
+}
+
+;;; Idempotently register or re-bind all sandbox ECS components, resources, events, and relations.
+public registerHandles = fun () -> SandboxHandles with [KitEcs, /ctrl/Err].
+    SandboxHandles{
+        .tile_c = Ecs/sdkRegisterComponent Tile "sandbox.Tile"
+        .grid_c = Ecs/sdkRegisterComponent GridPos "sandbox.GridPos"
+        .pos_c = Ecs/sdkRegisterComponent WorldPos "sandbox.WorldPos"
+        .vel_c = Ecs/sdkRegisterComponent Velocity "sandbox.Velocity"
+        .sprite_c = Ecs/sdkRegisterComponent Sprite "sandbox.Sprite"
+        .hp_c = Ecs/sdkRegisterComponent Health "sandbox.Health"
+        .actor_c = Ecs/sdkRegisterComponent Actor "sandbox.Actor"
+        .armor_c = Ecs/sdkRegisterComponent Armor "sandbox.Armor"
+        .status_c = Ecs/sdkRegisterComponent StatusEffect "sandbox.StatusEffect"
+        .part_c = Ecs/sdkRegisterComponent Particle "sandbox.Particle"
+        .proj_c = Ecs/sdkRegisterComponent Projectile "sandbox.Projectile"
+        .stats_r = Ecs/sdkRegisterResource SandboxStats "sandbox.Stats"
+        .can_move_ev = Ecs/sdkRegisterEvent CanMoveTo "sandbox.CanMoveTo"
+        .dmg_ev = Ecs/sdkRegisterEvent BeforeApplyDamage "sandbox.BeforeApplyDamage"
+        .tint_ev = Ecs/sdkRegisterEvent GetDisplayTint "sandbox.GetDisplayTint"
+        .equipped_by = Ecs/sdkRegisterRelation "sandbox.EquippedBy" .multi
+        .effect_of = Ecs/sdkRegisterRelation "sandbox.EffectOf" .multi
+        .in_tile = Ecs/sdkRegisterRelation "sandbox.InTile" .exclusive
+    }
+
+;;; Compute atlas UV sub-rectangle for sprite index `id` in the 8x8 roguelike tileset.
+public spriteUv = fun id: U32 -> /mosaic/render2d/types/UvRect.
+    col = id % 8
+    row = id / 8
+    /mosaic/render2d/types/tileUv col row 8 8
+
+;;; Pure-Tess deterministic triangle wave in `[0.0, 1.0]` (no libm/host imports across native & Wasm32).
+public pulse01 = fun t: F32 -> F32.
+    scaled = t * 1.25
+    whole: I32 = /refl/convert scaled
+    frac = scaled - /refl/convert F32 whole
+    f = if frac < 0.0. frac + 1.0 else frac
+    if f < 0.5. f * 2.0 else (1.0 - f) * 2.0

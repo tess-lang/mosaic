@@ -1,0 +1,597 @@
+;;; Plugin host integration tests verifying Layer 1 (`EnvBuilder`, Hook Chains, `WasmRuntime`)
+;;; and Layer 2 (`/kit/ecs`, `/kit/mod`, `/kit/reload`):
+;;; - Dual-target parity: `sim_plugin.tess` running natively (`NativeRunner`) and directly as Wasm32
+;;; - `/kit/mod` Tier-1 DAG + Tier-2 `declare`->`wire`->`ready` + relational `OwnedBy` unload
+;;; - `/kit/reload/GuestReloader` live hot reload (`MemoryFs` + `StepClock`) preserving `'Ecs` state
+;;; - Safety & isolation: ABI-break reload rollback (`validateReload`) & `EnvBuilder` capability gating
+;;; - Re-entrant Hook Chains (`before`/`around`/`after` + `tess.hook/next`) + mixed native/Wasm priority + `'Ecs` growth
+;;; - `tess bindgen --lang=tess` generated host glue round-trip via `/tess/driver/wasm_rt/WasmRuntime`
+
+WRT = /tess/driver/wasm_rt
+EntityId = /kit/ecs/EntityId
+Component = /kit/ecs/Component
+Event = /kit/ecs/Event
+EventResult = /kit/ecs/EventResult
+Propagation = /kit/ecs/Propagation
+World = /kit/ecs/World 'C 'C
+EventContext = World.EventCtx
+Mod = /kit/mod
+Reload = /kit/reload
+
+Sim = ~/plugins/sim_plugin
+Position = ~/plugins/sim_types/Position
+Velocity = ~/plugins/sim_types/Velocity
+Vec2 = /math/Vec2
+Health = ~/plugins/sim_types/Health
+Armor = ~/plugins/sim_types/Armor
+PhaseShifted = ~/plugins/sim_types/PhaseShifted
+DamageEvent = ~/plugins/sim_types/DamageEvent
+
+Ecs = /kit/ecs
+KH = /kit/host
+PH = /mosaic/plugin/host
+PluginHost = PH/PluginHost
+NativeRunner = KH/NativeHostRunner
+FrameTime = /kit/app/FrameTime
+GenBind = ~/plugins/bindgen_abi_bindings
+
+private readPluginAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mosaic: ptr 'Constant slice U8 -> ptr 'C slice U8
+    with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
+        path = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
+        /fs/readFile 'C path
+
+private expectApprox = fun expected: F32, actual: F32 -> () with [/ctrl/Err].
+    diff = if actual >= expected. actual - expected else expected - actual
+    /testing/expect. diff < 0.001
+
+private makeSimManifest = fun id: ptr $Ri slice U8 -> Mod/ModManifest 'C
+    with [/mem/Read Ri, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        m = local (Mod/ModManifest 'C).init id (Mod/SemVer.make 0 1 0)
+        unwind defer m.deinit ()
+        m.addRequestedCap "kit.ecs"
+        m.addRequestedCap "kit.ecs.slab"
+        m.addRequestedCap "kit.events"
+        m.addRequestedCap "kit.time"
+        m
+
+;;; Native handler with priority `-200` (runs before Wasm's `-100` armor handler) to test mixed-boundary priority.
+private onNativePreBoostDamage = fun
+    _ctx: ptr 'C EventContext
+    _entity: EntityId
+    _hp: ptr 'C Health
+    ev: ptr 'C DamageEvent
+-> EventResult with [
+    /mem/ReadWrite 'Shared
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    ev.amount <- ev.amount + 5
+    .continue
+
+test dual_target_native_and_wasm_parity = fun () -> ()
+    with [
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/ReadWrite Ecs/EcsMem
+        /host/Interop
+        /ctrl/Err
+    ].
+        /c/c_allocator.run. fun ().
+            (/fs/hostFsRead 'C).run. fun ().
+                ;; Run `sim_plugin.tess` natively via `NativeRunner`
+                nat_w = /mem/create 'C World
+                defer /mem/destroy nat_w
+                nat_w.* <- World.init ()
+                defer (nat_w.deinit () catch ())
+                nat_time = /mem/create 'C FrameTime
+                defer /mem/destroy nat_time
+                nat_time.* <- FrameTime{ .dt = 0.5, .elapsed = 0.0, .frame = 0, .now_ns = 0 }
+                nat_runner = /mem/create 'C NativeRunner
+                defer /mem/destroy nat_runner
+                nat_runner.* <- NativeRunner.init nat_w 1
+                nat_runner.attachTime nat_time
+
+                Ecs/resetSdkHandlers ()
+                nat_handles = nat_runner.runWorld. fun ().
+                    nat_runner.runEvents. fun ().
+                        Sim/onInit ()
+
+                ti = local U32 0
+                while ti < 2.
+                    nat_runner.runWorld. fun ().
+                        nat_runner.runEvents. fun ().
+                            nat_runner.runTime. fun ().
+                                Sim/onTickV1 nat_handles
+                    ti <- ti + 1
+
+                ;; Run the exact same `sim_plugin.tess` compiled directly to Wasm32 via `PluginHost` + `/kit/mod`
+                v1_wasm = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
+                defer /mem/free v1_wasm
+
+                host = local PluginHost.init ()
+                defer (host.deinit () catch ())
+
+                _ = host.registerWasmModWithManifest (makeSimManifest "mosaic.sim") v1_wasm (PH/gameplayModPolicy ())
+                rep = local host.bootstrap ()
+                defer rep.deinit ()
+                rep.requireOk ()
+
+                /testing/expectEqual (I32 101) (host.callModI32 "mosaic.sim" "get_gen")
+
+                host.beginFrame 0.5 500_000_000
+                host.callModTick "mosaic.sim" 0.5
+                host.beginFrame 0.5 1_000_000_000
+                host.callModTick "mosaic.sim" 0.5
+
+                ww = host.world ()
+                /testing/expectEqual (U32 3) (nat_w.entityCount ())
+                /testing/expectEqual (U32 3) (ww.entityCount ())
+
+                w_pos_c = ww.registerComponent Position "sim.Position"
+                w_hp_c = ww.registerComponent Health "sim.Health"
+
+                nat_hero_pos = local Position [0.0, 0.0]
+                nat_hero_hp = local I32 -1
+                nat_att_hp = local I32 -1
+                nat_w.query1 nat_handles.hp_c. fun ents, hps.
+                    i = local USize 0
+                    while i < ents.len.
+                        e = ents[i]
+                        if nat_w.get e nat_handles.pos_c is val pp.
+                            nat_hero_pos <- pp.*
+                            nat_hero_hp <- hps[i].hp
+                        else
+                            nat_att_hp <- hps[i].hp
+                        i <- i + 1
+
+                w_hero_pos = local Position [0.0, 0.0]
+                w_hero_hp = local I32 -1
+                w_att_hp = local I32 -1
+                ww.query1 w_hp_c. fun ents, hps.
+                    i = local USize 0
+                    while i < ents.len.
+                        e = ents[i]
+                        if ww.get e w_pos_c is val pp.
+                            w_hero_pos <- pp.*
+                            w_hero_hp <- hps[i].hp
+                        else
+                            w_att_hp <- hps[i].hp
+                        i <- i + 1
+
+                expectApprox 2.0 (Vec2 nat_hero_pos)[0]
+                expectApprox 1.0 (Vec2 nat_hero_pos)[1]
+                expectApprox (Vec2 nat_hero_pos)[0] (Vec2 w_hero_pos)[0]
+                expectApprox (Vec2 nat_hero_pos)[1] (Vec2 w_hero_pos)[1]
+                /testing/expectEqual (I32 88) nat_hero_hp
+                /testing/expectEqual (I32 88) w_hero_hp
+                /testing/expectEqual (I32 44) nat_att_hp
+                /testing/expectEqual (I32 44) w_att_hp
+
+                ;; Relational unload cleans up MetaWorld entities, hooks, and Wasm guest cleanly
+                unloaded = host.unloadMod "mosaic.sim" false
+                /testing/expectEqual (USize 1) unloaded
+
+test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            v1_wasm = local (/mem/ArrayList 'C U8).empty
+            defer v1_wasm.deinit ()
+            v2_wasm = local (/mem/ArrayList 'C U8).empty
+            defer v2_wasm.deinit ()
+            (/fs/hostFsRead 'C).run. fun ().
+                b1 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
+                defer /mem/free b1
+                v1_wasm.appendSlice b1
+                b2 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v2.wasm" "tess-out/plugins/sim_plugin_v2.wasm"
+                defer /mem/free b2
+                v2_wasm.appendSlice b2
+
+            mfs = local (/fs/MemoryFs 'C).empty
+            defer mfs.deinit ()
+            mfs.putFile "sim.tess" "v1" 1000
+            clk = local /time/StepClock.init 1_000_000_000 0
+
+            (@clk).run. fun ().
+                (@mfs).runRead. fun ().
+                    host = local PluginHost.init ()
+                    defer (host.deinit () catch ())
+                    rel = host.initReloader Reload/GuestReloaderConfig{
+                        .poll_interval = /time/Duration.fromMs 100
+                        .debounce_window = /time/Duration.zero
+                        .dev_mode = true
+                    }
+
+                    _ = host.registerWasmModWithManifest (makeSimManifest "mosaic.sim") (v1_wasm.slice ()) (PH/gameplayModPolicy ())
+                    rep = local host.bootstrap ()
+                    defer rep.deinit ()
+                    rep.requireOk ()
+
+                    empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                    rel.watchMod "mosaic.sim" "sim.tess" empty_deps
+
+                    host.beginFrame 0.5 500_000_000
+                    host.callModTick "mosaic.sim" 0.5
+                    /testing/expectEqual (I32 101) (host.callModI32 "mosaic.sim" "get_gen")
+
+                    ;; Bump mtime & supply v2 Wasm bytes through deterministic mock GuestCompiler
+                    mfs.putFile "sim.tess" "v2" 2000
+                    clk.advance 200_000_000
+
+                    evs = local (/mem/ArrayList 'C (Reload/GuestReloadEvent 'C)).empty
+                    defer do
+                        ei = local USize 0
+                        while ei < evs.len ().
+                            ep = evs.getPtr ei catch unreachable
+                            ep.deinit ()
+                            ei <- ei + 1
+                        evs.deinit ()
+
+                    n_rel = do
+                        Reload/runNoopMigrationHook 'C. fun ().
+                            Reload/runNoopShaderSwapper 'C. fun ().
+                                host.pollHotReloads @evs
+                    where
+                        (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
+                            wb = local (/mem/ArrayList 'C U8).empty
+                            wb.appendSlice (v2_wasm.slice ())
+                            (Reload/CompiledWasm 'C){ .ok = true, .wasm_bytes = wb }
+
+                    /testing/expectEqual (U32 1) n_rel
+                    /testing/expectEqual (I32 202) (host.callModI32 "mosaic.sim" "get_gen")
+
+                    ;; v2 tick: 2x velocity (+2.0, +1.0) and doubled armor (-8 -> only 2 damage)
+                    host.beginFrame 0.5 1_000_000_000
+                    host.callModTick "mosaic.sim" 0.5
+
+                    ww = host.world ()
+                    /testing/expectEqual (U32 3) (ww.entityCount ())
+                    pos_c = ww.registerComponent Position "sim.Position"
+                    hp_c = ww.registerComponent Health "sim.Health"
+
+                    hero_pos = local Position [0.0, 0.0]
+                    hero_hp = local I32 -1
+                    ww.query2 pos_c hp_c. fun _es, ps, hps.
+                        when ps.len > 0.
+                            hero_pos <- ps[0]
+                            hero_hp <- hps[0].hp
+
+                    ;; v1 tick1: (0,0)->(1,0.5), hp 100->94; v2 tick2: (1,0.5)->(3,1.5), hp 94->92
+                    expectApprox 3.0 (Vec2 hero_pos)[0]
+                    expectApprox 1.5 (Vec2 hero_pos)[1]
+                    /testing/expectEqual (I32 92) hero_hp
+
+test abi_break_rollback_and_capability_gating = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            v1_wasm = local (/mem/ArrayList 'C U8).empty
+            defer v1_wasm.deinit ()
+            bad_abi_wasm = local (/mem/ArrayList 'C U8).empty
+            defer bad_abi_wasm.deinit ()
+            unauth_wasm = local (/mem/ArrayList 'C U8).empty
+            defer unauth_wasm.deinit ()
+            (/fs/hostFsRead 'C).run. fun ().
+                b1 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
+                defer /mem/free b1
+                v1_wasm.appendSlice b1
+                b2 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_bad_abi.wasm" "tess-out/plugins/sim_plugin_bad_abi.wasm"
+                defer /mem/free b2
+                bad_abi_wasm.appendSlice b2
+                b3 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_unauth_render.wasm" "tess-out/plugins/sim_plugin_unauth_render.wasm"
+                defer /mem/free b3
+                unauth_wasm.appendSlice b3
+
+            mfs = local (/fs/MemoryFs 'C).empty
+            defer mfs.deinit ()
+            mfs.putFile "sim.tess" "v1" 1000
+            clk = local /time/StepClock.init 1_000_000_000 0
+
+            (@clk).run. fun ().
+                (@mfs).runRead. fun ().
+                    host = local PluginHost.init ()
+                    defer (host.deinit () catch ())
+                    rel = host.initReloader Reload/GuestReloaderConfig{
+                        .poll_interval = /time/Duration.zero
+                        .debounce_window = /time/Duration.zero
+                    }
+
+                    _ = host.registerWasmModWithManifest (makeSimManifest "mosaic.sim") (v1_wasm.slice ()) (PH/gameplayModPolicy ())
+                    rep = local host.bootstrap ()
+                    defer rep.deinit ()
+                    rep.requireOk ()
+
+                    empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                    rel.watchMod "mosaic.sim" "sim.tess" empty_deps
+
+                    ;; Attempt reload with layout-breaking Health struct -> denied by ABI reload check and keeps v1 alive
+                    ev_bad = local do
+                        Reload/runNoopMigrationHook 'C. fun ().
+                            Reload/runNoopShaderSwapper 'C. fun ().
+                                host.reloadModNow "mosaic.sim"
+                    where
+                        (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
+                            wb = local (/mem/ArrayList 'C U8).empty
+                            wb.appendSlice (bad_abi_wasm.slice ())
+                            (Reload/CompiledWasm 'C){ .ok = true, .wasm_bytes = wb }
+                    defer ev_bad.deinit ()
+                    /testing/expect. ev_bad.outcome == .policy_denied
+                    /testing/expectEqual (I32 101) (host.callModI32 "mosaic.sim" "get_gen")
+
+                    ;; Unauthorized render capability denied by `EnvBuilder` + `gameplayModPolicy`
+                    host2 = local PluginHost.init ()
+                    defer (host2.deinit () catch ())
+                    um = local (Mod/ModManifest 'C).init "mosaic.bad_render" (Mod/SemVer.make 0 1 0)
+                    um.addRequestedCap "mosaic.render"
+                    _ = host2.registerWasmModWithManifest um (unauth_wasm.slice ()) (PH/gameplayModPolicy ())
+                    cap_denied = local false
+                    do
+                        rep2 = local host2.bootstrap ()
+                        defer rep2.deinit ()
+                        unless rep2.isOk (). cap_denied <- true
+                    where
+                        /ctrl/Err => fun _e: /ctrl/Error.
+                            cap_denied <- true
+                    /testing/expect cap_denied
+
+test mixed_native_wasm_priority_hook_chains_and_ecs_growth = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            (/fs/hostFsRead 'C).run. fun ().
+                v1_wasm = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
+                defer /mem/free v1_wasm
+                bm_wasm = readPluginAsset "mosaic/tess-out/plugins/sandbox_behavior_mod.wasm" "tess-out/plugins/sandbox_behavior_mod.wasm"
+                defer /mem/free bm_wasm
+
+                ;; Start with tiny 1-page (64 KiB) ECS memory to force Wasmtime `memory.grow`
+                host = local PluginHost.initWithPages 1 64
+                defer (host.deinit () catch ())
+
+                _ = host.registerWasmModWithManifest (makeSimManifest "mosaic.sim") v1_wasm (PH/gameplayModPolicy ())
+                rep = local host.bootstrap ()
+                defer rep.deinit ()
+                rep.requireOk ()
+
+                ww = host.world ()
+                pos_c = ww.registerComponent Position "sim.Position"
+                vel_c = ww.registerComponent Velocity "sim.Velocity"
+                hp_c = ww.registerComponent Health "sim.Health"
+                dmg_ev = ww.registerEvent DamageEvent "sim.DamageEvent"
+
+                ;; Register native handler at priority -200 (runs before Wasm's -100 armor handler)
+                ww.onEvent hp_c dmg_ev -200 onNativePreBoostDamage
+
+                ;; Spawn 2000 extra entities to force `memory.grow` past 64 KiB
+                i = local U32 0
+                while i < 2000.
+                    e = ww.spawn ()
+                    ww.add e pos_c (Position [1.0, 2.0])
+                    ww.add e vel_c [3.0, 4.0]
+                    i <- i + 1
+                host.flush ()
+
+                /testing/expect. (ww.slabPtr ()).bytesCapacity () > 65536
+
+                ;; Tick with dt=1.0: native +5 (10->15), wasm armor -4 (15->11), hero hp 100->89
+                host.beginFrame 1.0 1_000_000_000
+                host.callModTick "mosaic.sim" 1.0
+
+                hero_hp = local I32 -1
+                moved_ok = local U32 0
+                ww.query2 pos_c vel_c. fun ents, ps, _vs.
+                    j = local USize 0
+                    while j < ents.len.
+                        e = ents[j]
+                        p = Vec2 ps[j]
+                        match ww.get e hp_c.
+                            val hp_p => hero_hp <- hp_p.hp
+                            null => when p[0] > 3.99, p[0] < 4.01, p[1] > 5.99, p[1] < 6.01.
+                                moved_ok <- moved_ok + 1
+                        j <- j + 1
+
+                /testing/expectEqual (I32 89) hero_hp
+                /testing/expectEqual (U32 2000) moved_ok
+
+                ;; Re-entrant Layer 1 Hook Chain (`around` with `tess.hook/next`) across Wasm boundary
+                host2 = local PluginHost.init ()
+                defer (host2.deinit () catch ())
+                gp_wasm = readPluginAsset "mosaic/tess-out/plugins/sandbox_gameplay.wasm" "tess-out/plugins/sandbox_gameplay.wasm"
+                defer /mem/free gp_wasm
+                _ = host2.registerWasmMod gp_wasm (PH/gameplayPluginPolicy ())
+                _ = host2.registerWasmMod bm_wasm (PH/gameplayModPolicy ())
+                rep2 = local host2.bootstrap ()
+                defer rep2.deinit ()
+                rep2.requireOk ()
+
+                hp_dmg = (/ext/HookPoint I32 I32).define (host2.hooks ()) "sandbox.damage_scale"
+                bm_gid = (host2.orchestrator ()).modGuestId "mosaic.sandbox.behavior" orelse unreachable
+                bm_oid = (host2.orchestrator ()).modOwnerId "mosaic.sandbox.behavior" orelse unreachable
+                _ = hp_dmg.addGuest (host2.hooks ()) bm_oid .around 0 0 bm_gid "hook_damage_scale"
+
+                ;; Base computes `x * 10`; Wasm `around` calls `next(x + 2)` then adds `+1`: (5 + 2) * 10 + 1 = 71
+                scaled = (host2.hookBridge ()).invokePoint hp_dmg (fun x: I32 -> I32. x * 10) 5
+                /testing/expectEqual (I32 71) scaled
+
+;; Adapter bridging `/tess/driver/wasm_rt/WasmRuntime` into `tess bindgen --lang=tess` `WasmBridge`
+
+private BindgenCtx = struct {
+    .rt: ptr 'C WRT/WasmRuntime
+    .inst_id: U32
+    .scratch_base: U32
+    .scratch_cursor: U32
+}
+
+private bgFromCtx = fun p: ptr 'C Opaque -> ptr 'C BindgenCtx.
+    /unsafe/eraseAction. /refl/bitCast (ptr 'C BindgenCtx) p
+
+private bgCall = fun
+    ctx_p: ptr 'C Opaque
+    name: ptr 'Constant slice U8
+    args: ptr 'C slice GenBind/WasmVal
+    results: ptr 'C slice GenBind/WasmVal
+    exn_out: ptr 'C slice GenBind/WasmVal
+-> GenBind/WasmCallOut with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    /c/c_allocator.run. fun ().
+        bc = bgFromCtx ctx_p
+        a_arr = local [WRT/WasmVal{}] ** 16
+        r_arr = local [WRT/WasmVal{}] ** 16
+        i = local USize 0
+        while i < args.len, i < 16.
+            a_arr[i] <- WRT/WasmVal{ .kind = args[i].kind, .bits = args[i].bits }
+            i <- i + 1
+        out = local bc.rt.instanceCall bc.inst_id name a_arr[0 ..< args.len] r_arr[0 ..< results.len]
+        defer out.deinit ()
+        j = local USize 0
+        while j < results.len, j < 16.
+            results[j] <- GenBind/WasmVal{ .kind = r_arr[j].kind, .bits = r_arr[j].bits }
+            j <- j + 1
+        ef_sl = (@out.exn_fields).slice ()
+        k = local USize 0
+        while k < ef_sl.len, k < exn_out.len.
+            exn_out[k] <- GenBind/WasmVal{ .kind = ef_sl[k].kind, .bits = ef_sl[k].bits }
+            k <- k + 1
+        st_u8 : U8 = match out.status.
+            .ok => 0
+            .trap => 1
+            .exception => 2
+            _ => 3
+        GenBind/WasmCallOut{ .status = st_u8, .exn_tag = out.exn_tag, .exn_nfields = /instr/castWrap U32 ef_sl.len }
+
+private bgSaveScratch = fun ctx_p: ptr 'C Opaque -> U32 with [/mem/Read 'C, /host/Interop].
+    bc = bgFromCtx ctx_p
+    bc.scratch_cursor
+
+private bgResetScratch = fun ctx_p: ptr 'C Opaque, mark: U32 -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+].
+    bc = bgFromCtx ctx_p
+    bc.scratch_cursor <- mark
+
+private bgAllocScratch = fun ctx_p: ptr 'C Opaque, byte_len: U32, align: U32 -> U32
+    with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        bc = bgFromCtx ctx_p
+        al = if align < 1. U32 1 else align
+        aligned = /mem/alignForwardT bc.scratch_cursor al
+        end_off = aligned + byte_len
+        bc.scratch_cursor <- end_off
+        aligned
+
+private bgWriteMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, src: ptr 'C slice U8 -> ()
+    with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        when src.len == 0. return
+        bc = bgFromCtx ctx_p
+        ms = bc.rt.instanceMemory bc.inst_id "memory" orelse /ctrl/fail 'WasmMemoryError "missing memory export"
+        mp = ms.ptr orelse /ctrl/fail 'WasmMemoryError "null memory ptr"
+        off = /instr/castWrap USize offset
+        dst : ptr 'C slice U8 = /unsafe/eraseAction mp[off ..< off + src.len]
+        /mem/move dst src
+
+private bgReadMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, dst: ptr 'C slice U8 -> ()
+    with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        when dst.len == 0. return
+        bc = bgFromCtx ctx_p
+        ms = bc.rt.instanceMemory bc.inst_id "memory" orelse /ctrl/fail 'WasmMemoryError "missing memory export"
+        mp = ms.ptr orelse /ctrl/fail 'WasmMemoryError "null memory ptr"
+        off = /instr/castWrap USize offset
+        src : ptr 'C slice U8 = /unsafe/eraseAction mp[off ..< off + dst.len]
+        /mem/move dst src
+
+private bgResolveTag = fun ctx_p: ptr 'C Opaque, export_name: ptr 'Constant slice U8 -> opt U32
+    with [/mem/ReadWrite 'C, /host/Interop].
+        bc = bgFromCtx ctx_p
+        bc.rt.instanceTag bc.inst_id export_name
+
+private bgTagEq = fun ctx_p: ptr 'C Opaque, a: U32, b: U32 -> Bool with [
+    /mem/Read 'C
+    /host/Interop
+].
+    bc = bgFromCtx ctx_p
+    bc.rt.tagEq a b
+
+test tess_bindgen_generated_glue_roundtrip = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            (/fs/hostFsRead 'C).run. fun ().
+                guest_wasm = readPluginAsset "mosaic/tess-out/plugins/bindgen_abi_guest.wasm" "tess-out/plugins/bindgen_abi_guest.wasm"
+                defer /mem/free guest_wasm
+
+                err_b = local (/mem/ArrayList 'C U8).empty
+                defer err_b.deinit ()
+                rt = /mem/create 'C WRT/WasmRuntime
+                defer /mem/destroy rt
+                rt.* <- WRT/WasmRuntime.init @err_b orelse /ctrl/fail 'WasmRuntimeError "init failed"
+                defer rt.deinit ()
+
+                ecs_mem_id = rt.createMemory 1 true 16 @err_b orelse /ctrl/fail 'WasmMemoryError "createMemory failed"
+                lid = rt.createLinker @err_b orelse /ctrl/fail 'WasmLinkError "createLinker failed"
+                defer rt.destroyLinker lid
+                _ = rt.linkerRegisterMemory lid "kit" "ecs" ecs_mem_id @err_b
+
+                mod_id = rt.compile guest_wasm @err_b orelse /ctrl/fail 'WasmCompileError "compile failed"
+                is_trap = local false
+                inst_id = rt.linkerInstantiate lid mod_id @is_trap @err_b orelse /ctrl/fail 'WasmLinkError "instantiate failed"
+                defer rt.instanceDrop inst_id
+
+                sbase : U32 = match rt.instanceGlobalGet inst_id "__heap_base".
+                    val v => /mem/alignForwardT (WRT/asU32 v) (U32 16)
+                    null => 65536
+                bc = /mem/create 'C BindgenCtx
+                defer /mem/destroy bc
+                bc.* <- BindgenCtx{ .rt = rt, .inst_id = inst_id, .scratch_base = sbase, .scratch_cursor = sbase }
+
+                gen_bridge = GenBind/WasmBridge{
+                    .ctx = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) bc
+                    .call_fn = bgCall
+                    .save_scratch_fn = bgSaveScratch
+                    .reset_scratch_fn = bgResetScratch
+                    .alloc_scratch_fn = bgAllocScratch
+                    .write_mem0_fn = bgWriteMem0
+                    .read_mem0_fn = bgReadMem0
+                    .resolve_tag_fn = bgResolveTag
+                    .tag_eq_fn = bgTagEq
+                }
+
+                guest = local GenBind/Guest.init gen_bridge
+                guest.verify ()
+
+                p_out = guest.add_pair GenBind/Pair{ .a = 3.0, .b = -4.5 } 2.0
+                expectApprox 6.0 p_out.a
+                expectApprox -9.0 p_out.b
+
+                big_in = GenBind/BigRec{
+                    .x0 = 1.0, .x1 = 2.0, .x2 = 3.0
+                    .x3 = 4.0, .x4 = 5.0, .x5 = 6.0
+                }
+                big_out = guest.transform_big big_in 10.0
+                expectApprox 11.0 big_out.x0
+                expectApprox 13.0 big_out.x2
+                expectApprox 16.0 big_out.x5
+
+                h = guest.hash_bytes "ABC"
+                /testing/expectEqual (U32 198) h
+
+                ms = rt.memoryData ecs_mem_id orelse /ctrl/fail 'WasmMemoryError "memoryData failed"
+                mp = ms.ptr orelse /ctrl/fail 'WasmMemoryError "null memory ptr"
+                off : U32 = 64
+                pair_sl = /unsafe/eraseAction. do
+                    pair_buf : ptr 'C buffer GenBind/Pair = /refl/bitCast (ptr 'C buffer GenBind/Pair) (@mp[/instr/castWrap USize off])
+                    pair_buf[0 ..< 2]
+                pair_sl[0] <- GenBind/Pair{ .a = 2.0, .b = 5.0 }
+                pair_sl[1] <- GenBind/Pair{ .a = -1.0, .b = 4.0 }
+                scaled_n = guest.scale_ecs_pairs GenBind/RegionSlice{ .offset = off, .len = 2 } 3.0
+                /testing/expectEqual (U32 2) scaled_n
+                expectApprox 6.0 pair_sl[0].a
+                expectApprox 15.0 pair_sl[0].b
+                expectApprox -3.0 pair_sl[1].a
+                expectApprox 12.0 pair_sl[1].b
+
+                /testing/expectEqual (I32 5) (guest.checked_div 20 4)
+                caught_exn = local false
+                do
+                    _ = guest.checked_div 20 0
+                    ()
+                where
+                    /ctrl/Err => fun e: /ctrl/Error.
+                        when /str/eql e.msg "__tag_1" or /str/eql e.msg "uncaught Wasm exception".
+                            caught_exn <- true
+                /testing/expect caught_exn

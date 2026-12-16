@@ -1,0 +1,29 @@
+;;; Shared portable ECS component and event types imported by the native host,
+;;; dual-target game plugins (`sim_plugin.tess`), and Wasm32 guest modules.
+
+public Position = newtype vec 2 F32
+
+public Velocity = vec 2 F32
+
+public Health = newtype struct {
+    .hp: I32
+    .max_hp: I32
+}
+
+public Armor = struct {
+    .defense: I32
+    .thorns: I32
+}
+
+;;; Zero-sized tag component marking an entity as phase-shifted (vetoes incoming damage).
+public PhaseShifted = struct {}
+
+public DamageEvent = struct {
+    .attacker_raw: U64
+    .amount: I32
+    .applied_armor: I32
+}
+
+public CounterEvent = struct {
+    .thorns_damage: I32
+}

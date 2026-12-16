@@ -1,0 +1,18 @@
+;; Edit and save this file while `mosaic_sandbox` is running to live-reload
+;; the window title, window size, and camera zoom via `/kit/asset/AssetServer`.
+
+SandboxConfigAsset = struct {
+    .title: /asset/RelStr = ""
+    .window_width: U32 = 1024
+    .window_height: U32 = 768
+    .fixed_hz: U32 = 60
+    .camera_zoom: F32 = 1.05
+}
+
+SandboxConfigAsset{
+    .title = "Mosaic 2D Sandbox"
+    .window_width = 1024
+    .window_height = 768
+    .fixed_hz = 60
+    .camera_zoom = 1.05
+}

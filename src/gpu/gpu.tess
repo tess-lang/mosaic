@@ -1,0 +1,601 @@
+;;; Core `Gpu` context: bindless descriptor pool/layout/set, VMA allocator, command pool,
+;;; resource stores, `ShaderModule`, and generic `RingBuffer` / `SliceRingBuffer`.
+
+public ShaderModule = newtype struct {
+    .handle: ~/ffi/vk/VkShaderModule = null
+} with
+    init = fun
+        dev: ~/ffi/vk/VkDevice
+        bytecode: ptr $R slice U32
+    -> Self with [/mem/Read R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidShader (bytecode.len > 0). "empty SPIR-V bytecode"
+        smci = local ~/ffi/vk/VkShaderModuleCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .codeSize = bytecode.len * 4
+            .pCode = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C U32) bytecode.ptr
+        }
+        h = local ~/ffi/vk/VkShaderModule null
+        rc = ~/ffi/vk/vkCreateShaderModule dev (~/util/asCPtr @smci) null (~/util/asCPtr @h)
+        ~/gpu/util/checkVk rc "vkCreateShaderModule failed"
+        Self{ .handle = h }
+
+    initBytes = fun
+        dev: ~/ffi/vk/VkDevice
+        bytes: ptr $R slice U8
+    -> Self with [/mem/Read R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidShader (bytes.len >= 20 and bytes.len % 4 == 0).
+            "SPIR-V byte length must be >= 20 and multiple of 4"
+        smci = local ~/ffi/vk/VkShaderModuleCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .codeSize = bytes.len
+            .pCode = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C U32) bytes.ptr
+        }
+        h = local ~/ffi/vk/VkShaderModule null
+        rc = ~/ffi/vk/vkCreateShaderModule dev (~/util/asCPtr @smci) null (~/util/asCPtr @h)
+        ~/gpu/util/checkVk rc "vkCreateShaderModule failed"
+        Self{ .handle = h }
+
+    deinit = fun self: ptr $R Self, dev: ~/ffi/vk/VkDevice -> () with [
+        /mem/ReadWrite R
+        /host/Interop
+    ].
+        when self.handle != null.
+            ~/ffi/vk/vkDestroyShaderModule dev self.handle null
+            self.handle <- null
+
+public Gpu = newtype struct {
+    .device: opt ptr 'C ~/gpu/device/Device = null
+    .allocator: ~/ffi/vma/VmaAllocator = null
+    .max_images: U32 = 0
+    .max_samplers: U32 = 0
+    .descriptor_pool: ~/ffi/vk/VkDescriptorPool = null
+    .descriptor_layout: ~/ffi/vk/VkDescriptorSetLayout = null
+    .descriptor_set: ~/ffi/vk/VkDescriptorSet = null
+    .command_pool: ~/ffi/vk/VkCommandPool = null
+    .buffers: ~/gpu/buf/BufferStore = ~/gpu/buf/BufferStore{ .../refl/defaults }
+    .samplers: ~/gpu/sampler/SamplerStore = ~/gpu/sampler/SamplerStore{ .../refl/defaults }
+    .images: ~/gpu/image/ImageStore = ~/gpu/image/ImageStore{ .../refl/defaults }
+} with
+    init = fun
+        device: ptr $RD ~/gpu/device/Device
+    -> Self with [/mem/Read RD, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        idx_p = device.indexing_props
+        max_samplers = /math/min
+            ~/gpu/sampler/max_capacity
+            (/math/min
+                idx_p.maxPerStageDescriptorUpdateAfterBindSamplers
+                idx_p.maxDescriptorSetUpdateAfterBindSamplers)
+
+        max_images = local (/math/min
+            ~/gpu/image/max_capacity
+            (/math/min
+                idx_p.maxPerStageDescriptorUpdateAfterBindSampledImages
+                idx_p.maxDescriptorSetUpdateAfterBindSampledImages))
+
+        global_limit = idx_p.maxUpdateAfterBindDescriptorsInAllPools
+        while max_samplers + max_images > global_limit, max_images > 1.
+            max_images <- max_images / 2
+
+        pool_sizes = local [
+            ~/ffi/vk/VkDescriptorPoolSize{
+                .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                .descriptorCount = max_images
+            }
+            ~/ffi/vk/VkDescriptorPoolSize{
+                .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
+                .descriptorCount = max_samplers
+            }
+        ]
+
+        dpci = local ~/ffi/vk/VkDescriptorPoolCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO
+            .pNext = null
+            .flags = ~/ffi/vk/VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT
+            .maxSets = 1
+            .poolSizeCount = 2
+            .pPoolSizes = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorPoolSize) @pool_sizes
+        }
+
+        desc_pool = local ~/ffi/vk/VkDescriptorPool null
+        desc_layout = local ~/ffi/vk/VkDescriptorSetLayout null
+        cmd_pool = local ~/ffi/vk/VkCommandPool null
+        unwind defer do
+            when cmd_pool != null. ~/ffi/vk/vkDestroyCommandPool device.handle cmd_pool null
+            when desc_layout != null. ~/ffi/vk/vkDestroyDescriptorSetLayout device.handle desc_layout null
+            when desc_pool != null. ~/ffi/vk/vkDestroyDescriptorPool device.handle desc_pool null
+
+        rc_dp = ~/ffi/vk/vkCreateDescriptorPool device.handle (~/util/asCPtr @dpci) null (~/util/asCPtr @desc_pool)
+        ~/gpu/util/checkVk rc_dp "vkCreateDescriptorPool failed"
+
+        bind_flag: ~/ffi/vk/VkDescriptorBindingFlags = ~/ffi/vk/VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
+            bor ~/ffi/vk/VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
+        bind_flags = local [bind_flag, bind_flag]
+
+        bfci = local ~/ffi/vk/VkDescriptorSetLayoutBindingFlagsCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
+            .pNext = null
+            .bindingCount = 2
+            .pBindingFlags = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorBindingFlags) @bind_flags
+        }
+
+        bindless_stages : ~/ffi/vk/VkShaderStageFlags =
+            ~/ffi/vk/VK_SHADER_STAGE_ALL_GRAPHICS bor ~/ffi/vk/VK_SHADER_STAGE_COMPUTE_BIT
+
+        bindings = local [
+            ~/ffi/vk/VkDescriptorSetLayoutBinding{
+                .binding = 0
+                .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                .descriptorCount = max_images
+                .stageFlags = bindless_stages
+                .pImmutableSamplers = null
+            }
+            ~/ffi/vk/VkDescriptorSetLayoutBinding{
+                .binding = 1
+                .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
+                .descriptorCount = max_samplers
+                .stageFlags = bindless_stages
+                .pImmutableSamplers = null
+            }
+        ]
+
+        dslci = local ~/ffi/vk/VkDescriptorSetLayoutCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
+            .pNext = ~/util/asCOpaque @bfci
+            .flags = ~/ffi/vk/VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT
+            .bindingCount = 2
+            .pBindings = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorSetLayoutBinding) @bindings
+        }
+
+        rc_dsl = ~/ffi/vk/vkCreateDescriptorSetLayout device.handle (~/util/asCPtr @dslci) null (~/util/asCPtr @desc_layout)
+        ~/gpu/util/checkVk rc_dsl "vkCreateDescriptorSetLayout failed"
+
+        dsai = local ~/ffi/vk/VkDescriptorSetAllocateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO
+            .pNext = null
+            .descriptorPool = desc_pool
+            .descriptorSetCount = 1
+            .pSetLayouts = ~/util/asCPtr @desc_layout
+        }
+
+        desc_set = local ~/ffi/vk/VkDescriptorSet null
+        rc_ds = ~/ffi/vk/vkAllocateDescriptorSets device.handle (~/util/asCPtr @dsai) (~/util/asCPtr @desc_set)
+        ~/gpu/util/checkVk rc_ds "vkAllocateDescriptorSets failed"
+
+        cpci = local ~/ffi/vk/VkCommandPoolCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO
+            .pNext = null
+            .flags = ~/ffi/vk/VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT
+            .queueFamilyIndex = device.graphics_queue.family
+        }
+
+        rc_cp = ~/ffi/vk/vkCreateCommandPool device.handle (~/util/asCPtr @cpci) null (~/util/asCPtr @cmd_pool)
+        ~/gpu/util/checkVk rc_cp "vkCreateCommandPool failed"
+
+        ip = device.inst orelse /ctrl/fail 'InvalidState "device missing instance pointer"
+
+        vma_fns = local /mem/zeroes ~/ffi/vma/VmaVulkanFunctions
+        vma_fns.vkGetInstanceProcAddr <- ~/ffi/vk/vkGetInstanceProcAddr
+        vma_fns.vkGetDeviceProcAddr <- ~/ffi/vk/vkGetDeviceProcAddr
+
+        vma_ci = local ~/ffi/vma/VmaAllocatorCreateInfo{
+            .flags = ~/ffi/vma/VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT
+            .physicalDevice = device.pdev
+            .device = device.handle
+            .preferredLargeHeapBlockSize = 0
+            .pAllocationCallbacks = null
+            .pDeviceMemoryCallbacks = null
+            .pHeapSizeLimit = null
+            .pVulkanFunctions = ~/util/asCPtr @vma_fns
+            .instance = ip.handle
+            .vulkanApiVersion = ~/ffi/vk/VK_API_VERSION_1_3
+            .pTypeExternalMemoryHandleTypes = null
+        }
+
+        vma_alloc = local ~/ffi/vma/VmaAllocator null
+        rc_vma = ~/ffi/vma/vmaCreateAllocator (~/util/asCPtr @vma_ci) (~/util/asCPtr @vma_alloc)
+        ~/gpu/util/checkVk rc_vma "vmaCreateAllocator failed"
+
+        Self{
+            .device = ~/util/asCPtr device
+            .allocator = vma_alloc
+            .max_images = max_images
+            .max_samplers = max_samplers
+            .descriptor_pool = desc_pool
+            .descriptor_layout = desc_layout
+            .descriptor_set = desc_set
+            .command_pool = cmd_pool
+            .buffers = ~/gpu/buf/BufferStore.init device.handle vma_alloc
+            .samplers = ~/gpu/sampler/SamplerStore.init device.handle desc_set max_samplers
+            .images = ~/gpu/image/ImageStore.init device.handle vma_alloc desc_set max_images
+        }
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        self.images.deinit ()
+        self.samplers.deinit ()
+        self.buffers.deinit ()
+
+        when self.allocator != null.
+            ~/ffi/vma/vmaDestroyAllocator self.allocator
+            self.allocator <- null
+
+        when self.device is val dev.
+            when self.command_pool != null.
+                ~/ffi/vk/vkDestroyCommandPool dev.handle self.command_pool null
+                self.command_pool <- null
+            when self.descriptor_layout != null.
+                ~/ffi/vk/vkDestroyDescriptorSetLayout dev.handle self.descriptor_layout null
+                self.descriptor_layout <- null
+            when self.descriptor_pool != null.
+                ~/ffi/vk/vkDestroyDescriptorPool dev.handle self.descriptor_pool null
+                self.descriptor_pool <- null
+
+    deviceHandle = fun self: ptr $R Self -> ~/ffi/vk/VkDevice with [/mem/Read R, /mem/Read 'C].
+        when self.device is val dev.
+            return dev.handle
+        null
+
+    waitDeviceIdle = fun self: ptr $R Self -> () with [
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when self.device is val dev.
+            dev.waitIdle ()
+
+    ;;; Create a typed device-local BDA buffer holding `count` elements of `T`.
+    createBuffer = fun self: ptr $R Self, T: Type, count: U32 -> ~/gpu/buf/Buffer T with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        /ctrl/assert 'InvalidArgument (count > 0). "typed buffer element count must be > 0"
+        byte_len = /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize count)
+        raw = self.buffers.create byte_len ~/gpu/buf/default_usage ~/gpu/buf/default_mem_flags
+        (~/gpu/buf/Buffer T){
+            .raw = raw
+            .len = count
+        }
+
+    ;;; Create a typed GPU buffer with explicit Tess usage and memory property flags.
+    createBufferWith = fun
+        self: ptr $R Self
+        T: Type
+        count: U32
+        usage: ~/gpu/types/BufferUsage
+        mem_flags: ~/gpu/types/MemoryFlags
+    -> ~/gpu/buf/Buffer T with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        /ctrl/assert 'InvalidArgument (count > 0). "typed buffer element count must be > 0"
+        byte_len = /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize count)
+        raw = self.buffers.create byte_len (usage.toVk ()) (mem_flags.toVk ())
+        (~/gpu/buf/Buffer T){
+            .raw = raw
+            .len = count
+        }
+
+    destroyBuffer = fun self: ptr $R Self, b: ~/gpu/buf/Buffer $T -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.buffers.destroy b.raw
+
+    ;;; Typed 64-bit GPU device buffer pointer (`DeviceBuf T` = `ptr 'Device buffer T`).
+    bufferPtr = fun self: ptr $R Self, b: ~/gpu/buf/Buffer $T -> ~/gpu/shader_types/DeviceBuf T with [
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        addr_u64 = self.buffers.getAddress b.raw
+        /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DeviceBuf T) addr_u64
+
+    ;;; Typed 64-bit GPU device pointer to a single `T` (`DevicePtr T` = `ptr 'Device T`).
+    bufferSinglePtr = fun self: ptr $R Self, b: ~/gpu/buf/Buffer $T -> ~/gpu/shader_types/DevicePtr T with [
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        addr_u64 = self.buffers.getAddress b.raw
+        /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DevicePtr T) addr_u64
+
+    ;;; Low-level untyped byte buffer API (retained for staging & internal stores).
+    createRawBuffer = fun self: ptr $R Self, size: U32 -> ~/gpu/buf/RawBuffer with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.buffers.create size ~/gpu/buf/default_usage ~/gpu/buf/default_mem_flags
+
+    createRawBufferAdvanced = fun
+        self: ptr $R Self
+        size: U32
+        usage: ~/ffi/vk/VkBufferUsageFlags
+        mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
+    -> ~/gpu/buf/RawBuffer with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.buffers.create size usage mem_flags
+
+    destroyRawBuffer = fun self: ptr $R Self, b: ~/gpu/buf/RawBuffer -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.buffers.destroy b
+
+    rawBufferAddress = fun self: ptr $R Self, b: ~/gpu/buf/RawBuffer -> U64 with [
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.buffers.getAddress b
+
+    createImage = fun self: ptr $R Self, width: U32, height: U32 -> ~/gpu/image/Image with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.images.create width height ~/gpu/image/default_format ~/gpu/image/default_usage ~/gpu/image/default_mem_flags
+
+    createImageWith = fun
+        self: ptr $R Self
+        width: U32
+        height: U32
+        format: ~/gpu/types/Format
+        usage: ~/gpu/types/ImageUsage
+        mem_flags: ~/gpu/types/MemoryFlags
+    -> ~/gpu/image/Image with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.images.create width height (~/gpu/types/formatToVk format) (usage.toVk ()) (mem_flags.toVk ())
+
+    createImageAdvanced = fun
+        self: ptr $R Self
+        width: U32
+        height: U32
+        format: ~/ffi/vk/VkFormat
+        usage: ~/ffi/vk/VkImageUsageFlags
+        mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
+    -> ~/gpu/image/Image with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.images.create width height format usage mem_flags
+
+    imageRenderTarget = fun self: ptr $R Self, img: ~/gpu/image/Image -> ~/gpu/types/RenderTarget with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        self.images.getRenderTarget img
+
+    destroyImage = fun self: ptr $R Self, img: ~/gpu/image/Image -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.images.destroy img
+
+    linearSampler = fun self: ptr $R Self -> ~/gpu/sampler/Sampler with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.samplers.fetch ~/gpu/sampler/linear_config
+
+    nearestSampler = fun self: ptr $R Self -> ~/gpu/sampler/Sampler with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.samplers.fetch ~/gpu/sampler/nearest_config
+
+    customSampler = fun self: ptr $R Self, cfg: ~/gpu/sampler/SamplerConfig -> ~/gpu/sampler/Sampler with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.samplers.fetch cfg
+
+    createStagingBuffer = fun self: ptr $R Self, capacity: U32 -> ~/gpu/staging/StagingBuffer with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        ~/gpu/staging/StagingBuffer.init @self.buffers capacity
+
+    createShaderModule = fun self: ptr $R Self, bytecode: ptr $RB slice U32 -> ShaderModule with [
+        /mem/Read R
+        /mem/Read RB
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        ShaderModule.init (self.deviceHandle ()) bytecode
+
+    createShaderModuleBytes = fun self: ptr $R Self, bytes: ptr $RB slice U8 -> ShaderModule with [
+        /mem/Read R
+        /mem/Read RB
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        ShaderModule.initBytes (self.deviceHandle ()) bytes
+
+;;; Generic per-frame BDA ring buffer.
+public RingBuffer = fun T: Type -> Type.
+    elem_size = /refl/sizeOf T
+    total_bytes = elem_size * ../frame/max_in_flight
+
+    newtype struct {
+        .managed_buffer: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
+        .base_ptr: opt ptr 'C buffer T = null
+        .base_device_address: U64 = 0
+    } with
+        init = fun gpu: ptr $RG Gpu -> Self with [
+            /mem/ReadWrite RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            usage = ~/gpu/types/BufferUsage.shader_device_address
+            mem_flags = ~/gpu/types/MemoryFlags.host_visible_coherent
+            mb = gpu.createRawBufferAdvanced (/instr/castWrap U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
+            info = gpu.buffers.getAllocationInfo mb
+            bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) info.pMappedData
+            when bptr == null.
+                gpu.destroyRawBuffer mb
+                /ctrl/fail 'MemoryMapFailed "ring buffer allocation was not persistently mapped"
+            bda = gpu.rawBufferAddress mb
+            Self{
+                .managed_buffer = mb
+                .base_ptr = bptr
+                .base_device_address = bda
+            }
+
+        deinit = fun self: ptr $R Self, gpu: ptr $RG Gpu -> () with [
+            /mem/ReadWrite R
+            /mem/ReadWrite RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            when self.base_ptr != null.
+                gpu.destroyRawBuffer self.managed_buffer
+                self.base_ptr <- null
+                self.base_device_address <- 0
+
+        getPtr = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ptr 'C T with [
+            /mem/Read R
+            /ctrl/Err
+        ].
+            bp = self.base_ptr orelse /ctrl/fail 'InvalidState "ring buffer uninitialized"
+            /unsafe/eraseAction. @bp[/instr/castWrap USize frame_id]
+
+        write = fun self: ptr $R Self, frame_id: ../frame/FrameId, value: T -> () with [
+            /mem/Read R
+            /mem/Write 'C
+            /ctrl/Err
+        ].
+            p = self.getPtr frame_id
+            p.* <- value
+
+        getDeviceAddress = fun self: ptr $R Self, frame_id: ../frame/FrameId -> U64 with [/mem/Read R].
+            self.base_device_address + (/instr/castWrap U64 frame_id * /instr/castWrap U64 elem_size)
+
+        devicePtr = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ~/gpu/shader_types/DevicePtr T with [/mem/Read R].
+            /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DevicePtr T) (self.getDeviceAddress frame_id)
+
+;;; Generic per-frame persistently mapped BDA array ring buffer for zero-copy instanced GPU batches.
+public SliceRingBuffer = fun T: Type -> Type.
+    elem_size = /refl/sizeOf T
+
+    newtype struct {
+        .managed_buffer: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
+        .base_ptr: opt ptr 'C buffer T = null
+        .base_device_address: U64 = 0
+        .cap_per_frame: U32 = 0
+    } with
+        init = fun gpu: ptr $RG Gpu, cap_per_frame: U32 -> Self
+            with [/mem/ReadWrite RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+                /ctrl/assert 'InvalidArgument (cap_per_frame > 0). "SliceRingBuffer capacity must be > 0"
+                total_bytes: USize = elem_size * cap_per_frame * ../frame/max_in_flight
+                usage = ~/gpu/types/BufferUsage.shader_device_address
+                mem_flags = ~/gpu/types/MemoryFlags.host_visible_coherent
+                mb = gpu.createRawBufferAdvanced (/refl/convert U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
+                info = gpu.buffers.getAllocationInfo mb
+                bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) info.pMappedData
+                when bptr == null.
+                    gpu.destroyRawBuffer mb
+                    /ctrl/fail 'MemoryMapFailed "SliceRingBuffer allocation was not persistently mapped"
+                bda = gpu.rawBufferAddress mb
+                Self{
+                    .managed_buffer = mb
+                    .base_ptr = bptr
+                    .base_device_address = bda
+                    .cap_per_frame = cap_per_frame
+                }
+
+        deinit = fun self: ptr $R Self, gpu: ptr $RG Gpu -> ()
+            with [
+                /mem/ReadWrite R
+                /mem/ReadWrite RG
+                /mem/ReadWrite 'C
+                /mem/Alloc 'C
+                /host/Interop
+                /ctrl/Err
+            ].
+                when self.base_ptr != null.
+                    gpu.destroyRawBuffer self.managed_buffer
+                    self.base_ptr <- null
+                    self.base_device_address <- 0
+                    self.cap_per_frame <- 0
+
+        capacity = fun self: ptr $R Self -> U32 with [/mem/Read R].
+            self.cap_per_frame
+
+        sliceForFrame = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ptr 'C slice T
+            with [/mem/Read R, /ctrl/Err].
+                bp = self.base_ptr orelse /ctrl/fail 'InvalidState "SliceRingBuffer uninitialized"
+                start: USize = frame_id * self.cap_per_frame
+                end: USize = start + self.cap_per_frame
+                /unsafe/eraseAction. bp[start ..< end]
+
+        getDeviceAddress = fun self: ptr $R Self, frame_id: ../frame/FrameId -> U64 with [/mem/Read R].
+            stride: U64 = U64 self.cap_per_frame * U64 elem_size
+            self.base_device_address + U64 frame_id * stride
+
+        deviceBuf = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ~/gpu/shader_types/DeviceBuf T
+            with [/mem/Read R].
+                /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DeviceBuf T) (self.getDeviceAddress frame_id)

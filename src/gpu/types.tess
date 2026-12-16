@@ -1,0 +1,233 @@
+;;; Idiomatic Tess GPU enums, bitflags, geometry structs, and opaque render targets,
+;;; encapsulating `~/ffi/vk/*` behind clean Mosaic types.
+
+public DevicePtr = ~/gpu/shader_types/DevicePtr
+public DeviceBuf = ~/gpu/shader_types/DeviceBuf
+public ImageHandle = ~/gpu/shader_types/ImageHandle
+public SamplerHandle = ~/gpu/shader_types/SamplerHandle
+
+;;; Pixel / attachment format abstraction.
+public Format = enum {
+    .unknown
+    .r8g8b8a8_unorm
+    .r8g8b8a8_srgb
+    .b8g8r8a8_unorm
+    .b8g8r8a8_srgb
+    .r16g16b16a16_sfloat
+    .d32_sfloat
+    .d24_unorm_s8_uint
+}
+
+public formatToVk = fun fmt: Format -> ~/ffi/vk/VkFormat.
+    match fmt.
+        .unknown => ~/ffi/vk/VK_FORMAT_UNDEFINED
+        .r8g8b8a8_unorm => ~/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM
+        .r8g8b8a8_srgb => ~/ffi/vk/VK_FORMAT_R8G8B8A8_SRGB
+        .b8g8r8a8_unorm => ~/ffi/vk/VK_FORMAT_B8G8R8A8_UNORM
+        .b8g8r8a8_srgb => ~/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB
+        .r16g16b16a16_sfloat => ~/ffi/vk/VK_FORMAT_R16G16B16A16_SFLOAT
+        .d32_sfloat => ~/ffi/vk/VK_FORMAT_D32_SFLOAT
+        .d24_unorm_s8_uint => ~/ffi/vk/VK_FORMAT_D24_UNORM_S8_UINT
+
+public formatFromVk = fun raw: ~/ffi/vk/VkFormat -> Format with [/ctrl/Err].
+    if raw == ~/ffi/vk/VK_FORMAT_UNDEFINED. .unknown
+    else if raw == ~/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM. .r8g8b8a8_unorm
+    else if raw == ~/ffi/vk/VK_FORMAT_R8G8B8A8_SRGB. .r8g8b8a8_srgb
+    else if raw == ~/ffi/vk/VK_FORMAT_B8G8R8A8_UNORM. .b8g8r8a8_unorm
+    else if raw == ~/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB. .b8g8r8a8_srgb
+    else if raw == ~/ffi/vk/VK_FORMAT_R16G16B16A16_SFLOAT. .r16g16b16a16_sfloat
+    else if raw == ~/ffi/vk/VK_FORMAT_D32_SFLOAT. .d32_sfloat
+    else if raw == ~/ffi/vk/VK_FORMAT_D24_UNORM_S8_UINT. .d24_unorm_s8_uint
+    else /ctrl/fail 'UnsupportedFormat "unsupported VkFormat value"
+
+;;; Bitmask of shader stages (e.g. for push constant visibility).
+public ShaderStageFlags = newtype U32 with
+    none = Self 0
+    vertex = Self 1
+    fragment = Self 2
+    compute = Self 4
+    all_graphics = Self 3
+
+    union = fun self: Self, other: Self -> Self.
+        Self (U32 self bor U32 other)
+
+    has = fun self: Self, flag: Self -> Bool.
+        U32 self band U32 flag != 0
+
+    isEmpty = fun self: Self -> Bool.
+        U32 self == 0
+
+    toVk = fun self: Self -> ~/ffi/vk/VkShaderStageFlags.
+        out = local U32 0
+        when self.has vertex. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_VERTEX_BIT
+        when self.has fragment. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_FRAGMENT_BIT
+        when self.has compute. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_COMPUTE_BIT
+        out
+
+;;; GPU buffer usage flags.
+public BufferUsage = newtype U32 with
+    transfer_src = Self 1
+    transfer_dst = Self 2
+    shader_device_address = Self 4
+    storage = Self 8
+    uniform = Self 16
+    index = Self 32
+    vertex = Self 64
+    default_bda = Self 6
+
+    union = fun self: Self, other: Self -> Self.
+        Self (U32 self bor U32 other)
+
+    has = fun self: Self, flag: Self -> Bool.
+        U32 self band U32 flag != 0
+
+    toVk = fun self: Self -> ~/ffi/vk/VkBufferUsageFlags.
+        out = local U32 0
+        when self.has transfer_src. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+        when self.has transfer_dst. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT
+        when self.has shader_device_address. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+        when self.has storage. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+        when self.has uniform. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+        when self.has index. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+        when self.has vertex. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+        out
+
+;;; GPU memory property flags.
+public MemoryFlags = newtype U32 with
+    device_local = Self 1
+    host_visible = Self 2
+    host_coherent = Self 4
+    host_cached = Self 8
+    host_visible_coherent = Self 6
+
+    union = fun self: Self, other: Self -> Self.
+        Self (U32 self bor U32 other)
+
+    has = fun self: Self, flag: Self -> Bool.
+        U32 self band U32 flag != 0
+
+    toVk = fun self: Self -> ~/ffi/vk/VkMemoryPropertyFlags.
+        out = local U32 0
+        when self.has device_local. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+        when self.has host_visible. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        when self.has host_coherent. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        when self.has host_cached. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+        out
+
+;;; GPU image usage flags.
+public ImageUsage = newtype U32 with
+    transfer_src = Self 1
+    transfer_dst = Self 2
+    sampled = Self 4
+    storage = Self 8
+    color_attachment = Self 16
+    depth_stencil_attachment = Self 32
+    default_sampled = Self 22
+
+    union = fun self: Self, other: Self -> Self.
+        Self (U32 self bor U32 other)
+
+    has = fun self: Self, flag: Self -> Bool.
+        U32 self band U32 flag != 0
+
+    toVk = fun self: Self -> ~/ffi/vk/VkImageUsageFlags.
+        out = local U32 0
+        when self.has transfer_src. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+        when self.has transfer_dst. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        when self.has sampled. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_SAMPLED_BIT
+        when self.has storage. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_STORAGE_BIT
+        when self.has color_attachment. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        when self.has depth_stencil_attachment. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+        out
+
+;;; GPU image layout abstraction.
+public ImageLayout = enum {
+    .uninitialized
+    .general
+    .color_attachment
+    .depth_stencil_attachment
+    .shader_read_only
+    .transfer_src
+    .transfer_dst
+    .present_src
+}
+
+public imageLayoutToVk = fun lyt: ImageLayout -> ~/ffi/vk/VkImageLayout.
+    match lyt.
+        .uninitialized => ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+        .general => ~/ffi/vk/VK_IMAGE_LAYOUT_GENERAL
+        .color_attachment => ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+        .depth_stencil_attachment => ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+        .shader_read_only => ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        .transfer_src => ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL
+        .transfer_dst => ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+        .present_src => ~/ffi/vk/VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+
+;;; 2D integer rectangle for scissor and dynamic rendering regions.
+public Rect2D = newtype struct {
+    .offset: /math/IVec2 = [0, 0]
+    .extent: /math/UVec2 = [0, 0]
+} with
+    fromExtent = fun ext: /math/UVec2 -> Self.
+        Self{
+            .offset = [0, 0]
+            .extent = ext
+        }
+
+    toVk = fun self: Self -> ~/ffi/vk/VkRect2D.
+        ~/ffi/vk/VkRect2D{
+            .offset = { .x = self.offset[0], .y = self.offset[1] }
+            .extent = { .width = self.extent[0], .height = self.extent[1] }
+        }
+
+;;; 2D floating-point viewport for dynamic rendering.
+public Viewport = newtype struct {
+    .pos: /math/Vec2 = [0.0, 0.0]
+    .size: /math/Vec2 = [0.0, 0.0]
+    .min_depth: F32 = 0.0
+    .max_depth: F32 = 1.0
+} with
+    fromExtent = fun ext: /math/UVec2 -> Self.
+        Self{
+            .pos = [0.0, 0.0]
+            .size = [/refl/convert ext[0], /refl/convert ext[1]]
+            .min_depth = 0.0
+            .max_depth = 1.0
+        }
+
+    toVk = fun self: Self -> ~/ffi/vk/VkViewport.
+        ~/ffi/vk/VkViewport{
+            .x = self.pos[0]
+            .y = self.pos[1]
+            .width = self.size[0]
+            .height = self.size[1]
+            .minDepth = self.min_depth
+            .maxDepth = self.max_depth
+        }
+
+;;; Depth/stencil clear value.
+public ClearDepthStencil = newtype struct {
+    .depth: F32 = 1.0
+    .stencil: U32 = 0
+} with
+    toVk = fun self: Self -> ~/ffi/vk/VkClearDepthStencilValue.
+        ~/ffi/vk/VkClearDepthStencilValue{
+            .depth = self.depth
+            .stencil = self.stencil
+        }
+
+;;; Opaque dynamic-rendering color/depth target handle (hides raw `VkImageView`).
+public RenderTarget = newtype struct {
+    .view: ~/ffi/vk/VkImageView = null
+    .extent: /math/UVec2 = [0, 0]
+    .format: Format = .unknown
+} with
+    fromVkView = fun view: ~/ffi/vk/VkImageView, extent: /math/UVec2, format: Format -> Self.
+        Self{
+            .view = view
+            .extent = extent
+            .format = format
+        }
+
+    isValid = fun self: Self -> Bool.
+        self.view != null

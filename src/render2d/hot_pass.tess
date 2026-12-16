@@ -1,0 +1,234 @@
+;;; Hot-reloadable native `.so` custom render pass host built on Layer 2 `/kit/reload/NativeReloader`.
+;;;
+;;; Compiles standalone `--emit=sharedlib` render pass modules (e.g. `overlay_pass.tess`),
+;;; swaps versioned OS shared libraries via `dlopen`/`dlclose` with automatic state handoff
+;;; (`export_state` -> `on_reload`) and rollback on compile or ABI failures, and invokes
+;;; each pass with a fixed C-ABI `RenderPassCtx` callback struct.
+
+Reload = /kit/reload
+Ren = ~/sdk/render
+
+public SubmitQuadCallback = ptr 'C (fun
+    queue_opaque: opt ptr 'C Opaque
+    x: F32
+    y: F32
+    w: F32
+    h: F32
+    r: F32
+    g: F32
+    b: F32
+    a: F32
+    z: F32
+-> () with [/mem/ReadWrite 'C, /host/Interop])
+
+;;; Stable C-ABI context struct passed as the `shell` pointer to `--emit=sharedlib` custom render passes.
+public RenderPassCtx = struct {
+    .queue_opaque: opt ptr 'C Opaque = null
+    .submit_quad_fn: opt SubmitQuadCallback = null
+    .viewport_w: U32 = 0
+    .viewport_h: U32 = 0
+    .white_handle: U32 = 0
+    .sampler_handle: U32 = 0
+    .frame_count: U64 = 0
+    .last_marker: I32 = 0
+    .camera_x: F32 = 0.0
+    .camera_y: F32 = 0.0
+    .camera_zoom: F32 = 1.0
+    .elapsed_sec: F32 = 0.0
+}
+
+private hostSubmitOverlayQuad = fun
+    queue_opaque: opt ptr 'C Opaque
+    x: F32
+    y: F32
+    w: F32
+    h: F32
+    r: F32
+    g: F32
+    b: F32
+    a: F32
+    z: F32
+-> () with [/mem/ReadWrite 'C, /host/Interop].
+    when queue_opaque is val qp.
+        rq : ptr 'C (Ren/RenderQueue 'C) = /unsafe/eraseAction. /refl/bitCast (ptr 'C (Ren/RenderQueue 'C)) qp
+        /c/c_allocator.run. fun ().
+            rq.submitQuad Ren/QuadCmd{
+                .pos = [x, y]
+                .size = [w, h]
+                .uv = [0.0, 0.0, 1.0, 1.0]
+                .color = [r, g, b, a]
+                .rot = 0.0
+                .z = z
+                .image_handle = rq.white_image
+                .sampler_handle = rq.default_sampler
+            } catch ()
+
+private dupC = fun s: ptr $Rs slice U8 -> /mem/ArrayList 'C U8
+    with [/mem/Read Rs, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        (/mem/ArrayList 'C U8).fromSlice s
+
+;;; Host wrapper managing one hot-reloadable native `.so` custom render pass over `NativeReloader 'C`.
+public HotRenderPass = newtype struct {
+    .pass_name: /mem/ArrayList 'C U8 = (/mem/ArrayList 'C U8).empty
+    .ctx: opt ptr 'C RenderPassCtx = null
+    .shell: Reload/PersistentShell 'C = (Reload/PersistentShell 'C){}
+    .reloader: Reload/NativeReloader 'C = (Reload/NativeReloader 'C){}
+    .compiler: Reload/CliSharedLibCompiler 'C = (Reload/CliSharedLibCompiler 'C){}
+    .loaded: Bool = false
+} with
+    ;;; Initialize a `HotRenderPass` using `tess_bin` and `stdlib_root` to compile `--emit=sharedlib` passes.
+    init = fun
+        pass_name: ptr $Rn slice U8
+        tess_bin: ptr $Rt slice U8
+        stdlib_root: ptr $Rs slice U8
+        cfg: Reload/NativeReloaderConfig
+    -> Self with [
+        /mem/Read Rn
+        /mem/Read Rt
+        /mem/Read Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /time/Clock
+        /ctrl/Err
+    ].
+        ctx_p = /mem/create 'C RenderPassCtx
+        unwind defer /mem/destroy ctx_p
+        ctx_p.* <- RenderPassCtx{
+            .submit_quad_fn = hostSubmitOverlayQuad
+        }
+        ctx_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) ctx_p
+        no_man : ptr 'Constant slice U8 = ""
+        Self{
+            .pass_name = dupC pass_name
+            .ctx = ctx_p
+            .shell = (Reload/PersistentShell 'C).init ctx_opaque
+            .reloader = (Reload/NativeReloader 'C).init cfg
+            .compiler = (Reload/CliSharedLibCompiler 'C).init tess_bin stdlib_root no_man
+            .loaded = false
+        }
+
+    ;;; Compile and load `source_path` as a versioned shared library inside `cache_dir`.
+    load = fun
+        self: ptr $R Self
+        source_path: ptr $Rp slice U8
+        cache_dir: ptr $Rc slice U8
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read Rp
+        /mem/Read Rc
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /fs/FsWrite 'C
+        /process/Process 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        /fs/mkdir 'C cache_dir
+        desc = local (Reload/NativeModuleDesc 'C){
+            .name = dupC (self.pass_name.slice ())
+            .source_path = dupC source_path
+            .cache_dir = dupC cache_dir
+        }
+        Reload/runHostDynLibLoader 'C. fun ().
+            (@self.compiler).run. fun ().
+                _ = (@self.reloader).loadModule @self.shell desc
+        self.loaded <- true
+
+    ;;; Bind `queue` into `RenderPassCtx` and execute the loaded `.so` render pass `step` hook.
+    execute = fun
+        self: ptr $R Self
+        queue: ptr 'C (Ren/RenderQueue 'C)
+        dt: F32
+    -> I32 with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        unless self.loaded. return 0
+        cp = self.ctx orelse return 0
+        cp.queue_opaque <- /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) queue
+        cp.viewport_w <- queue.viewport[0]
+        cp.viewport_h <- queue.viewport[1]
+        cp.white_handle <- queue.white_image
+        cp.sampler_handle <- queue.default_sampler
+        cp.frame_count <- cp.frame_count + 1
+        cp.camera_x <- queue.camera_pos[0]
+        cp.camera_y <- queue.camera_pos[1]
+        cp.camera_zoom <- queue.camera_zoom
+        cp.elapsed_sec <- cp.elapsed_sec + dt
+        defer do
+            cp.queue_opaque <- null
+        Reload/runHostDynLibLoader 'C. fun ().
+            (@self.reloader).callStep (self.pass_name.slice ()) @self.shell dt
+
+    ;;; Trigger an immediate live `.so` recompilation and atomic swap (preserving old `.so` on compile/ABI error).
+    reloadNow = fun self: ptr $R Self -> Reload/NativeReloadEvent 'C with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /fs/FsWrite 'C
+        /process/Process 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        Reload/runHostDynLibLoader 'C. fun ().
+            (@self.compiler).run. fun ().
+                (@self.reloader).reloadModuleNow @self.shell (self.pass_name.slice ())
+
+    ;;; Poll watched `.so` pass source mtimes and hot-reload on change.
+    pollReload = fun
+        self: ptr $R Self
+        events_out: ptr $Re (/mem/ArrayList 'C (Reload/NativeReloadEvent 'C))
+    -> U32 with [
+        /mem/ReadWrite R
+        /mem/ReadWrite Re
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /fs/FsWrite 'C
+        /time/Clock
+        /process/Process 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        unless self.loaded. return 0
+        Reload/runHostDynLibLoader 'C. fun ().
+            (@self.compiler).run. fun ().
+                (@self.reloader).poll @self.shell events_out
+
+    ;;; Return the `last_marker` value written by the loaded `.so` pass.
+    lastMarker = fun self: ptr $R Self -> I32 with [/mem/Read R, /mem/Read 'C].
+        match self.ctx.
+            val cp => cp.last_marker
+            null => 0
+
+    ;;; Return active reload stats for this pass.
+    stats = fun self: ptr $R Self -> opt Reload/NativeModuleStats with [/mem/Read R, /mem/Read 'C].
+        (@self.reloader).moduleStats (self.pass_name.slice ())
+
+    ;;; Unload the OS shared library and release all host buffers.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsWrite 'C
+        /host/Interop
+    ].
+        when self.loaded.
+            do
+                Reload/runHostDynLibLoader 'C. fun ().
+                    _ = (@self.reloader).unloadAll @self.shell
+            where
+                /ctrl/Err => fun _: /ctrl/Error -> (). ()
+            self.loaded <- false
+        (@self.reloader).deinit ()
+        (@self.compiler).deinit ()
+        (@self.shell).deinit ()
+        self.pass_name.deinit ()
+        when self.ctx is val cp.
+            /mem/destroy cp
+            self.ctx <- null

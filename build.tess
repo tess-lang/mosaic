@@ -1,0 +1,444 @@
+;;; Mosaic engine pure-Tess build script
+;;; Usage:
+;;;   tess build --manifest mosaic/package.tess --list-steps
+;;;   tess build --manifest mosaic/package.tess [test|demo|run-demo|sandbox|run-sandbox|shaders|plugins|regen-bindings|deps]
+;;;   tess watch build --manifest mosaic/package.tess shaders
+;;;   tess watch build --manifest mosaic/package.tess plugins
+
+private OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
+
+private buildVma = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    lib_file = local ctx.outPath "libvma.a"
+    defer lib_file.deinit ()
+    src_file = local ctx.path "deps/vma_impl.cpp"
+    defer src_file.deinit ()
+    hdr_file = local ctx.path "deps/vk_mem_alloc.h"
+    defer hdr_file.deinit ()
+    ins = local [src_file.slice (), hdr_file.slice ()]
+    unless ctx.isStaleOne (lib_file.slice ()) ins[0 ..< 2]. return
+
+    ctx.log "Building VMA static library -> mosaic/tess-out/libvma.a"
+    /fs/mkdir R (ctx.outDir ())
+    obj_file = local ctx.outPath "vma_impl.o"
+    defer do
+        (/fs/remove R (obj_file.slice ())) catch ()
+        obj_file.deinit ()
+    deps_dir = local ctx.path "deps"
+    defer deps_dir.deinit ()
+
+    cc = local (/process/Command R).init (ctx.resolveCxx ())
+    defer cc.deinit ()
+    cc.arg "-std=c++17"
+    cc.arg "-O2"
+    cc.arg "-I"
+    cc.arg (deps_dir.slice ())
+    cc.arg "-c"
+    cc.arg (src_file.slice ())
+    cc.arg "-o"
+    cc.arg (obj_file.slice ())
+    ctx.runChecked @cc "failed to compile VMA C++ implementation"
+
+    car = local (/process/Command R).init (ctx.resolveAr ())
+    defer car.deinit ()
+    car.arg "rcs"
+    car.arg (lib_file.slice ())
+    car.arg (obj_file.slice ())
+    ctx.runChecked @car "failed to archive libvma.a"
+
+private buildGlfw = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    kit_lib = local ctx.path "../kit/tess-out/lib/libglfw.a"
+    defer kit_lib.deinit ()
+    when /fs/exists R (kit_lib.slice ()). return
+
+    ctx.log "Building vendored GLFW 3.4 via kit/build.tess -> kit/tess-out/lib/libglfw.a"
+    kit_man = local ctx.path "../kit/package.tess"
+    defer kit_man.deinit ()
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--manifest"
+    cmd.arg (kit_man.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "glfw"
+    ctx.runChecked @cmd "failed to build vendored GLFW 3.4 from kit"
+
+private buildWasmtime = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    wt_manifest = local ctx.path "../tess/deps/wasmtime/Cargo.toml"
+    defer wt_manifest.deinit ()
+    wt_target = local ctx.path "../tess/deps/wasmtime/target"
+    defer wt_target.deinit ()
+    wt_rs = local ctx.path "../tess/deps/wasmtime/src/lib.rs"
+    defer wt_rs.deinit ()
+    src_lib = local ctx.path "../tess/deps/wasmtime/target/release/libtess_wasmtime.a"
+    defer src_lib.deinit ()
+    out_lib = local ctx.outPath "libtess_wasmtime.a"
+    defer out_lib.deinit ()
+
+    ins = local [wt_rs.slice (), wt_manifest.slice ()]
+    no_rt : opt ptr 'Constant slice U8 = null
+    ctx.buildCargoRelease (wt_manifest.slice ()) (wt_target.slice ()) (src_lib.slice ()) no_rt ins[0 ..< 2]
+
+    cp_ins = local [src_lib.slice ()]
+    when ctx.isStaleOne (out_lib.slice ()) cp_ins[0 ..< 1].
+        /fs/copyFile R (src_lib.slice ()) (out_lib.slice ())
+
+private buildShaderOne = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    src_rel: ptr 'Constant slice U8
+    types_rel: ptr 'Constant slice U8
+    out_spv_rel: ptr 'Constant slice U8
+    out_mf_rel: ptr 'Constant slice U8
+-> () with (/build/NativeBuildEffects R).
+    src_p = local ctx.path src_rel
+    defer src_p.deinit ()
+    typ_p = local ctx.path types_rel
+    defer typ_p.deinit ()
+    out_p = local ctx.outPath out_spv_rel
+    defer out_p.deinit ()
+    mf_p = local ctx.outPath out_mf_rel
+    defer mf_p.deinit ()
+    man_p = local ctx.path "test/suite.tess"
+    defer man_p.deinit ()
+
+    ins = local [src_p.slice (), typ_p.slice (), ctx.compiler ()]
+    when /fs/exists R (mf_p.slice ()) and not ctx.isStaleOne (out_p.slice ()) ins[0 ..< 3].
+        return
+
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--atomic"
+    cmd.arg "--target=spirv64"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    when ctx.hasTool "spirv-val". cmd.arg "--validate"
+    cmd.arg "-o"
+    cmd.arg (out_p.slice ())
+    cmd.arg (src_p.slice ())
+    ctx.runChecked @cmd "failed to compile Mosaic SPIR-V shader"
+
+private buildShaders = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    /fs/mkdir R (ctx.outDir ())
+    ;; `render2d_shader` and `demo` shaders are inline `shader [/attr/target .spirv64].`;
+    ;; `min.shader.tess` stays standalone for the disk-watched `HotPipeline.init` test.
+    buildShaderOne ctx "test/shaders/min.shader.tess" "test/shaders/min_types.tess" "min.shader.spv" "min.shader.tess-spv.json"
+
+private PluginSpec = struct {
+    .src_rel: ptr 'Constant slice U8
+    .manifest_rel: ptr 'Constant slice U8
+    .stem: ptr 'Constant slice U8
+    .extra_dep: ptr 'Constant slice U8
+    .emit_abi: Bool
+}
+
+private mosaic_plugins : array 9 PluginSpec = [
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v1", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_v2.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v2", .extra_dep = "test/plugins/sim_plugin.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_bad_abi.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_bad_abi", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_unauth_render.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_unauth_render", .extra_dep = "src/sdk/render.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/bindgen_abi_guest.tess", .manifest_rel = "test/suite.tess", .stem = "bindgen_abi_guest", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = true }
+    PluginSpec{ .src_rel = "examples/sandbox/mods/gameplay/main.tess", .manifest_rel = "examples/sandbox/mods/gameplay/package.tess", .stem = "sandbox_gameplay", .extra_dep = "examples/sandbox/mods/gameplay/mod.data.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "examples/sandbox/mods/behavior/main.tess", .manifest_rel = "examples/sandbox/mods/behavior/package.tess", .stem = "sandbox_behavior_mod", .extra_dep = "examples/sandbox/mods/behavior/mod.data.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "examples/sandbox/test/plugins/behavior_mod_v2.tess", .manifest_rel = "examples/sandbox/mods/behavior/package.tess", .stem = "sandbox_behavior_mod_v2", .extra_dep = "examples/sandbox/mods/behavior/main.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "examples/sandbox/mods/render/main.tess", .manifest_rel = "examples/sandbox/mods/render/package.tess", .stem = "sandbox_render", .extra_dep = "examples/sandbox/mods/render/mod.data.tess", .emit_abi = false }
+]
+
+private buildPlugins = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    pdir = local ctx.outPath "plugins"
+    defer pdir.deinit ()
+    /fs/mkdir R (pdir.slice ())
+
+    d_sim = local ctx.path "test/plugins/sim_plugin.tess"
+    defer d_sim.deinit ()
+    d_st = local ctx.path "test/plugins/sim_types.tess"
+    defer d_st.deinit ()
+    d_sbt = local ctx.path "examples/sandbox/types.tess"
+    defer d_sbt.deinit ()
+    d_ev = local ctx.path "../kit/src/ecs/sdk_events.tess"
+    defer d_ev.deinit ()
+    d_wd = local ctx.path "../kit/src/ecs/sdk.tess"
+    defer d_wd.deinit ()
+    d_rn = local ctx.path "src/sdk/render.tess"
+    defer d_rn.deinit ()
+    d_tm = local ctx.path "../kit/src/app/time.tess"
+    defer d_tm.deinit ()
+
+    i = local USize 0
+    while i < 9.
+        ps = mosaic_plugins[i]
+        src_p = local ctx.path ps.src_rel
+        defer src_p.deinit ()
+        man_p = local ctx.path ps.manifest_rel
+        defer man_p.deinit ()
+        ext_p = local ctx.path ps.extra_dep
+        defer ext_p.deinit ()
+
+        out_w = local (OwnedStr R).empty
+        defer out_w.deinit ()
+        out_w.appendSlice (pdir.slice ())
+        out_w.append (U8 '/')
+        out_w.appendSlice ps.stem
+        out_w.appendSlice ".wasm"
+
+        out_a = local (OwnedStr R).empty
+        defer out_a.deinit ()
+        out_a.appendSlice (pdir.slice ())
+        out_a.append (U8 '/')
+        out_a.appendSlice ps.stem
+        out_a.appendSlice ".tess-abi.json"
+
+        ins = local [
+            src_p.slice (), man_p.slice (), ext_p.slice (), d_sim.slice (), d_st.slice (), d_sbt.slice ()
+            d_ev.slice (), d_wd.slice (), d_rn.slice (), d_tm.slice (), ctx.compiler ()
+        ]
+        needs_build = (ps.emit_abi and not /fs/exists R (out_a.slice ())) or ctx.isStaleOne (out_w.slice ()) ins[0 ..< 11]
+        when needs_build.
+            cmd = local ctx.tessCmd ()
+            defer cmd.deinit ()
+            cmd.arg "build"
+            cmd.arg "--no-build-script"
+            cmd.arg "--atomic"
+            cmd.arg "--target=wasm32"
+            cmd.arg "--manifest"
+            cmd.arg (man_p.slice ())
+            ctx.addStdlibFlag @cmd
+            when ps.emit_abi.
+                ef = local (OwnedStr R).empty
+                defer ef.deinit ()
+                ef.appendSlice "--emit-abi="
+                ef.appendSlice (out_a.slice ())
+                cmd.arg (ef.slice ())
+            cmd.arg "-o"
+            cmd.arg (out_w.slice ())
+            cmd.arg (src_p.slice ())
+            ctx.runChecked @cmd "failed to compile Mosaic Wasm32 plugin"
+        i <- i + 1
+
+private buildBindgenAbi = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    gen_bind = local ctx.path "test/plugins/bindgen_abi_bindings.tess"
+    defer gen_bind.deinit ()
+    gen_abi = local ctx.outPath "plugins/bindgen_abi_guest.tess-abi.json"
+    defer gen_abi.deinit ()
+    ins = local [gen_abi.slice (), ctx.compiler ()]
+    unless ctx.isStaleOne (gen_bind.slice ()) ins[0 ..< 2]. return
+
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "bindgen"
+    cmd.arg "--lang=tess"
+    cmd.arg (gen_abi.slice ())
+    cmd.arg "-o"
+    cmd.arg (gen_bind.slice ())
+    ctx.runChecked @cmd "failed to generate bindgen_abi_bindings.tess"
+
+private regenBindings = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    ffi_dir = local ctx.path "src/ffi"
+    defer ffi_dir.deinit ()
+    /fs/mkdir R (ffi_dir.slice ())
+
+    ;; Vulkan
+    ctx.log "Generating mosaic/src/ffi/vk.tess"
+    vk_cfg = local ctx.path "bindgen/vk.bindgen.tess"
+    defer vk_cfg.deinit ()
+    vk_out = local ctx.path "src/ffi/vk.tess"
+    defer vk_out.deinit ()
+    c1 = local ctx.tessCmd ()
+    defer c1.deinit ()
+    c1.arg "bindgen"
+    c1.arg "--lang=tess"
+    c1.arg "--config"
+    c1.arg (vk_cfg.slice ())
+    c1.arg "/usr/include/vulkan/vulkan.h"
+    c1.arg "-o"
+    c1.arg (vk_out.slice ())
+    ctx.runChecked @c1 "failed to generate vk.tess"
+
+    ;; VMA
+    ctx.log "Generating mosaic/src/ffi/vma.tess"
+    vma_cfg = local ctx.path "bindgen/vma.bindgen.tess"
+    defer vma_cfg.deinit ()
+    vma_out = local ctx.path "src/ffi/vma.tess"
+    defer vma_out.deinit ()
+    deps_dir = local ctx.path "deps"
+    defer deps_dir.deinit ()
+    vma_h = local ctx.path "deps/vk_mem_alloc.h"
+    defer vma_h.deinit ()
+    c2 = local ctx.tessCmd ()
+    defer c2.deinit ()
+    c2.arg "bindgen"
+    c2.arg "--lang=tess"
+    c2.arg "--config"
+    c2.arg (vma_cfg.slice ())
+    c2.arg "-I"
+    c2.arg "/usr/include"
+    c2.arg "-I"
+    c2.arg (deps_dir.slice ())
+    c2.arg (vma_h.slice ())
+    c2.arg "-o"
+    c2.arg (vma_out.slice ())
+    ctx.runChecked @c2 "failed to generate vma.tess"
+
+    ;; Vulkan & VMA bindings (GLFW lives in `/kit/window` and Wasmtime in `/tess/driver/wasmtime_ffi`)
+
+private runTests = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    ;; Run engine test suite (`mosaic/test/`)
+    man_p = local ctx.path "test/suite.tess"
+    defer man_p.deinit ()
+    test_dir = local ctx.path "test"
+    defer test_dir.deinit ()
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    cmd.arg "test"
+    cmd.arg "--target=native"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    when ctx.option "filter" is val flt.
+        cmd.arg "--filter"
+        cmd.arg flt
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    cmd.arg (test_dir.slice ())
+    ctx.runChecked @cmd "Mosaic engine test suite failed"
+
+    ;; Run sandbox example test suite (`mosaic/examples/sandbox/test/`)
+    sb_man = local ctx.path "examples/sandbox/package.tess"
+    defer sb_man.deinit ()
+    sb_test = local ctx.path "examples/sandbox/test/render2d_sandbox_test.tess"
+    defer sb_test.deinit ()
+    sb_cmd = local ctx.tessCmd ()
+    defer sb_cmd.deinit ()
+    sb_cmd.setCwd (ctx.rootDir ())
+    sb_cmd.arg "test"
+    sb_cmd.arg "--target=native"
+    sb_cmd.arg "--manifest"
+    sb_cmd.arg (sb_man.slice ())
+    ctx.addStdlibFlag @sb_cmd
+    when ctx.option "filter" is val flt.
+        sb_cmd.arg "--filter"
+        sb_cmd.arg flt
+    j = local USize 0
+    while j < ctx.passthroughCount ().
+        sb_cmd.arg (ctx.passthroughArg j)
+        j <- j + 1
+    sb_cmd.arg (sb_test.slice ())
+    ctx.runChecked @sb_cmd "Mosaic sandbox test suite failed"
+
+private buildDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    man_p = local ctx.path "package.tess"
+    defer man_p.deinit ()
+    entry_p = local ctx.path "examples/demo.tess"
+    defer entry_p.deinit ()
+    out_bin = local ctx.outPath "mosaic_demo"
+    defer out_bin.deinit ()
+
+    ctx.log "Building mosaic_demo"
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--target=native"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "-o"
+    cmd.arg (out_bin.slice ())
+    cmd.arg (entry_p.slice ())
+    ctx.runChecked @cmd "failed to build mosaic_demo"
+
+private runDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    out_bin = local ctx.outPath "mosaic_demo"
+    defer out_bin.deinit ()
+    cmd = local (/process/Command R).init (out_bin.slice ())
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    ctx.runChecked @cmd "mosaic_demo exited with error"
+
+private buildSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    man_p = local ctx.path "examples/sandbox/package.tess"
+    defer man_p.deinit ()
+    entry_p = local ctx.path "examples/sandbox/main.tess"
+    defer entry_p.deinit ()
+    out_bin = local ctx.outPath "mosaic_sandbox"
+    defer out_bin.deinit ()
+
+    ctx.log "Building mosaic_sandbox"
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--target=native"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "-o"
+    cmd.arg (out_bin.slice ())
+    cmd.arg (entry_p.slice ())
+    ctx.runChecked @cmd "failed to build mosaic_sandbox"
+
+private runSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    out_bin = local ctx.outPath "mosaic_sandbox"
+    defer out_bin.deinit ()
+    cmd = local (/process/Command R).init (out_bin.slice ())
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    ctx.runChecked @cmd "mosaic_sandbox exited with error"
+
+public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEffects R).
+    s_vma = b.addTask "vma" buildVma
+    s_glfw = b.addTask "glfw" buildGlfw
+    s_wt = b.addTask "wasmtime" buildWasmtime
+
+    s_deps = b.step "deps" "Build native C/C++/Rust dependencies (VMA, GLFW 3.4, Wasmtime)"
+    b.dependOn s_deps s_vma
+    b.dependOn s_deps s_glfw
+    b.dependOn s_deps s_wt
+
+    s_shaders = b.addNamedTask "shaders" "Compile standalone disk-watched test shader + manifest (atomic)" buildShaders
+    asset_cfg : ptr 'Constant slice U8 = "examples/sandbox/assets/sandbox_config.asset.tess"
+    asset_atl : ptr 'Constant slice U8 = "examples/sandbox/assets/sandbox_atlas.asset.tess"
+    asset_inputs = local [asset_cfg, asset_atl]
+    s_assets = b.addAssetPack "assets" "Compile sandbox .asset.tess files into mosaic/tess-out/sandbox.tesspack" "sandbox.tesspack" "examples/sandbox/assets" asset_inputs[0 ..< 2]
+    b.addAssetPackWatch s_assets "examples/sandbox"
+    s_plugins = b.addNamedTask "plugins" "Compile all 9 Mosaic Wasm32 plugins + ABI manifests (atomic)" buildPlugins
+    s_abi = b.addTask "bindgen-abi" buildBindgenAbi
+    b.dependOn s_abi s_plugins
+
+    s_regen = b.addNamedTask "regen-bindings" "Regenerate src/ffi/{vk,vma}.tess from .bindgen.tess configs" regenBindings
+    b.dependOn s_regen s_glfw
+
+    s_test = b.addNamedTask "test" "Build deps, shaders, assets, plugins, and run Mosaic native test suite" runTests
+    b.dependOn s_test s_deps
+    b.dependOn s_test s_shaders
+    b.dependOn s_test s_assets
+    b.dependOn s_test s_abi
+
+    b.aliasStep "default" "Default step (builds deps, shaders, assets, plugins, and runs tests)" s_test
+
+    s_demo = b.addNamedTask "demo" "Build mosaic_demo executable" buildDemo
+    b.dependOn s_demo s_vma
+    b.dependOn s_demo s_glfw
+
+    s_run_demo = b.addNamedTask "run-demo" "Build and run mosaic_demo" runDemo
+    b.dependOn s_run_demo s_demo
+
+    s_sb = b.addNamedTask "sandbox" "Build mosaic_sandbox 2D engine executable" buildSandbox
+    b.dependOn s_sb s_deps
+    b.dependOn s_sb s_assets
+    b.dependOn s_sb s_plugins
+
+    s_run_sb = b.addNamedTask "run-sandbox" "Build and run mosaic_sandbox" runSandbox
+    b.dependOn s_run_sb s_sb

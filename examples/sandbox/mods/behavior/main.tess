@@ -1,0 +1,163 @@
+;;; Dual-target hot-reloadable behavior mod compiled directly to both native and Wasm32
+;;; with zero manual `*_wasm.tess` wrapper.
+;;;
+;;; Capabilities: `[KitEcs, KitEvents]` (no `KitInput` or `Render`).
+;;; Uses Tier-2 `/kit/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
+;;; `on_reload` / `on_unload`, and Layer 1 re-entrant `HookNext` (`"tess.hook"`).
+;;;
+;;; Live hot-reload: press `1` in the sandbox to enable PhaseShift (cyan aura), then
+;;; change `registerV1 ()` in `mod_wire` below to `registerV2 ()` and save — the hero's
+;;; aura turns violet-gold immediately while keeping the entire dungeon world intact!
+
+Ecs = /kit/ecs
+EntityId = Ecs/EntityId
+Component = Ecs/Component
+ComponentId = Ecs/ComponentId
+EventResult = Ecs/EventResult
+KitEcs = Ecs/KitEcs
+KitEvents = Ecs/KitEvents
+priority_early = Ecs/priority_early
+priority_normal = Ecs/priority_normal
+priority_late = Ecs/priority_late
+
+Color = /mosaic/sdk/render/Color
+ST = ~/types
+
+private g_handles : ST/SandboxHandles = shared undefined
+private g_hp_comp_id : U32 = shared 0
+
+private syncIds = fun h: ST/SandboxHandles -> () with [/mem/Write 'Shared].
+    g_handles <- h
+    g_hp_comp_id <- h.hp_c.id.raw ()
+
+;; BeforeApplyDamage handlers
+
+public armorDamageV1 : Ecs/SdkHandlerFn ST/Armor ST/BeforeApplyDamage = fun _entity, armor, ev.
+    def_v = armor.defense
+    ev.applied_armor <- ev.applied_armor + def_v
+    ev.amount <- if ev.amount > def_v. ev.amount - def_v else 0
+    when armor.thorns > 0, ev.attacker_raw != 0.
+        hp_h = (Component ST/Health).fromId (ComponentId g_hp_comp_id)
+        attacker = EntityId ev.attacker_raw
+        when Ecs/sdkRead attacker hp_h is val ahp.
+            next_hp = ahp.hp - armor.thorns
+            _ = Ecs/sdkWrite attacker hp_h ST/Health{
+                .hp = if next_hp > 1. next_hp else 1
+                .max_hp = ahp.max_hp
+            }
+    .continue
+
+;;; Hot-reloaded v2 armor rule: doubles armor defense.
+public armorDamageV2 : Ecs/SdkHandlerFn ST/Armor ST/BeforeApplyDamage = fun _entity, armor, ev.
+    def_v = armor.defense * 2
+    ev.applied_armor <- ev.applied_armor + def_v
+    ev.amount <- if ev.amount > def_v. ev.amount - def_v else 0
+    .continue
+
+public statusDamage : Ecs/SdkHandlerFn ST/StatusEffect ST/BeforeApplyDamage = fun _entity, st, ev.
+    when st.kind == ST/status_phase_shift.
+        ev.amount <- 0
+        return .veto
+    when st.kind == ST/status_burning.
+        ev.amount <- ev.amount + st.power
+    .continue
+
+;; CanMoveTo handlers
+
+public statusMove : Ecs/SdkHandlerFn ST/StatusEffect ST/CanMoveTo = fun _entity, st, ev.
+    when st.kind == ST/status_phase_shift.
+        ev.phase_allowed <- 1
+    when st.kind == ST/status_chilled, ev.target_tile_kind == ST/tile_frost.
+        ev.blocked_reason <- 2
+        return .veto
+    .continue
+
+public tileMove : Ecs/SdkHandlerFn ST/Tile ST/CanMoveTo = fun _entity, tile, ev.
+    when tile.kind == ST/tile_wall.
+        ev.blocked_reason <- 1
+        return .veto
+    when tile.kind == ST/tile_wall_cracked, ev.phase_allowed == 0.
+        ev.blocked_reason <- 1
+        return .veto
+    .continue
+
+;; GetDisplayTint handlers
+
+public statusTintV1 : Ecs/SdkHandlerFn ST/StatusEffect ST/GetDisplayTint = fun _entity, st, ev.
+    p = ST/pulse01 ev.elapsed_sec
+    when st.kind == ST/status_phase_shift.
+        ev.color <- ev.color * Color [0.45, 0.95, 1.0, 0.58]
+    when st.kind == ST/status_burning.
+        ev.color <- ev.color * Color [1.0, 0.45 + 0.25 * p, 0.22, 1.0]
+    when st.kind == ST/status_chilled.
+        ev.color <- ev.color * Color [0.58, 0.84, 1.0, 1.0]
+    .continue
+
+;;; Hot-reloaded v2 display tint: shifts PhaseShift to violet-gold.
+public statusTintV2 : Ecs/SdkHandlerFn ST/StatusEffect ST/GetDisplayTint = fun _entity, st, ev.
+    when st.kind == ST/status_phase_shift.
+        ev.color <- ev.color * Color [0.95, 0.55, 1.0, 0.65]
+    when st.kind == ST/status_burning.
+        ev.color <- ev.color * Color [1.0, 0.35, 0.15, 1.0]
+    when st.kind == ST/status_chilled.
+        ev.color <- ev.color * Color [0.58, 0.84, 1.0, 1.0]
+    .continue
+
+public tileTint : Ecs/SdkHandlerFn ST/Tile ST/GetDisplayTint = fun _entity, tile, ev.
+    when tile.kind == ST/tile_lava.
+        c = ev.color
+        ev.color <- [/math/min (c[0] * 1.2) 1.0, c[1] * 0.78, c[2] * 0.62, c[3]]
+    when tile.kind == ST/tile_frost.
+        c = ev.color
+        ev.color <- [c[0] * 0.78, c[1] * 0.94, /math/min (c[2] * 1.15) 1.0, c[3]]
+    .continue
+
+public registerV1 = fun () -> ST/SandboxHandles
+    with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+        h = ST/registerHandles ()
+        syncIds h
+        Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorDamageV1
+        Ecs/sdkOnEvent h.status_c h.dmg_ev priority_normal statusDamage
+        Ecs/sdkOnEvent h.status_c h.can_move_ev priority_early statusMove
+        Ecs/sdkOnEvent h.tile_c h.can_move_ev priority_normal tileMove
+        Ecs/sdkOnEvent h.status_c h.tint_ev priority_normal statusTintV1
+        Ecs/sdkOnEvent h.tile_c h.tint_ev priority_late tileTint
+        h
+
+public registerV2 = fun () -> ST/SandboxHandles
+    with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+        h = ST/registerHandles ()
+        syncIds h
+        Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorDamageV2
+        Ecs/sdkOnEvent h.status_c h.dmg_ev priority_normal statusDamage
+        Ecs/sdkOnEvent h.status_c h.can_move_ev priority_early statusMove
+        Ecs/sdkOnEvent h.tile_c h.can_move_ev priority_normal tileMove
+        Ecs/sdkOnEvent h.status_c h.tint_ev priority_normal statusTintV2
+        Ecs/sdkOnEvent h.tile_c h.tint_ev priority_late tileTint
+        h
+
+;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle entry points
+
+public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+    h = ST/registerHandles ()
+    syncIds h
+
+public mod_wire = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    Ecs/resetSdkHandlers ()
+    _ = registerV1 ()
+
+public mod_ready = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public on_reload = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public on_unload = fun () -> (). ()
+
+;;; Re-entrant Layer 1 `around` Hook Chain interceptor (`effect [/attr/abi "tess.hook"]`).
+public hook_damage_scale = fun tok: U32, base_dmg: I32 -> I32 with [/ext/HookNext].
+    inner = /ext/callNext I32 tok (base_dmg + 2)
+    inner + 1
+
+;;; Standard single-line Wasm32 ECS event callback export.
+public kit_dispatch_event = Ecs/dispatchEvent

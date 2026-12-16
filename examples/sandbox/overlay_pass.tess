@@ -1,0 +1,107 @@
+;;; Standalone `--emit=sharedlib` hot-reloadable native `.so` HUD overlay pass for Mosaic.
+;;;
+;;; Loaded automatically by `examples/sandbox/main.tess` via `/kit/reload/NativeReloader`
+;;; (press `O` at runtime to toggle, or pass `--no-overlay` to disable).
+;;;
+;;; Live hot-reload: try editing `accent_r`/`accent_g`/`accent_b` below and saving while
+;;; `mosaic_sandbox` is running — the top-left HUD accent bar swaps colors immediately
+;;; while preserving `overlay_ticks` via `export_state` -> `on_reload`!
+
+SubmitQuadCallback = ptr 'C (fun
+    queue_opaque: opt ptr 'C Opaque
+    x: F32
+    y: F32
+    w: F32
+    h: F32
+    r: F32
+    g: F32
+    b: F32
+    a: F32
+    z: F32
+-> () with [/mem/ReadWrite 'C, /host/Interop])
+
+RenderPassCtx = struct {
+    .queue_opaque: opt ptr 'C Opaque = null
+    .submit_quad_fn: opt SubmitQuadCallback = null
+    .viewport_w: U32 = 0
+    .viewport_h: U32 = 0
+    .white_handle: U32 = 0
+    .sampler_handle: U32 = 0
+    .frame_count: U64 = 0
+    .last_marker: I32 = 0
+    .camera_x: F32 = 0.0
+    .camera_y: F32 = 0.0
+    .camera_zoom: F32 = 1.0
+    .elapsed_sec: F32 = 0.0
+}
+
+overlay_ticks = shared U32 0
+
+public tess_host_mod_abi_version = external "c"/"tess_host_mod_abi_version"
+    fun () -> U32. 1
+
+public tess_host_mod_on_load = external "c"/"tess_host_mod_on_load"
+    fun _shell: opt ptr 'C Opaque -> I32 with [/mem/ReadWrite 'Shared].
+        overlay_ticks <- 1
+        0
+
+public tess_host_mod_on_unload = external "c"/"tess_host_mod_on_unload"
+    fun _shell: opt ptr 'C Opaque -> I32. 0
+
+public tess_host_mod_export_state = external "c"/"tess_host_mod_export_state"
+    fun _shell: opt ptr 'C Opaque, out_buf: opt ptr 'C buffer U8, cap: USize, out_len: opt ptr 'C USize -> I32
+    with [/mem/Read 'Shared, /mem/ReadWrite 'C].
+        when out_buf is val bp, out_len is val lp, cap >= 4.
+            v = overlay_ticks
+            sl : ptr 'C slice U8 = /unsafe/eraseAction bp[0 ..< 4]
+            sl[0] <- /instr/castWrap U8 v
+            sl[1] <- /instr/castWrap U8 (v bshr 8)
+            sl[2] <- /instr/castWrap U8 (v bshr 16)
+            sl[3] <- /instr/castWrap U8 (v bshr 24)
+            lp.* <- 4
+        0
+
+public tess_host_mod_on_reload = external "c"/"tess_host_mod_on_reload"
+    fun _shell: opt ptr 'C Opaque, state_ptr: opt ptr 'C buffer U8, state_len: USize -> I32
+    with [/mem/ReadWrite 'Shared, /mem/Read 'C].
+        when state_ptr is val sp, state_len >= 4.
+            sl : ptr 'C slice U8 = /unsafe/eraseAction sp[0 ..< 4]
+            v : U32 = U32 sl[0] bor (U32 sl[1] bshl 8) bor (U32 sl[2] bshl 16) bor (U32 sl[3] bshl 24)
+            overlay_ticks <- v
+        0
+
+public tess_host_mod_step = external "c"/"tess_host_mod_step"
+    fun shell: opt ptr 'C Opaque, _dt: F32 -> I32 with [
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /host/Interop
+    ].
+        overlay_ticks <- overlay_ticks + 1
+        when shell is val sp.
+            ctx : ptr 'C RenderPassCtx = /unsafe/eraseAction. /refl/bitCast (ptr 'C RenderPassCtx) sp
+            ctx.last_marker <- /instr/castWrap I32 overlay_ticks
+            when ctx.submit_quad_fn is val submit_fn.
+                ;; Anchor the HUD panel to the top-left corner of the current camera view.
+                vw : F32 = /refl/convert (if ctx.viewport_w > 0. ctx.viewport_w else 1024)
+                vh : F32 = /refl/convert (if ctx.viewport_h > 0. ctx.viewport_h else 768)
+                zoom : F32 = if ctx.camera_zoom > 0.05. ctx.camera_zoom else 1.0
+                half_h : F32 = 8.0 / zoom
+                half_w : F32 = half_h * (vw / vh)
+                left = ctx.camera_x - half_w + 0.35 / zoom
+                top = ctx.camera_y - half_h + 0.35 / zoom
+                unit = 1.0 / zoom
+
+                ;; Try changing these RGB values and saving to watch the `.so` pass hot-reload!
+                accent_r : F32 = 0.88
+                accent_g : F32 = 0.28
+                accent_b : F32 = 0.96
+
+                ;; Translucent dark HUD pill backing (z=8.9)
+                submit_fn ctx.queue_opaque left top (4.2 * unit) (0.52 * unit) 0.06 0.08 0.12 0.78 8.9
+                ;; Left accent stripe (z=9.0)
+                submit_fn ctx.queue_opaque left top (0.14 * unit) (0.52 * unit) accent_r accent_g accent_b 0.95 9.0
+                ;; Animated heartbeat progress fill driven by preserved `overlay_ticks` (z=9.1)
+                phase = /refl/convert F32 (overlay_ticks % 120) / 120.0
+                bar_w = (0.35 + 3.45 * phase) * unit
+                submit_fn ctx.queue_opaque (left + 0.28 * unit) (top + 0.16 * unit) bar_w (0.20 * unit) accent_r accent_g accent_b 0.85 9.1
+        /instr/castWrap I32 overlay_ticks

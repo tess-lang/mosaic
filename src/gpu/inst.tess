@@ -1,0 +1,408 @@
+;;; Vulkan Instance lifecycle, validation debug messenger, and physical device selection.
+
+public QueueAllocation = struct {
+    .graphics_family: U32
+    .present_family: opt U32
+}
+
+public DeviceCandidate = struct {
+    .pdev: ~/ffi/vk/VkPhysicalDevice
+    .props: ~/ffi/vk/VkPhysicalDeviceProperties
+    .queues: QueueAllocation
+}
+
+;;; Required Vulkan 1.0/1.2/1.3 device features checked during physical device selection.
+public RequiredFeatures = struct {
+    .sampler_anisotropy: Bool = true
+    .shader_int64: Bool = true
+    .buffer_device_address: Bool = true
+    .descriptor_indexing: Bool = true
+    .runtime_descriptor_array: Bool = true
+    .descriptor_binding_partially_bound: Bool = true
+    .descriptor_binding_update_unused_while_pending: Bool = true
+    .descriptor_binding_sampled_image_update_after_bind: Bool = true
+    .shader_sampled_image_array_non_uniform_indexing: Bool = true
+    .scalar_block_layout: Bool = true
+    .dynamic_rendering: Bool = true
+}
+
+public default_required_features = RequiredFeatures{ .../refl/defaults }
+
+;;; Device type ranking (lower rank is preferred): discrete > integrated > virtual > cpu > other.
+public deviceTypeRank = fun ty: ~/ffi/vk/VkPhysicalDeviceType -> U32.
+    if ty == ~/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU. 0
+    else if ty == ~/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU. 1
+    else if ty == ~/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU. 2
+    else if ty == ~/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_CPU. 3
+    else 4
+
+debugCallback = fun
+    message_severity: ~/ffi/vk/VkDebugUtilsMessageSeverityFlagBitsEXT
+    message_types: ~/ffi/vk/VkDebugUtilsMessageTypeFlagsEXT
+    p_callback_data: opt ptr 'C ~/ffi/vk/VkDebugUtilsMessengerCallbackDataEXT
+    p_user_data: opt ptr 'C Opaque
+-> ~/ffi/vk/VkBool32 with [/host/Interop].
+    when
+        /bits/hasFlag message_severity ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT
+        p_user_data is val uptr
+    .
+        cur = local U32 0
+        /c/memcpy (~/util/asCOpaque @cur) uptr (/refl/sizeOf U32)
+        next = local cur + 1
+        /c/memcpy uptr (~/util/asCOpaque @next) (/refl/sizeOf U32)
+        ()
+    when p_callback_data is val dptr.
+        cb_data = local ~/ffi/vk/VkDebugUtilsMessengerCallbackDataEXT undefined
+        /c/memcpy (~/util/asCOpaque @cb_data) (~/util/asCOpaque dptr) (/refl/sizeOf ~/ffi/vk/VkDebugUtilsMessengerCallbackDataEXT)
+        when cb_data.pMessage is val msg_ptr.
+            /c/puts msg_ptr
+            ()
+    ~/ffi/vk/VK_FALSE
+
+public Instance = newtype struct {
+    .handle: ~/ffi/vk/VkInstance = null
+    .debug_messenger: ~/ffi/vk/VkDebugUtilsMessengerEXT = null
+    .pfn_destroy_debug_messenger: ~/ffi/vk/PFN_vkDestroyDebugUtilsMessengerEXT = null
+    .validation_enabled: Bool = false
+    .error_counter: opt ptr 'C U32 = null
+} with
+    init = fun
+        enable_validation: Bool
+        app_name: ptr 'Constant slice U8
+        app_version: ~/api/SemVer
+        extra_extensions: ptr $RE slice /c/CStr
+    -> Self with [/mem/Read RE, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        ;; build deduplicated extension pointer list in a scratch arena
+        scratch = local (/mem/ArenaAllocator 'C).empty
+        defer scratch.deinit ()
+
+        max_exts = /math/max (extra_extensions.len + 1) (USize 1)
+        ext_sl = scratch.run. fun (). /mem/allocZeroed 'C /c/CStr max_exts
+        ext_count = local USize 0
+
+        i = local USize 0
+        while i < extra_extensions.len.
+            cand = extra_extensions[i]
+            dup = local false
+            j = local USize 0
+            while j < ext_count.
+                when /c/cStrEql ext_sl[j] cand.
+                    dup <- true
+                j <- j + 1
+            unless dup.
+                ext_sl[ext_count] <- cand
+                ext_count <- ext_count + 1
+            i <- i + 1
+
+        when enable_validation.
+            dbg_ext = ~/util/cStr ~/ffi/vk/VK_EXT_DEBUG_UTILS_EXTENSION_NAME
+            dup = local false
+            j = local USize 0
+            while j < ext_count.
+                when /c/cStrEql ext_sl[j] dbg_ext.
+                    dup <- true
+                j <- j + 1
+            unless dup.
+                ext_sl[ext_count] <- dbg_ext
+                ext_count <- ext_count + 1
+
+        app_info = local ~/ffi/vk/VkApplicationInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_APPLICATION_INFO
+            .pNext = null
+            .pApplicationName = ~/util/cStr app_name
+            .applicationVersion = ~/api/vkSemanticVersion app_version
+            .pEngineName = ~/util/cStr ~/api/engine_name
+            .engineVersion = ~/api/vkSemanticVersion ~/api/engine_version
+            .apiVersion = ~/ffi/vk/VK_API_VERSION_1_3
+        }
+
+        layer_name = local ~/util/cStr ~/ffi/vk/VK_LAYER_KHRONOS_VALIDATION_NAME
+        layer_ptr: opt ptr 'C /c/CStr = if enable_validation. ~/util/asCPtr @layer_name else null
+        ext_ptr: opt ptr 'C /c/CStr = if ext_count > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C /c/CStr) ext_sl.ptr else null
+
+        ci = local ~/ffi/vk/VkInstanceCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .pApplicationInfo = ~/util/asCPtr @app_info
+            .enabledLayerCount = if enable_validation. 1 else 0
+            .ppEnabledLayerNames = layer_ptr
+            .enabledExtensionCount = /instr/castWrap U32 ext_count
+            .ppEnabledExtensionNames = ext_ptr
+        }
+
+        inst_handle = local ~/ffi/vk/VkInstance null
+        validation_active = local enable_validation
+        rc = local ~/ffi/vk/vkCreateInstance (~/util/asCPtr @ci) null (~/util/asCPtr @inst_handle)
+        when rc == ~/ffi/vk/VK_ERROR_LAYER_NOT_PRESENT, enable_validation.
+            ;; retry without validation layers if not installed
+            ci.enabledLayerCount <- 0
+            ci.ppEnabledLayerNames <- null
+            validation_active <- false
+            rc <- ~/ffi/vk/vkCreateInstance (~/util/asCPtr @ci) null (~/util/asCPtr @inst_handle)
+
+        ~/gpu/util/checkVk rc "vkCreateInstance failed"
+
+        err_ctr = /mem/createZeroed 'C U32
+        messenger = local ~/ffi/vk/VkDebugUtilsMessengerEXT null
+        destroy_fn = local ~/ffi/vk/PFN_vkDestroyDebugUtilsMessengerEXT null
+
+        when validation_active.
+            raw_create = ~/ffi/vk/vkGetInstanceProcAddr inst_handle (~/util/cStr "vkCreateDebugUtilsMessengerEXT")
+            raw_destroy = ~/ffi/vk/vkGetInstanceProcAddr inst_handle (~/util/cStr "vkDestroyDebugUtilsMessengerEXT")
+            create_fn: ~/ffi/vk/PFN_vkCreateDebugUtilsMessengerEXT =
+                /unsafe/eraseAction. /refl/bitCast ~/ffi/vk/PFN_vkCreateDebugUtilsMessengerEXT raw_create
+            destroy_fn <- /unsafe/eraseAction. /refl/bitCast ~/ffi/vk/PFN_vkDestroyDebugUtilsMessengerEXT raw_destroy
+
+            when create_fn is val f.
+                mci = local ~/ffi/vk/VkDebugUtilsMessengerCreateInfoEXT{
+                    .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT
+                    .pNext = null
+                    .flags = 0
+                    .messageSeverity = ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT
+                        bor ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
+                    .messageType = ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT
+                        bor ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
+                        bor ~/ffi/vk/VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT
+                    .pfnUserCallback = debugCallback
+                    .pUserData = ~/util/asCOpaque err_ctr
+                }
+                mrc = f (inst_handle, ~/util/asCPtr @mci, null, ~/util/asCPtr @messenger)
+                when mrc != ~/ffi/vk/VK_SUCCESS.
+                    messenger <- null
+
+        Self{
+            .handle = inst_handle
+            .debug_messenger = messenger
+            .pfn_destroy_debug_messenger = destroy_fn
+            .validation_enabled = validation_active
+            .error_counter = err_ctr
+        }
+
+    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc 'C, /host/Interop].
+        when self.debug_messenger != null.
+            when self.pfn_destroy_debug_messenger is val f.
+                f (self.handle, self.debug_messenger, null)
+            self.debug_messenger <- null
+        when self.handle != null.
+            ~/ffi/vk/vkDestroyInstance self.handle null
+            self.handle <- null
+        when self.error_counter is val ctr.
+            /mem/destroy ctr
+            self.error_counter <- null
+
+    validationErrors = fun self: ptr $R Self -> U32 with [/mem/Read R, /mem/Read 'C].
+        when self.error_counter is val p.
+            return p.*
+        0
+
+    checkFeatureSupport = fun
+        self: ptr $R Self
+        pdev: ~/ffi/vk/VkPhysicalDevice
+        req: RequiredFeatures
+    -> Bool with [/mem/Read R, /host/Interop].
+        f12 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan12Features
+        f12.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
+
+        f13 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan13Features
+        f13.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES
+        f13.pNext <- ~/util/asCOpaque @f12
+
+        f2 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceFeatures2
+        f2.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2
+        f2.pNext <- ~/util/asCOpaque @f13
+
+        ~/ffi/vk/vkGetPhysicalDeviceFeatures2 pdev (~/util/asCPtr @f2)
+
+        t: ~/ffi/vk/VkBool32 = ~/ffi/vk/VK_TRUE
+        when req.sampler_anisotropy, f2.features.samplerAnisotropy != t. return false
+        when req.shader_int64, f2.features.shaderInt64 != t. return false
+        when req.buffer_device_address, f12.bufferDeviceAddress != t. return false
+        when req.descriptor_indexing, f12.descriptorIndexing != t. return false
+        when req.runtime_descriptor_array, f12.runtimeDescriptorArray != t. return false
+        when
+            req.descriptor_binding_partially_bound
+            f12.descriptorBindingPartiallyBound != t
+        .
+            return false
+        when
+            req.descriptor_binding_update_unused_while_pending
+            f12.descriptorBindingUpdateUnusedWhilePending != t
+        .
+            return false
+        when
+            req.descriptor_binding_sampled_image_update_after_bind
+            f12.descriptorBindingSampledImageUpdateAfterBind != t
+        .
+            return false
+        when
+            req.shader_sampled_image_array_non_uniform_indexing
+            f12.shaderSampledImageArrayNonUniformIndexing != t
+        .
+            return false
+        when req.scalar_block_layout, f12.scalarBlockLayout != t. return false
+        when req.dynamic_rendering, f13.dynamicRendering != t. return false
+        true
+
+    checkExtensionSupport = fun
+        self: ptr $R Self
+        pdev: ~/ffi/vk/VkPhysicalDevice
+        required_exts: ptr $RE slice /c/CStr
+    -> Bool with [
+        /mem/Read R
+        /mem/Read RE
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        count = local U32 0
+        rc0 = ~/ffi/vk/vkEnumerateDeviceExtensionProperties pdev null (~/util/asCPtr @count) null
+        ~/gpu/util/checkVk rc0 "vkEnumerateDeviceExtensionProperties(count) failed"
+        when count == 0. return required_exts.len == 0
+
+        props = /mem/allocZeroed 'C ~/ffi/vk/VkExtensionProperties (/instr/castWrap USize count)
+        defer /mem/free props
+
+        rc1 = ~/ffi/vk/vkEnumerateDeviceExtensionProperties
+            pdev
+            null
+            (~/util/asCPtr @count)
+            (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkExtensionProperties) props.ptr)
+        ~/gpu/util/checkVk rc1 "vkEnumerateDeviceExtensionProperties(data) failed"
+
+        i = local USize 0
+        while i < required_exts.len.
+            req_ext = required_exts[i]
+            found = local false
+            j = local USize 0
+            while j < props.len.
+                ep = local props[j]
+                ep_name: /c/CStr = /unsafe/eraseAction. /refl/bitCast /c/CStr @ep.extensionName
+                when /c/cStrEql req_ext ep_name.
+                    found <- true
+                j <- j + 1
+            unless found. return false
+            i <- i + 1
+        true
+
+    checkSurfaceSupport = fun
+        self: ptr $R Self
+        pdev: ~/ffi/vk/VkPhysicalDevice
+        surface: ~/ffi/vk/VkSurfaceKHR
+    -> Bool with [/mem/Read R, /host/Interop, /ctrl/Err].
+        fmt_count = local U32 0
+        rc0 = ~/ffi/vk/vkGetPhysicalDeviceSurfaceFormatsKHR pdev surface (~/util/asCPtr @fmt_count) null
+        ~/gpu/util/checkVk rc0 "vkGetPhysicalDeviceSurfaceFormatsKHR failed"
+
+        pm_count = local U32 0
+        rc1 = ~/ffi/vk/vkGetPhysicalDeviceSurfacePresentModesKHR pdev surface (~/util/asCPtr @pm_count) null
+        ~/gpu/util/checkVk rc1 "vkGetPhysicalDeviceSurfacePresentModesKHR failed"
+
+        fmt_count > 0 and pm_count > 0
+
+    allocateQueues = fun
+        self: ptr $R Self
+        pdev: ~/ffi/vk/VkPhysicalDevice
+        surface: opt ~/ffi/vk/VkSurfaceKHR
+    -> opt QueueAllocation with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        count = local U32 0
+        ~/ffi/vk/vkGetPhysicalDeviceQueueFamilyProperties pdev (~/util/asCPtr @count) null
+        when count == 0. return null
+
+        fams = /mem/allocZeroed 'C ~/ffi/vk/VkQueueFamilyProperties (/instr/castWrap USize count)
+        defer /mem/free fams
+
+        ~/ffi/vk/vkGetPhysicalDeviceQueueFamilyProperties
+            pdev
+            (~/util/asCPtr @count)
+            (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkQueueFamilyProperties) fams.ptr)
+
+        gfx_fam = local (opt U32) null
+        pres_fam = local (opt U32) null
+
+        i = local U32 0
+        while i < count.
+            qprops = fams[/instr/castWrap USize i]
+            when gfx_fam == null, /bits/hasFlag qprops.queueFlags ~/ffi/vk/VK_QUEUE_GRAPHICS_BIT.
+                gfx_fam <- i
+            when surface is val srf, pres_fam == null.
+                supported = local U32 0
+                rc = ~/ffi/vk/vkGetPhysicalDeviceSurfaceSupportKHR pdev i srf (~/util/asCPtr @supported)
+                ~/gpu/util/checkVk rc "vkGetPhysicalDeviceSurfaceSupportKHR failed"
+                when supported == ~/ffi/vk/VK_TRUE.
+                    pres_fam <- i
+            i <- i + 1
+
+        when gfx_fam is val gf.
+            when surface == null.
+                return QueueAllocation{ .graphics_family = gf, .present_family = null }
+            when pres_fam is val pf.
+                return QueueAllocation{ .graphics_family = gf, .present_family = pf }
+        null
+
+    pickPhysicalDevice = fun
+        self: ptr $R Self
+        surface: opt ~/ffi/vk/VkSurfaceKHR
+        required_features: RequiredFeatures
+        required_exts: ptr $RE slice /c/CStr
+    -> DeviceCandidate with [
+        /mem/Read R
+        /mem/Read RE
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        count = local U32 0
+        rc0 = ~/ffi/vk/vkEnumeratePhysicalDevices self.handle (~/util/asCPtr @count) null
+        ~/gpu/util/checkVk rc0 "vkEnumeratePhysicalDevices(count) failed"
+        /ctrl/assert 'NoSuitableDevice (count > 0). "no Vulkan physical devices found"
+
+        pdevs = /mem/allocZeroed 'C ~/ffi/vk/VkPhysicalDevice (/instr/castWrap USize count)
+        defer /mem/free pdevs
+
+        rc1 = ~/ffi/vk/vkEnumeratePhysicalDevices
+            self.handle
+            (~/util/asCPtr @count)
+            (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPhysicalDevice) pdevs.ptr)
+        ~/gpu/util/checkVk rc1 "vkEnumeratePhysicalDevices(data) failed"
+
+        ;; evaluate all candidates and keep the lowest deviceTypeRank suitable device
+        best_found = local false
+        best_rank = local U32 99
+        best_cand = local DeviceCandidate undefined
+
+        i = local USize 0
+        while i < pdevs.len.
+            pdev = pdevs[i]
+            props = local ~/ffi/vk/VkPhysicalDeviceProperties undefined
+            ~/ffi/vk/vkGetPhysicalDeviceProperties pdev (~/util/asCPtr @props)
+            rank = deviceTypeRank props.deviceType
+
+            when
+                not best_found or rank < best_rank
+                self.checkFeatureSupport pdev required_features
+                self.checkExtensionSupport pdev required_exts
+            .
+                ok_surf = match surface.
+                    null => true
+                    val srf => self.checkSurfaceSupport pdev srf
+                when ok_surf, self.allocateQueues pdev surface is val queues.
+                    best_found <- true
+                    best_rank <- rank
+                    best_cand <- {
+                        .pdev = pdev
+                        .props = props
+                        .queues = queues
+                    }
+            i <- i + 1
+
+        /ctrl/assert 'NoSuitableDevice best_found. "no suitable Vulkan 1.3 physical device found"
+        best_cand

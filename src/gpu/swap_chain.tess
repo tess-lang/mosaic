@@ -1,0 +1,479 @@
+;;; Vulkan SwapChain abstraction and pure surface/present-mode/extent selection helpers.
+
+public PresentState = enum {
+    .optimal
+    .suboptimal
+}
+
+;;; Pure swapchain extent resolution (returns `caps.currentExtent` unless `0xFFFFFFFF`, else clamps `extent`).
+public findActualExtent = fun
+    caps: ~/ffi/vk/VkSurfaceCapabilitiesKHR
+    extent: /math/UVec2
+-> /math/UVec2.
+    if caps.currentExtent.width != /math/maxInt U32.
+        [caps.currentExtent.width, caps.currentExtent.height]
+    else
+        [
+            /math/clamp extent[0] caps.minImageExtent.width caps.maxImageExtent.width
+            /math/clamp extent[1] caps.minImageExtent.height caps.maxImageExtent.height
+        ]
+
+;;; Pure surface format selection from a slice: prefers `B8G8R8A8_SRGB` + `SRGB_NONLINEAR_KHR`, else first format.
+public chooseSurfaceFormat = fun
+    formats: ptr $RF slice ~/ffi/vk/VkSurfaceFormatKHR
+-> ~/ffi/vk/VkSurfaceFormatKHR with [/mem/Read RF, /ctrl/Err].
+    /ctrl/assert 'NoSurfaceFormats (formats.len > 0). "surface reported 0 formats"
+    pref_fmt: ~/ffi/vk/VkFormat = ~/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB
+    pref_cs: ~/ffi/vk/VkColorSpaceKHR = ~/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    i = local USize 0
+    while i < formats.len.
+        f = formats[i]
+        when f.format == pref_fmt, f.colorSpace == pref_cs.
+            return f
+        i <- i + 1
+    formats[0]
+
+;;; Pure present mode selection from a slice: prefers `MAILBOX_KHR`, then `IMMEDIATE_KHR`, fallback `FIFO_KHR`.
+public choosePresentMode = fun
+    modes: ptr $RM slice ~/ffi/vk/VkPresentModeKHR
+-> ~/ffi/vk/VkPresentModeKHR with [/mem/Read RM].
+    fifo: ~/ffi/vk/VkPresentModeKHR = ~/ffi/vk/VK_PRESENT_MODE_FIFO_KHR
+    mailbox: ~/ffi/vk/VkPresentModeKHR = ~/ffi/vk/VK_PRESENT_MODE_MAILBOX_KHR
+    immediate: ~/ffi/vk/VkPresentModeKHR = ~/ffi/vk/VK_PRESENT_MODE_IMMEDIATE_KHR
+    has_immediate = local false
+    i = local USize 0
+    while i < modes.len.
+        m = modes[i]
+        when m == mailbox. return mailbox
+        when m == immediate. has_immediate <- true
+        i <- i + 1
+    if has_immediate. immediate else fifo
+
+;;; Pure composite alpha selection from surface capabilities bitmask.
+;;; Prefers OPAQUE -> INHERIT -> PRE_MULTIPLIED -> POST_MULTIPLIED.
+public chooseCompositeAlpha = fun
+    supported: ~/ffi/vk/VkCompositeAlphaFlagsKHR
+-> ~/ffi/vk/VkCompositeAlphaFlagBitsKHR.
+    if /bits/hasFlag supported ~/ffi/vk/VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR. ~/ffi/vk/VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    else if /bits/hasFlag supported ~/ffi/vk/VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR. ~/ffi/vk/VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+    else if /bits/hasFlag supported ~/ffi/vk/VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR. ~/ffi/vk/VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+    else if /bits/hasFlag supported ~/ffi/vk/VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR. ~/ffi/vk/VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+    else ~/ffi/vk/VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+
+public SwapChain = newtype struct {
+    .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
+    .surface_format: ~/ffi/vk/VkSurfaceFormatKHR = ~/ffi/vk/VkSurfaceFormatKHR{ .format = 0, .colorSpace = 0 }
+    .present_mode: ~/ffi/vk/VkPresentModeKHR = 0
+    .vsync: Bool = true
+    .extent: /math/UVec2 = [0, 0]
+    .requested_extent: /math/UVec2 = [0, 0]
+    .needs_recreate: Bool = false
+    .handle: ~/ffi/vk/VkSwapchainKHR = null
+    .swap_images: opt ptr 'C slice ~/ffi/vk/VkImage = null
+    .swap_views: opt ptr 'C slice ~/ffi/vk/VkImageView = null
+    .swap_semaphores: opt ptr 'C slice ~/ffi/vk/VkSemaphore = null
+    .swap_image_count: U32 = 0
+    .image_index: U32 = 0
+    .avail_semaphores: ../frame/InFlightArray ~/ffi/vk/VkSemaphore = [null, null]
+} with
+    initWithVsync = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        extent: /math/UVec2
+        vsync: Bool
+    -> Self with [/mem/Read RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        dev = gpu.deviceHandle ()
+        /ctrl/assert 'InvalidState (dev != null). "Gpu missing device"
+
+        self_loc = local Self{
+            .gpu = ~/util/asCPtr gpu
+            .vsync = vsync
+            .extent = extent
+            .requested_extent = extent
+            .../refl/defaults
+        }
+        unwind defer self_loc.deinit ()
+
+        sci = local ~/ffi/vk/VkSemaphoreCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+        }
+
+        s0 = local ~/ffi/vk/VkSemaphore null
+        s1 = local ~/ffi/vk/VkSemaphore null
+
+        ~/gpu/util/checkVk (~/ffi/vk/vkCreateSemaphore dev (~/util/asCPtr @sci) null (~/util/asCPtr @s0)) "vkCreateSemaphore[0] failed"
+        self_loc.avail_semaphores <- [s0, null]
+
+        ~/gpu/util/checkVk (~/ffi/vk/vkCreateSemaphore dev (~/util/asCPtr @sci) null (~/util/asCPtr @s1)) "vkCreateSemaphore[1] failed"
+        self_loc.avail_semaphores <- [s0, s1]
+
+        self_loc.initRecycle ()
+        self_loc
+
+    init = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        extent: /math/UVec2
+    -> Self with [/mem/Read RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        initWithVsync gpu extent true
+
+    findSurfaceFormat = fun self: ptr $R Self -> ~/ffi/vk/VkSurfaceFormatKHR with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        pres = dev.present orelse /ctrl/fail 'NoPresentContext "Device has no presentation surface"
+
+        cnt = local U32 0
+        rc0 = ~/ffi/vk/vkGetPhysicalDeviceSurfaceFormatsKHR dev.pdev pres.surface (~/util/asCPtr @cnt) null
+        ~/gpu/util/checkVk rc0 "vkGetPhysicalDeviceSurfaceFormatsKHR count failed"
+        /ctrl/assert 'NoSurfaceFormats (cnt > 0). "surface has 0 formats"
+
+        fmts = /mem/allocZeroed 'C ~/ffi/vk/VkSurfaceFormatKHR cnt
+        defer /mem/free fmts
+        rc1 = ~/ffi/vk/vkGetPhysicalDeviceSurfaceFormatsKHR dev.pdev pres.surface (~/util/asCPtr @cnt) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkSurfaceFormatKHR) fmts.ptr)
+        ~/gpu/util/checkVk rc1 "vkGetPhysicalDeviceSurfaceFormatsKHR list failed"
+        chooseSurfaceFormat fmts
+
+    findPresentMode = fun self: ptr $R Self -> ~/ffi/vk/VkPresentModeKHR with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        pres = dev.present orelse /ctrl/fail 'NoPresentContext "Device has no presentation surface"
+
+        cnt = local U32 0
+        rc0 = ~/ffi/vk/vkGetPhysicalDeviceSurfacePresentModesKHR dev.pdev pres.surface (~/util/asCPtr @cnt) null
+        ~/gpu/util/checkVk rc0 "vkGetPhysicalDeviceSurfacePresentModesKHR count failed"
+        when cnt == 0. return ~/ffi/vk/VK_PRESENT_MODE_FIFO_KHR
+
+        modes = /mem/allocZeroed 'C ~/ffi/vk/VkPresentModeKHR cnt
+        defer /mem/free modes
+        rc1 = ~/ffi/vk/vkGetPhysicalDeviceSurfacePresentModesKHR dev.pdev pres.surface (~/util/asCPtr @cnt) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPresentModeKHR) modes.ptr)
+        ~/gpu/util/checkVk rc1 "vkGetPhysicalDeviceSurfacePresentModesKHR list failed"
+        choosePresentMode modes
+
+    initRecycle = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        pres = dev.present orelse /ctrl/fail 'NoPresentContext "Device has no presentation surface"
+
+        caps = local /mem/zeroes ~/ffi/vk/VkSurfaceCapabilitiesKHR
+        rc_caps = ~/ffi/vk/vkGetPhysicalDeviceSurfaceCapabilitiesKHR dev.pdev pres.surface (~/util/asCPtr @caps)
+        ~/gpu/util/checkVk rc_caps "vkGetPhysicalDeviceSurfaceCapabilitiesKHR failed"
+
+        actual = findActualExtent caps self.extent
+        self.extent <- actual
+        /ctrl/assert 'InvalidSurfaceDimensions (actual[0] > 0 and actual[1] > 0). "swapchain surface has zero extent"
+
+        has_cached = self.surface_format.format != 0
+        sfmt = if has_cached. self.surface_format else self.findSurfaceFormat ()
+        pmode: ~/ffi/vk/VkPresentModeKHR = if has_cached.
+            self.present_mode
+        else if self.vsync.
+            ~/ffi/vk/VK_PRESENT_MODE_FIFO_KHR
+        else
+            self.findPresentMode ()
+
+        img_cnt = local (if caps.minImageCount >= 3. caps.minImageCount else caps.minImageCount + 1)
+        when caps.maxImageCount > 0, img_cnt > caps.maxImageCount.
+            img_cnt <- caps.maxImageCount
+
+        gf = dev.graphics_queue.family
+        pf = pres.queue.family
+        qfi = local [gf, pf]
+        is_concurrent = gf != pf
+        sharing: ~/ffi/vk/VkSharingMode = if is_concurrent.
+            ~/ffi/vk/VK_SHARING_MODE_CONCURRENT
+        else
+            ~/ffi/vk/VK_SHARING_MODE_EXCLUSIVE
+
+        usage = ~/ffi/vk/VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT bor ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_DST_BIT
+        comp_alpha = chooseCompositeAlpha caps.supportedCompositeAlpha
+
+        sci = local ~/ffi/vk/VkSwapchainCreateInfoKHR{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR
+            .pNext = null
+            .flags = 0
+            .surface = pres.surface
+            .minImageCount = img_cnt
+            .imageFormat = sfmt.format
+            .imageColorSpace = sfmt.colorSpace
+            .imageExtent = { .width = actual[0], .height = actual[1] }
+            .imageArrayLayers = 1
+            .imageUsage = usage
+            .imageSharingMode = sharing
+            .queueFamilyIndexCount = if is_concurrent. 2 else 0
+            .pQueueFamilyIndices = if is_concurrent. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C U32) @qfi else null
+            .preTransform = caps.currentTransform
+            .compositeAlpha = comp_alpha
+            .presentMode = pmode
+            .clipped = ~/ffi/vk/VK_TRUE
+            .oldSwapchain = self.handle
+        }
+
+        new_handle = local ~/ffi/vk/VkSwapchainKHR null
+        rc_sc = ~/ffi/vk/vkCreateSwapchainKHR dev.handle (~/util/asCPtr @sci) null (~/util/asCPtr @new_handle)
+        ~/gpu/util/checkVk rc_sc "vkCreateSwapchainKHR failed"
+
+        when self.handle != null.
+            ~/ffi/vk/vkDestroySwapchainKHR dev.handle self.handle null
+
+        self.handle <- new_handle
+        self.surface_format <- sfmt
+        self.present_mode <- pmode
+        self.needs_recreate <- false
+        self.image_index <- 0
+
+        sc_count = local U32 0
+        rc_ic0 = ~/ffi/vk/vkGetSwapchainImagesKHR dev.handle new_handle (~/util/asCPtr @sc_count) null
+        ~/gpu/util/checkVk rc_ic0 "vkGetSwapchainImagesKHR count failed"
+
+        sc_count_sz: USize = sc_count
+        imgs = /mem/allocZeroed 'C ~/ffi/vk/VkImage sc_count_sz
+        views = /mem/allocZeroed 'C ~/ffi/vk/VkImageView sc_count_sz
+        semas = /mem/allocZeroed 'C ~/ffi/vk/VkSemaphore sc_count_sz
+        self.swap_images <- imgs
+        self.swap_views <- views
+        self.swap_semaphores <- semas
+        self.swap_image_count <- sc_count
+
+        rc_ic1 = ~/ffi/vk/vkGetSwapchainImagesKHR dev.handle new_handle (~/util/asCPtr @sc_count) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkImage) imgs.ptr)
+        ~/gpu/util/checkVk rc_ic1 "vkGetSwapchainImagesKHR list failed"
+
+        ident: ~/ffi/vk/VkComponentSwizzle = ~/ffi/vk/VK_COMPONENT_SWIZZLE_IDENTITY
+        sema_ci = local ~/ffi/vk/VkSemaphoreCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+        }
+
+        i = local USize 0
+        while i < sc_count_sz.
+            vci = local ~/ffi/vk/VkImageViewCreateInfo{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
+                .pNext = null
+                .flags = 0
+                .image = imgs[i]
+                .viewType = ~/ffi/vk/VK_IMAGE_VIEW_TYPE_2D
+                .format = sfmt.format
+                .components = { .r = ident, .g = ident, .b = ident, .a = ident }
+                .subresourceRange = {
+                    .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+                    .baseMipLevel = 0
+                    .levelCount = 1
+                    .baseArrayLayer = 0
+                    .layerCount = 1
+                }
+            }
+            vw = local ~/ffi/vk/VkImageView null
+            rc_v = ~/ffi/vk/vkCreateImageView dev.handle (~/util/asCPtr @vci) null (~/util/asCPtr @vw)
+            ~/gpu/util/checkVk rc_v "vkCreateImageView (swapchain) failed"
+            views[i] <- vw
+
+            sm = local ~/ffi/vk/VkSemaphore null
+            rc_sm = ~/ffi/vk/vkCreateSemaphore dev.handle (~/util/asCPtr @sema_ci) null (~/util/asCPtr @sm)
+            ~/gpu/util/checkVk rc_sm "vkCreateSemaphore (swapchain) failed"
+            semas[i] <- sm
+            i <- i + 1
+
+    destroySwapResources = fun self: ptr $R Self, dev: ~/ffi/vk/VkDevice -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        when self.swap_semaphores is val sb.
+            i = local USize 0
+            while i < sb.len.
+                s = sb[i]
+                when s != null. ~/ffi/vk/vkDestroySemaphore dev s null
+                i <- i + 1
+            /mem/free sb
+            self.swap_semaphores <- null
+        when self.swap_views is val vb.
+            i = local USize 0
+            while i < vb.len.
+                v = vb[i]
+                when v != null. ~/ffi/vk/vkDestroyImageView dev v null
+                i <- i + 1
+            /mem/free vb
+            self.swap_views <- null
+        when self.swap_images is val ib.
+            /mem/free ib
+            self.swap_images <- null
+        self.swap_image_count <- 0
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        when self.gpu is val gpu.
+            dev = gpu.deviceHandle ()
+            when dev != null.
+                self.destroySwapResources dev
+                s0 = self.avail_semaphores[0]
+                s1 = self.avail_semaphores[1]
+                when s0 != null. ~/ffi/vk/vkDestroySemaphore dev s0 null
+                when s1 != null. ~/ffi/vk/vkDestroySemaphore dev s1 null
+                self.avail_semaphores <- [null, null]
+                when self.handle != null.
+                    ~/ffi/vk/vkDestroySwapchainKHR dev self.handle null
+                    self.handle <- null
+        self.gpu <- null
+
+    recreate = fun self: ptr $R Self, new_extent: /math/UVec2 -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        gpu.waitDeviceIdle ()
+        self.destroySwapResources (gpu.deviceHandle ())
+        self.requested_extent <- new_extent
+        self.extent <- new_extent
+        self.initRecycle ()
+
+    acquireNextImage = fun self: ptr $R Self, frame_id: ../frame/FrameId -> Bool with [
+        /mem/ReadWrite R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        dev = gpu.deviceHandle ()
+        avail = if frame_id == 0. self.avail_semaphores[0] else self.avail_semaphores[1]
+        idx = local U32 0
+        rc = ~/ffi/vk/vkAcquireNextImageKHR dev self.handle (/math/maxInt U64) avail null (~/util/asCPtr @idx)
+        if rc == ~/ffi/vk/VK_ERROR_OUT_OF_DATE_KHR.
+            false
+        else if rc == ~/ffi/vk/VK_SUCCESS.
+            self.image_index <- idx
+            true
+        else if rc == ~/ffi/vk/VK_SUBOPTIMAL_KHR.
+            self.image_index <- idx
+            self.needs_recreate <- true
+            true
+        else do
+            ~/gpu/util/checkVk rc "vkAcquireNextImageKHR failed"
+            false
+
+    beginFrame = fun
+        self: ptr $R Self
+        frame_id: ../frame/FrameId
+        size: /math/UVec2
+        commands: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> ~/ffi/vk/VkImageView with [
+        /mem/ReadWrite R
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when size[0] == 0 or size[1] == 0. return null
+
+        when self.needs_recreate or size[0] != self.requested_extent[0] or size[1] != self.requested_extent[1] or self.swap_image_count == 0.
+            self.recreate size
+
+        acquired = local self.acquireNextImage frame_id
+        unless acquired.
+            self.recreate size
+            acquired <- self.acquireNextImage frame_id
+            unless acquired. return null
+
+        avail = if frame_id == 0. self.avail_semaphores[0] else self.avail_semaphores[1]
+        commands.addWaitSemaphore avail
+
+        idx = /instr/castWrap USize self.image_index
+        swap_image = (self.swap_images orelse unreachable)[idx]
+        swap_view = (self.swap_views orelse unreachable)[idx]
+
+        cao: ~/ffi/vk/VkPipelineStageFlags = ~/ffi/vk/VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        commands.transitionImageLayout
+            swap_image
+            ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+            ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+            cao
+            0
+            cao
+            ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+        swap_view
+
+    endFrame = fun
+        self: ptr $R Self
+        commands: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> () with [
+        /mem/Read R
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        idx = /instr/castWrap USize self.image_index
+        swap_image = (self.swap_images orelse unreachable)[idx]
+        swap_sema = (self.swap_semaphores orelse unreachable)[idx]
+
+        commands.transitionImageLayout
+            swap_image
+            ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+            ~/ffi/vk/VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+            ~/ffi/vk/VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+            ~/ffi/vk/VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+            0
+        commands.addSignalSemaphore swap_sema
+
+    presentImage = fun self: ptr $R Self -> PresentState with [
+        /mem/ReadWrite R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        pres = dev.present orelse /ctrl/fail 'NoPresentContext "Device has no presentation queue"
+
+        idx = /instr/castWrap USize self.image_index
+        swap_sema = (self.swap_semaphores orelse unreachable)[idx]
+        sm = local swap_sema
+        sc_h = local self.handle
+        im_idx = local self.image_index
+        pi = local ~/ffi/vk/VkPresentInfoKHR{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PRESENT_INFO_KHR
+            .pNext = null
+            .waitSemaphoreCount = 1
+            .pWaitSemaphores = ~/util/asCPtr @sm
+            .swapchainCount = 1
+            .pSwapchains = ~/util/asCPtr @sc_h
+            .pImageIndices = ~/util/asCPtr @im_idx
+            .pResults = null
+        }
+        rc = ~/ffi/vk/vkQueuePresentKHR pres.queue.handle (~/util/asCPtr @pi)
+        if rc == ~/ffi/vk/VK_SUCCESS. .optimal
+        else if rc == ~/ffi/vk/VK_SUBOPTIMAL_KHR or rc == ~/ffi/vk/VK_ERROR_OUT_OF_DATE_KHR. do
+            self.needs_recreate <- true
+            .suboptimal
+        else do
+            ~/gpu/util/checkVk rc "vkQueuePresentKHR failed"
+            self.needs_recreate <- true
+            .suboptimal

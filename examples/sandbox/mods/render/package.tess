@@ -1,0 +1,12 @@
+{
+    .name = "sandbox_render"
+    .version = "0.1.0"
+    .src = "../.."
+    .entry = "mods/render/main.tess"
+    .target = "wasm32"
+    .mod = "mod.data.tess"
+    .deps = {
+        .mosaic = "../../../.."
+        .kit = "../../../../../kit"
+    }
+}

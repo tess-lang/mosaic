@@ -1,0 +1,58 @@
+;;; Shared error-checking, canonical float, and Vulkan MSAA helpers for `mosaic/src/gpu/*`.
+
+public checkVk = fun rc: ~/ffi/vk/VkResult, msg: ptr 'Constant slice U8 -> () with [/ctrl/Err].
+    when rc != ~/ffi/vk/VK_SUCCESS.
+        /ctrl/fail 'VulkanError msg
+
+;;; Canonical float bit representation for bitwise hashing.
+;;; Canonicalizes `-0.0` to `+0.0` and rejects NaN.
+public CanonFloat = newtype struct {
+    .bits: U32 = 0
+} with
+    zero = Self{ .bits = 0 }
+
+    fromF32 = fun f: F32 -> Self with [/ctrl/Err].
+        /ctrl/assert 'InvalidFloat (not /math/isNan f). "CanonFloat cannot represent NaN"
+        if f == 0.0. Self{ .bits = 0 }
+        else Self{ .bits = /refl/bitCast f }
+
+    toF32 = fun self: Self -> F32.
+        /refl/bitCast self.bits
+
+;;; MSAA sample count abstraction.
+public SampleCount = enum {
+    .s1
+    .s2
+    .s4
+    .s8
+    .s16
+}
+
+public sampleCountToVk = fun sc: SampleCount -> ~/ffi/vk/VkSampleCountFlagBits.
+    match sc.
+        .s1 => ~/ffi/vk/VK_SAMPLE_COUNT_1_BIT
+        .s2 => ~/ffi/vk/VK_SAMPLE_COUNT_2_BIT
+        .s4 => ~/ffi/vk/VK_SAMPLE_COUNT_4_BIT
+        .s8 => ~/ffi/vk/VK_SAMPLE_COUNT_8_BIT
+        .s16 => ~/ffi/vk/VK_SAMPLE_COUNT_16_BIT
+
+public sampleCountFromVk = fun flags: ~/ffi/vk/VkSampleCountFlags -> SampleCount with [/ctrl/Err].
+    if /bits/hasFlag flags ~/ffi/vk/VK_SAMPLE_COUNT_16_BIT. .s16
+    else if /bits/hasFlag flags ~/ffi/vk/VK_SAMPLE_COUNT_8_BIT. .s8
+    else if /bits/hasFlag flags ~/ffi/vk/VK_SAMPLE_COUNT_4_BIT. .s4
+    else if /bits/hasFlag flags ~/ffi/vk/VK_SAMPLE_COUNT_2_BIT. .s2
+    else if /bits/hasFlag flags ~/ffi/vk/VK_SAMPLE_COUNT_1_BIT. .s1
+    else /ctrl/fail 'UnsupportedSampleCount "unsupported VkSampleCountFlags"
+
+public sampleCountCreateInfo = fun sc: SampleCount -> ~/ffi/vk/VkPipelineMultisampleStateCreateInfo.
+    ~/ffi/vk/VkPipelineMultisampleStateCreateInfo{
+        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO
+        .pNext = null
+        .flags = 0
+        .rasterizationSamples = sampleCountToVk sc
+        .sampleShadingEnable = ~/ffi/vk/VK_FALSE
+        .minSampleShading = 1.0
+        .pSampleMask = null
+        .alphaToCoverageEnable = ~/ffi/vk/VK_FALSE
+        .alphaToOneEnable = ~/ffi/vk/VK_FALSE
+    }

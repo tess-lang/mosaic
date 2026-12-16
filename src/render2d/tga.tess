@@ -1,0 +1,133 @@
+;;; pure-tess uncompressed 24/32-bit rgba tga image decoder and encoder
+;;; works with ambient `/fs/FsRead` and `MemoryFs` without external c image libraries
+
+public RgbaImage = fun RM: Region -> Type.
+    ByteBuf = /mem/ArrayList RM U8
+
+    newtype struct {
+        .width: U32 = 0
+        .height: U32 = 0
+        .pixels: ByteBuf = ByteBuf.empty
+    } with
+        empty = Self{}
+
+        initZeroed = fun width: U32, height: U32 -> Self
+            with [/mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+                /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "RgbaImage dimensions must be > 0"
+                n: USize = width * height * 4
+                buf = local ByteBuf.empty
+                unwind defer buf.deinit ()
+                buf.ensureCapacity n
+                i = local USize 0
+                while i < n.
+                    buf.append 0
+                    i <- i + 1
+                {
+                    .width = width
+                    .height = height
+                    .pixels = buf
+                }
+
+        deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc RM].
+            self.pixels.deinit ()
+            self.width <- 0
+            self.height <- 0
+
+        setPixel = fun self: ptr $R Self, x: U32, y: U32, r: U8, g: U8, b: U8, a: U8 -> ()
+            with [/mem/Read R, /mem/ReadWrite RM].
+                when x >= self.width or y >= self.height. return
+                off: USize = (y * self.width + x) * 4
+                sl = self.pixels.slice ()
+                sl[off + 0] <- r
+                sl[off + 1] <- g
+                sl[off + 2] <- b
+                sl[off + 3] <- a
+
+        pixelOffset = fun self: ptr $R Self, x: U32, y: U32 -> USize with [/mem/Read R].
+            (y * self.width + x) * 4
+
+;;; Decode an uncompressed true-color TGA (24-bit BGR or 32-bit BGRA) into top-left RGBA bytes.
+public decodeTga = fun RM: Region, bytes: ptr $R slice U8 -> RgbaImage RM
+    with [/mem/Read R, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+        /ctrl/assert 'InvalidTga (bytes.len >= 18). "TGA file shorter than 18-byte header"
+        id_len: USize = bytes[0]
+        color_map_type = bytes[1]
+        img_type = bytes[2]
+        /ctrl/assert 'UnsupportedTga (color_map_type == 0). "color-mapped TGA is not supported"
+        /ctrl/assert 'UnsupportedTga (img_type == 2). "only uncompressed true-color TGA (type 2) is supported"
+
+        w = U32 (/bits/readLeU16 bytes 12)
+        h = U32 (/bits/readLeU16 bytes 14)
+        bpp = bytes[16]
+        desc = bytes[17]
+        /ctrl/assert 'InvalidTga (w > 0 and h > 0). "TGA image dimensions must be > 0"
+        /ctrl/assert 'UnsupportedTga (bpp == 24 or bpp == 32). "TGA must be 24-bit or 32-bit"
+
+        bytes_per_px: USize = if bpp == 32. 4 else 3
+        data_off: USize = 18 + id_len
+        need_bytes: USize = data_off + w * h * bytes_per_px
+        /ctrl/assert 'InvalidTga (bytes.len >= need_bytes). "TGA pixel payload truncated"
+
+        top_origin = desc band 32 != 0
+
+        out = local (RgbaImage RM).initZeroed w h
+        unwind defer out.deinit ()
+
+        dst = out.pixels.slice ()
+        y = local U32 0
+        while y < h.
+            yv: U32 = y
+            src_y = if top_origin. yv else h - 1 - yv
+            x = local U32 0
+            while x < w.
+                s_off: USize = data_off + (src_y * w + x) * bytes_per_px
+                d_off: USize = (y * w + x) * 4
+                dst[d_off + 0] <- bytes[s_off + 2]
+                dst[d_off + 1] <- bytes[s_off + 1]
+                dst[d_off + 2] <- bytes[s_off + 0]
+                dst[d_off + 3] <- if bpp == 32. bytes[s_off + 3] else 255
+                x <- x + 1
+            y <- y + 1
+
+        out
+
+;;; encode top-left rgba bytes into a 32-bit uncompressed bgra tga file
+public encodeTga = fun RM: Region, width: U32, height: U32, rgba: ptr $R slice U8 -> /mem/ArrayList RM U8
+    with [/mem/Read R, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+        /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "encodeTga dimensions must be > 0"
+        need: USize = width * height * 4
+        /ctrl/assert 'InvalidArgument (rgba.len >= need). "encodeTga RGBA slice too small"
+
+        out = local (/mem/ArrayList RM U8).empty
+        unwind defer out.deinit ()
+        out.ensureCapacity (18 + need)
+
+        ;; 18-byte tga header: type=2, 32bpp, descriptor=0x28 (top-left + 8 alpha bits)
+        out.append 0
+        out.append 0
+        out.append 2
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append 0
+        out.append (/instr/castWrap U8 (width band 255))
+        out.append (/instr/castWrap U8 ((width bshr 8) band 255))
+        out.append (/instr/castWrap U8 (height band 255))
+        out.append (/instr/castWrap U8 ((height bshr 8) band 255))
+        out.append 32
+        out.append 40
+
+        i = local USize 0
+        while i < need.
+            out.append rgba[i + 2]
+            out.append rgba[i + 1]
+            out.append rgba[i + 0]
+            out.append rgba[i + 3]
+            i <- i + 4
+
+        out

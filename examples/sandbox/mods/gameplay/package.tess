@@ -1,0 +1,12 @@
+{
+    .name = "sandbox_gameplay"
+    .version = "0.1.0"
+    .src = "../.."
+    .entry = "mods/gameplay/main.tess"
+    .target = "wasm32"
+    .mod = "mod.data.tess"
+    .deps = {
+        .mosaic = "../../../.."
+        .kit = "../../../../../kit"
+    }
+}

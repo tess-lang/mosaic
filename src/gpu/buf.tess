@@ -1,0 +1,197 @@
+;;; Generational GPU buffer handle and VMA-backed `BufferStore`.
+
+;;; Low-level untyped generational GPU buffer handle (used by `BufferStore` and `StagingBuffer`).
+public RawBuffer = newtype struct [/attr/bitpacked] {
+    .storage_index: U32
+    .generation: U32
+} with
+    index = fun self: Self -> U32. self.storage_index
+    gen = fun self: Self -> U32. self.generation
+
+;;; Typed generational GPU buffer handle storing `len` elements of type `T`.
+public Buffer = fun T: Type -> Type.
+    newtype struct {
+        .raw: RawBuffer = RawBuffer{ .storage_index = 0, .generation = 0 }
+        .len: U32 = 0
+    } with
+        index = fun self: Self -> U32. self.raw.storage_index
+        gen = fun self: Self -> U32. self.raw.generation
+        count = fun self: Self -> U32. self.len
+        byteSize = fun self: Self -> U32.
+            /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize self.len)
+
+public BufferState = struct {
+    .handle: ~/ffi/vk/VkBuffer = null
+    .allocation: ~/ffi/vma/VmaAllocation = null
+    .allocation_info: ~/ffi/vma/VmaAllocationInfo = undefined
+}
+
+public BufferEntry = struct {
+    .size: U32 = 0
+    .state: BufferState = BufferState{ .../refl/defaults }
+}
+
+public default_usage: ~/ffi/vk/VkBufferUsageFlags =
+    ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT bor ~/ffi/vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+
+public default_mem_flags: ~/ffi/vk/VkMemoryPropertyFlags =
+    ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+
+BufferPool = /mem/SlotMap 'C BufferEntry
+
+public BufferStore = newtype struct {
+    .device: ~/ffi/vk/VkDevice = null
+    .allocator: ~/ffi/vma/VmaAllocator = null
+    .pool: BufferPool = BufferPool{ .../refl/defaults }
+} with
+    init = fun dev: ~/ffi/vk/VkDevice, vma_alloc: ~/ffi/vma/VmaAllocator -> Self.
+        Self{
+            .device = dev
+            .allocator = vma_alloc
+            .../refl/defaults
+        }
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        slots = self.pool.slots.slice ()
+        i = local USize 0
+        while i < slots.len.
+            slot = slots[i]
+            when slot.alive.
+                ~/ffi/vma/vmaDestroyBuffer self.allocator slot.value.state.handle slot.value.state.allocation
+            i <- i + 1
+        self.pool.deinit ()
+
+    create = fun
+        self: ptr $R Self
+        size: U32
+        usage: ~/ffi/vk/VkBufferUsageFlags
+        mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
+    -> RawBuffer with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        /ctrl/assert 'InvalidArgument (size > 0). "buffer size must be > 0"
+
+        storage_index = self.pool.reserveSlot null
+        unwind defer (self.pool.releaseUnusedSlot storage_index catch ())
+
+        alloc_flags: U32 = if /bits/hasFlag mem_flags ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.
+            ~/ffi/vma/VMA_ALLOCATION_CREATE_MAPPED_BIT bor ~/ffi/vma/VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
+        else 0
+
+        bci = local ~/ffi/vk/VkBufferCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .size = /instr/castWrap U64 size
+            .usage = usage
+            .sharingMode = ~/ffi/vk/VK_SHARING_MODE_EXCLUSIVE
+            .queueFamilyIndexCount = 0
+            .pQueueFamilyIndices = null
+        }
+
+        aci = local ~/ffi/vma/VmaAllocationCreateInfo{
+            .flags = alloc_flags
+            .usage = ~/ffi/vma/VMA_MEMORY_USAGE_AUTO
+            .requiredFlags = mem_flags
+            .preferredFlags = 0
+            .memoryTypeBits = 0
+            .pool = null
+            .pUserData = null
+            .priority = 0.0
+            .minAlignment = 0
+        }
+
+        vk_buf = local ~/ffi/vk/VkBuffer null
+        vma_alloc = local ~/ffi/vma/VmaAllocation null
+        alloc_info = local /mem/zeroes ~/ffi/vma/VmaAllocationInfo
+
+        rc = ~/ffi/vma/vmaCreateBuffer
+            self.allocator
+            (~/util/asCPtr @bci)
+            (~/util/asCPtr @aci)
+            (~/util/asCPtr @vk_buf)
+            (~/util/asCPtr @vma_alloc)
+            (~/util/asCPtr @alloc_info)
+
+        ~/gpu/util/checkVk rc "vmaCreateBuffer failed"
+
+        h = self.pool.commitSlot storage_index {
+            .size = size
+            .state = {
+                .handle = vk_buf
+                .allocation = vma_alloc
+                .allocation_info = alloc_info
+            }
+        }
+        RawBuffer{
+            .storage_index = h.storage_index
+            .generation = h.generation
+        }
+
+    getEntry = fun self: ptr $R Self, buf: RawBuffer -> BufferEntry with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        self.pool.get buf.storage_index buf.generation
+
+    getSize = fun self: ptr $R Self, buf: RawBuffer -> U32 with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (self.getEntry buf).size
+
+    getHandle = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vk/VkBuffer with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (self.getEntry buf).state.handle
+
+    getAllocation = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vma/VmaAllocation with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (self.getEntry buf).state.allocation
+
+    getAllocationInfo = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vma/VmaAllocationInfo with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (self.getEntry buf).state.allocation_info
+
+    getAddress = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vk/VkDeviceAddress with [
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        h = self.getHandle buf
+        info = local ~/ffi/vk/VkBufferDeviceAddressInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO
+            .pNext = null
+            .buffer = h
+        }
+        ~/ffi/vk/vkGetBufferDeviceAddress self.device (~/util/asCPtr @info)
+
+    destroy = fun self: ptr $R Self, buf: RawBuffer -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        entry = self.pool.remove buf.storage_index buf.generation
+        ~/ffi/vma/vmaDestroyBuffer self.allocator entry.state.handle entry.state.allocation

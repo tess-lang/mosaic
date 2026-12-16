@@ -1,0 +1,227 @@
+;;; SwapChain pure selection helpers and headless Vulkan 1.3 dynamic rendering pass
+;;; executing the unified multi-stage Tess SPIR-V shader (`min.shader.spv` + `.tess-spv.json`),
+;;; manifest validation (`/refl/layoutHash`), and `HotPipeline` mtime reload + rollback tests.
+
+Vertex = ~/shaders/min_types/Vertex
+DynamicData = ~/shaders/min_types/DynamicData
+PushConstants = ~/shaders/min_types/PushConstants
+
+BadPushConstants = struct [/attr/scalar] {
+    .dyn_data: /mosaic/gpu/shader_types/DevicePtr DynamicData
+    .vbo: /mosaic/gpu/shader_types/DeviceBuf Vertex
+}
+
+test swap_chain_helpers = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    ;; findActualExtent with fixed currentExtent
+    caps_fixed = local /mem/zeroes /mosaic/ffi/vk/VkSurfaceCapabilitiesKHR
+    caps_fixed.currentExtent <- { .width = 800, .height = 600 }
+    caps_fixed.minImageExtent <- { .width = 320, .height = 240 }
+    caps_fixed.maxImageExtent <- { .width = 1920, .height = 1080 }
+    ext1 = /mosaic/gpu/swap_chain/findActualExtent caps_fixed [1920, 1080]
+    /ctrl/assert 'AssertionFailed (ext1[0] == 800 and ext1[1] == 600). "fixed currentExtent mismatch"
+
+    ;; findActualExtent with 0xFFFFFFFF sentinel clamps to [min, max]
+    caps_dyn = local /mem/zeroes /mosaic/ffi/vk/VkSurfaceCapabilitiesKHR
+    caps_dyn.currentExtent <- { .width = /math/maxInt U32, .height = /math/maxInt U32 }
+    caps_dyn.minImageExtent <- { .width = 320, .height = 240 }
+    caps_dyn.maxImageExtent <- { .width = 1920, .height = 1080 }
+    ext2 = /mosaic/gpu/swap_chain/findActualExtent caps_dyn [100, 5000]
+    /ctrl/assert 'AssertionFailed (ext2[0] == 320 and ext2[1] == 1080). "clamped extent mismatch"
+
+    ;; chooseSurfaceFormat prefers B8G8R8A8_SRGB + SRGB_NONLINEAR_KHR
+    f_unorm = /mosaic/ffi/vk/VkSurfaceFormatKHR{
+        .format = /mosaic/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM
+        .colorSpace = /mosaic/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    }
+    f_pref = /mosaic/ffi/vk/VkSurfaceFormatKHR{
+        .format = /mosaic/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB
+        .colorSpace = /mosaic/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
+    }
+    fmts_with = local [f_unorm, f_pref]
+    picked1 = /mosaic/gpu/swap_chain/chooseSurfaceFormat fmts_with[0 ..< 2]
+    /ctrl/assert 'AssertionFailed (picked1.format == f_pref.format and picked1.colorSpace == f_pref.colorSpace).
+        "chooseSurfaceFormat should prefer B8G8R8A8_SRGB"
+
+    fmts_only = local [f_unorm]
+    picked2 = /mosaic/gpu/swap_chain/chooseSurfaceFormat fmts_only[0 ..< 1]
+    /ctrl/assert 'AssertionFailed (picked2.format == f_unorm.format).
+        "chooseSurfaceFormat should fall back to first format"
+
+    ;; choosePresentMode prefers MAILBOX > IMMEDIATE > FIFO
+    fifo: /mosaic/ffi/vk/VkPresentModeKHR = /mosaic/ffi/vk/VK_PRESENT_MODE_FIFO_KHR
+    imm: /mosaic/ffi/vk/VkPresentModeKHR = /mosaic/ffi/vk/VK_PRESENT_MODE_IMMEDIATE_KHR
+    mbox: /mosaic/ffi/vk/VkPresentModeKHR = /mosaic/ffi/vk/VK_PRESENT_MODE_MAILBOX_KHR
+
+    m1 = local [fifo, imm, mbox]
+    p1 = /mosaic/gpu/swap_chain/choosePresentMode m1[0 ..< 3]
+    /ctrl/assert 'AssertionFailed (p1 == mbox). "choosePresentMode should prefer MAILBOX"
+
+    m2 = local [fifo, imm]
+    p2 = /mosaic/gpu/swap_chain/choosePresentMode m2[0 ..< 2]
+    /ctrl/assert 'AssertionFailed (p2 == imm). "choosePresentMode should prefer IMMEDIATE over FIFO"
+
+    m3 = local [fifo]
+    p3 = /mosaic/gpu/swap_chain/choosePresentMode m3[0 ..< 1]
+    /ctrl/assert 'AssertionFailed (p3 == fifo). "choosePresentMode should fall back to FIFO"
+
+test headless_dynamic_rendering_and_hot_reload = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        (/fs/hostFsRead 'C).run. fun ().
+            empty_exts = local [null : /c/CStr]
+            ext_sl = empty_exts[0 ..< 0]
+            inst = local /mosaic/gpu/inst/Instance.init true "mosaic_pipeline_cmd_test" /mosaic/api/engine_version ext_sl
+            defer inst.deinit ()
+
+            dev = local /mosaic/gpu/device/Device.init @inst null
+            defer dev.deinit ()
+
+            gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+            defer gpu.deinit ()
+
+            ;; load unified multi-stage spir-v shader + .tess-spv.json reflection manifest
+            spv_path = /mosaic/util/resolvePath 'C "mosaic/tess-out/min.shader.spv" "tess-out/min.shader.spv"
+            mf_path = /mosaic/util/resolvePath 'C "mosaic/tess-out/min.shader.tess-spv.json" "tess-out/min.shader.tess-spv.json"
+
+            spv_bytes = /fs/readFile 'C spv_path
+            defer /mem/free spv_bytes
+            mf_bytes = /fs/readFile 'C mf_path
+            defer /mem/free mf_bytes
+
+            prog = local /mosaic/gpu/shader/ShaderProgram.fromBytes @gpu spv_bytes mf_bytes
+            defer prog.deinit @gpu
+
+            ;; verify layout_hash mismatch rejects `BadPushConstants`
+            rejected_bad_pc = local false
+            do
+                BadPipe = /mosaic/gpu/pipeline/Pipeline BadPushConstants
+                bp = local BadPipe.fromProgram @gpu @prog .d2d .r8g8b8a8_unorm .s1
+                bp.deinit @gpu
+            where
+                /ctrl/Err => fun e: /ctrl/Error.
+                    when /str/eql e.msg "push constant layout_hash mismatch between host PC and .tess-spv.json".
+                        rejected_bad_pc <- true
+            /ctrl/assert 'AssertionFailed rejected_bad_pc. "Pipeline.fromProgram must reject mismatched PushConstants layout_hash"
+
+            ;; exercise HotPipeline reload + corrupt-reload rollback using MemoryFs + StepClock
+            mem_fs = local (/fs/MemoryFs 'C).empty
+            defer mem_fs.deinit ()
+            mem_fs.putFile "shader.spv" spv_bytes 1000
+            mem_fs.putFile "shader.tess-spv.json" mf_bytes 1000
+
+            clk = local /time/StepClock.init 1_000_000_000 0
+
+            (@clk).run. fun ().
+                (@mem_fs).runRead. fun ().
+                    HotPipe = /mosaic/gpu/pipeline/HotPipeline PushConstants
+                    hot = local (HotPipe.init
+                        @gpu
+                        "shader.spv"
+                        "shader.tess-spv.json"
+                        .d2d
+                        .r8g8b8a8_unorm
+                        .s1
+                        (/time/Duration.fromMs 100))
+                    defer hot.deinit @gpu
+
+                    ;; before interval elapses -> .unchanged
+                    st0 = hot.pollReload @gpu
+                    /ctrl/assert 'AssertionFailed (st0 == .unchanged). "expected .unchanged before check interval"
+
+                    ;; advance clock past interval with same mtimes -> .unchanged
+                    clk.advance 200_000_000
+                    st1 = hot.pollReload @gpu
+                    /ctrl/assert 'AssertionFailed (st1 == .unchanged). "expected .unchanged when mtimes unchanged"
+
+                    ;; bump mtime with valid shader -> .reloaded
+                    mem_fs.putFile "shader.spv" spv_bytes 2000
+                    clk.advance 200_000_000
+                    st2 = hot.pollReload @gpu
+                    /ctrl/assert 'AssertionFailed (st2 == .reloaded and hot.reload_count == 1). "expected .reloaded on mtime bump"
+
+                    ;; bump mtime with corrupt manifest -> .failed (active pipeline preserved)
+                    bad_json = "{ \"schema_version\": 999 }"
+                    mem_fs.putFile "shader.tess-spv.json" bad_json 3000
+                    clk.advance 200_000_000
+                    st3 = hot.pollReload @gpu
+                    /ctrl/assert 'AssertionFailed (st3 == .failed and hot.reload_count == 1). "expected .failed on corrupt manifest"
+
+                    ;; render with the preserved live pipeline via scoped trailing-dot blocks
+                    rt_img = gpu.createImage 64 64
+                    defer (gpu.destroyImage rt_img catch ())
+                    tex_img = gpu.createImage 2 2
+                    defer (gpu.destroyImage tex_img catch ())
+                    lin_samp = gpu.linearSampler ()
+
+                    vbo = gpu.createBuffer Vertex 3
+                    defer (gpu.destroyBuffer vbo catch ())
+
+                    DynRing = /mosaic/gpu/gpu/RingBuffer DynamicData
+                    dyn_ring = local DynRing.init @gpu
+                    defer (dyn_ring.deinit @gpu catch ())
+                    dyn_ring.write 0 { .offset = [0.0, 0.0], .time = 0.0 }
+
+                    verts = local [
+                        Vertex{
+                            .pos = [0.0, -0.5]
+                            .uv = [0.5, 0.0]
+                            .color = [1.0, 0.2, 0.2]
+                            .img = tex_img.handle ()
+                            .samp = lin_samp.handle ()
+                        }
+                        Vertex{
+                            .pos = [0.5, 0.5]
+                            .uv = [1.0, 1.0]
+                            .color = [0.2, 1.0, 0.2]
+                            .img = tex_img.handle ()
+                            .samp = lin_samp.handle ()
+                        }
+                        Vertex{
+                            .pos = [-0.5, 0.5]
+                            .uv = [0.0, 1.0]
+                            .color = [0.2, 0.2, 1.0]
+                            .img = tex_img.handle ()
+                            .samp = lin_samp.handle ()
+                        }
+                    ]
+
+                    tex_pixels = local [U8 255] ** 16
+                    patch_pixel = local [U8 255, U8 0, U8 0, U8 255]
+
+                    cmd = local /mosaic/gpu/cmd/CommandBuffer.initWithCapacity @gpu 1048576
+                    defer (cmd.deinit () catch ())
+                    cmd.reset ()
+
+                    verts_sl = verts[0 ..< 3] catch unreachable
+                    cmd.uploadBuffer vbo verts_sl
+                    cmd.uploadBufferRegion vbo 0 (verts[0 ..< 1] catch unreachable)
+
+                    cmd.syncImage tex_img (tex_pixels[0 ..< 16] catch unreachable)
+                    cmd.syncImageRegion tex_img (patch_pixel[0 ..< 4] catch unreachable) [1, 1] [1, 1]
+                    cmd.transitionImageForRender rt_img
+
+                    rt_target = gpu.imageRenderTarget rt_img
+                    clear_col: /math/Vec4 = [0.1, 0.2, 0.3, 1.0]
+                    vbo_ptr = gpu.bufferPtr vbo
+                    dyn_ptr = dyn_ring.devicePtr 0
+
+                    cmd.withRendering rt_target clear_col. fun ().
+                        off = cmd.getOffset ()
+                        sz = cmd.getSize ()
+                        /ctrl/assert 'AssertionFailed (off[0] == 0 and off[1] == 0 and sz[0] == 64 and sz[1] == 64). "render area getter mismatch"
+                        cmd.setViewportAndScissor rt_target.extent
+                        cmd.withPipeline (@hot.active). fun bound.
+                            bound.pushConstants {
+                                .vbo = vbo_ptr
+                                .dyn_data = dyn_ptr
+                            }
+                            bound.draw 3 1 0 0
+
+                    cmd.submit ()
+                    gpu.waitDeviceIdle ()
+
+            /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
+                "Vulkan validation layer reported errors during headless dynamic rendering & hot-reload"

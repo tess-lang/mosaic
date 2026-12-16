@@ -1,0 +1,39 @@
+{
+    .name = "mosaic_sandbox"
+    .version = "0.1.0"
+    .src = "."
+    .entry = "main.tess"
+    .target = "native"
+    .deps = {
+        .mosaic = "../.."
+        .kit = "../../../kit"
+        .tess = "../../../tess"
+    }
+    .c_headers = [
+        "<stdio.h>"
+        "<stdlib.h>"
+        "<math.h>"
+        "<vulkan/vulkan.h>"
+        "\"vk_mem_alloc.h\""
+        "\"tess_wasmtime.h\""
+    ]
+    .include_dirs = [
+        "../../deps"
+        "../../bindgen"
+        "../../../tess/deps/wasmtime"
+    ]
+    .lib_dirs = [
+        "../../tess-out"
+        "../../../kit/tess-out/lib"
+    ]
+    .libs = [
+        "vma"
+        "glfw"
+        "tess_wasmtime"
+        "vulkan"
+        "m"
+        "dl"
+        "pthread"
+    ]
+    .link_cpp = true
+}

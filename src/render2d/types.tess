@@ -1,0 +1,38 @@
+;;; shared host, guest, and spir-v data structures for mosaic's bindless 2d instanced renderer
+;;; no ffi imports so spir-v shaders, native host, and wasm32 guests share exact layouts
+
+;;; 64-byte per-instance quad record stored in a persistently mapped bda `SliceRingBuffer`
+public QuadInstance = struct [/attr/scalar] {
+    .pos_size: vec 4 F32
+    .uv_rect: vec 4 F32
+    .color: vec 4 F32
+    .rot: F32
+    .z: F32
+    .img: ~/gpu/shader_types/ImageHandle
+    .samp: ~/gpu/shader_types/SamplerHandle
+}
+
+;;; 32-byte per-frame 2d camera uniform stored in a bda `RingBuffer`
+public Camera2DUniform = struct [/attr/scalar] {
+    .center: vec 2 F32
+    .half_extent: vec 2 F32
+    .viewport_px: vec 2 F32
+    .time: F32
+    ._pad: F32
+}
+
+;;; 16-byte push constant block validated via `/refl/layoutHash` against `render2d.shader.tess-spv.json`
+public PushConstants2D = struct [/attr/scalar] {
+    .instances: ~/gpu/shader_types/DeviceBuf QuadInstance
+    .camera: ~/gpu/shader_types/DevicePtr Camera2DUniform
+}
+
+;;; normalized uv sub-rectangle `[u0, v0, u1, v1]` inside a sprite atlas (wasm32-safe)
+public UvRect = vec 4 F32
+
+public tileUv = fun col: U32, row: U32, cols: U32, rows: U32 -> UvRect.
+    inv_c = 1.0 / /refl/convert F32 cols
+    inv_r = 1.0 / /refl/convert F32 rows
+    u0 = /refl/convert F32 col * inv_c
+    v0 = /refl/convert F32 row * inv_r
+    [u0, v0, u0 + inv_c, v0 + inv_r]

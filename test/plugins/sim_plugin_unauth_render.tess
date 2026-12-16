@@ -1,0 +1,8 @@
+;;; Negative-test Wasm32 mod fixture: uses `mosaic.render` without permission (denied by `gameplayModPolicy`).
+
+R = /mosaic/sdk/render
+
+public mod_declare = fun () -> (). ()
+public mod_wire = fun () -> (). ()
+public mod_ready = fun () -> () with [R/Render].
+    R/setClearColor [1.0, 0.0, 0.0, 1.0]

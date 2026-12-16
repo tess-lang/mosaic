@@ -1,0 +1,451 @@
+;;; End-to-end live hot-reload integration test verifying all 5 Mosaic Layer 3 axes
+;;; in one headless Vulkan 1.3 + Wasmtime + `/kit/reload` session with 0 validation errors:
+;;; - Wasm32 mod hot reload (`GuestReloader` + `ModOrchestrator` + `EnvBuilder`) preserving `'Ecs`
+;;; - Live `/refl` ECS component & resource schema migration (`migrateComponent` + `migrateResource`)
+;;; - Inline `shader [/attr/target .spirv64].` + `/kit/gfx` Vulkan 1.3 backend + atomic shader swap & rollback
+;;; - Declarative `.asset.tess` / `.tesspack` zero-copy loading & `AssetServer.reloadPackBytes`
+;;; - Native `--emit=sharedlib` `.so` custom render pass hot reload (`HotRenderPass` + `NativeReloader`)
+;;;   with `export_state` -> `on_reload` state handoff and compile-error rollback.
+
+Gfx = /kit/gfx
+Asset = /kit/asset
+Reload = /kit/reload
+World = /kit/ecs/World 'C 'C
+KitGfxVk = /mosaic/gpu/kit_gfx
+HotPass = /mosaic/render2d/hot_pass
+PH = /mosaic/plugin/host
+R2DShader = /mosaic/render2d/shader
+Atlas = /mosaic/render2d/atlas
+Ren = /mosaic/sdk/render
+
+;; Inline `spirv64` test shaders (v1 and v2 with distinct constant output color & distinct `spv_hash`)
+
+private fullscreen_v1 = shader [/attr/target .spirv64].
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+    public vert = fun () -> () with [/attr/stage .vertex, /mem/Read 'Input, /mem/Write 'Output].
+        vi = vertex_index
+        x : F32 = if vi == 1. 3.0 else -1.0
+        y : F32 = if vi == 2. 3.0 else -1.0
+        position <- /gpu/vec4 x y 0.0 1.0
+
+    public frag = fun () -> () with [/attr/stage .fragment, /mem/Write 'Output].
+        out_color <- /gpu/vec4 0.15 0.45 0.85 1.0
+
+private TintPC = struct {
+    .color: vec 4 F32 = [0.90, 0.35, 0.20, 1.0]
+}
+
+private fullscreen_v2 = shader [/attr/target .spirv64].
+    pc = shared 'PushConstant TintPC
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+    vs_tint = shared 'Output [/attr/location 0] (vec 4 F32)
+    fs_tint = shared 'Input [/attr/location 0] (vec 4 F32)
+    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+    public vert = fun () -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Input
+        /mem/Write 'Output
+    ].
+        vi = vertex_index
+        x : F32 = if vi == 1. 3.0 else -1.0
+        y : F32 = if vi == 2. 3.0 else -1.0
+        position <- /gpu/vec4 x y 0.0 1.0
+        p : TintPC = pc
+        vs_tint <- p.color
+
+    public frag = fun () -> () with [/attr/stage .fragment, /mem/Read 'Input, /mem/Write 'Output].
+        out_color <- fs_tint
+
+private noop_compute = shader [/attr/target .spirv64].
+    gid = shared 'Input [/attr/builtin .globalInvocationId] (vec 3 U32)
+
+    public main = fun () -> () with [
+        /attr/stage .compute
+        /attr/workgroupSize 8 1 1
+        /mem/Read 'Input
+    ].
+        _ = gid[0]
+        ()
+
+;; Schema-migration component and resource fixtures
+
+private MigStatsV1 = struct {
+    .hp: I32 = 10
+    .armor: I32 = 2
+}
+
+private MigStatsV2 = struct {
+    .hp: I32 = 10
+    .armor: I32 = 2
+    .shield: I32 = 25
+}
+
+private MigCfgV1 = struct {
+    .difficulty: U32 = 1
+}
+
+private MigCfgV2 = struct {
+    .difficulty: U32 = 1
+    .loot_mult: U32 = 3
+}
+
+private overlay_pass_v1_src : ptr 'Constant slice U8 =
+    \\SubmitQuadCallback = ptr 'C (fun
+    \\    queue_opaque: opt ptr 'C Opaque
+    \\    x: F32, y: F32, w: F32, h: F32
+    \\    r: F32, g: F32, b: F32, a: F32, z: F32
+    \\-> () with [/mem/ReadWrite 'C, /host/Interop])
+    \\RenderPassCtx = struct {
+    \\    .queue_opaque: opt ptr 'C Opaque = null
+    \\    .submit_quad_fn: opt SubmitQuadCallback = null
+    \\    .viewport_w: U32 = 0
+    \\    .viewport_h: U32 = 0
+    \\    .white_handle: U32 = 0
+    \\    .sampler_handle: U32 = 0
+    \\    .frame_count: U64 = 0
+    \\    .last_marker: I32 = 0
+    \\}
+    \\overlay_ticks = shared U32 0
+    \\public tess_host_mod_abi_version = external "c"/"tess_host_mod_abi_version" fun () -> U32. 1
+    \\public tess_host_mod_on_load = external "c"/"tess_host_mod_on_load"
+    \\    fun _sh: opt ptr 'C Opaque -> I32 with [/mem/ReadWrite 'Shared].
+    \\        overlay_ticks <- 10
+    \\        0
+    \\public tess_host_mod_on_unload = external "c"/"tess_host_mod_on_unload" fun _sh: opt ptr 'C Opaque -> I32. 0
+    \\public tess_host_mod_export_state = external "c"/"tess_host_mod_export_state"
+    \\    fun _sh: opt ptr 'C Opaque, out_buf: opt ptr 'C buffer U8, cap: USize, out_len: opt ptr 'C USize -> I32
+    \\    with [/mem/Read 'Shared, /mem/ReadWrite 'C].
+    \\        when out_buf is val bp, out_len is val lp, cap >= 4.
+    \\            v = overlay_ticks
+    \\            sl : ptr 'C slice U8 = /unsafe/eraseAction bp[0 ..< 4]
+    \\            sl[0] <- /instr/castWrap U8 v
+    \\            sl[1] <- /instr/castWrap U8 (v bshr 8)
+    \\            sl[2] <- /instr/castWrap U8 (v bshr 16)
+    \\            sl[3] <- /instr/castWrap U8 (v bshr 24)
+    \\            lp.* <- 4
+    \\        0
+    \\public tess_host_mod_on_reload = external "c"/"tess_host_mod_on_reload"
+    \\    fun _sh: opt ptr 'C Opaque, state_ptr: opt ptr 'C buffer U8, state_len: USize -> I32
+    \\    with [/mem/ReadWrite 'Shared, /mem/Read 'C].
+    \\        when state_ptr is val sp, state_len >= 4.
+    \\            sl : ptr 'C slice U8 = /unsafe/eraseAction sp[0 ..< 4]
+    \\            overlay_ticks <- U32 sl[0] bor (U32 sl[1] bshl 8) bor (U32 sl[2] bshl 16) bor (U32 sl[3] bshl 24)
+    \\        0
+    \\public tess_host_mod_step = external "c"/"tess_host_mod_step"
+    \\    fun shell: opt ptr 'C Opaque, _dt: F32 -> I32 with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop].
+    \\        overlay_ticks <- overlay_ticks + 1
+    \\        when shell is val sp.
+    \\            ctx : ptr 'C RenderPassCtx = /unsafe/eraseAction. /refl/bitCast (ptr 'C RenderPassCtx) sp
+    \\            ctx.last_marker <- /instr/castWrap I32 (overlay_ticks + 1000)
+    \\            when ctx.submit_quad_fn is val sfn.
+    \\                sfn ctx.queue_opaque 0.0 0.0 2.0 0.2 0.2 0.8 0.9 0.8 9.0
+    \\        /instr/castWrap I32 overlay_ticks
+
+private overlay_pass_v2_src : ptr 'Constant slice U8 =
+    \\SubmitQuadCallback = ptr 'C (fun
+    \\    queue_opaque: opt ptr 'C Opaque
+    \\    x: F32, y: F32, w: F32, h: F32
+    \\    r: F32, g: F32, b: F32, a: F32, z: F32
+    \\-> () with [/mem/ReadWrite 'C, /host/Interop])
+    \\RenderPassCtx = struct {
+    \\    .queue_opaque: opt ptr 'C Opaque = null
+    \\    .submit_quad_fn: opt SubmitQuadCallback = null
+    \\    .viewport_w: U32 = 0
+    \\    .viewport_h: U32 = 0
+    \\    .white_handle: U32 = 0
+    \\    .sampler_handle: U32 = 0
+    \\    .frame_count: U64 = 0
+    \\    .last_marker: I32 = 0
+    \\}
+    \\overlay_ticks = shared U32 0
+    \\public tess_host_mod_abi_version = external "c"/"tess_host_mod_abi_version" fun () -> U32. 1
+    \\public tess_host_mod_on_load = external "c"/"tess_host_mod_on_load"
+    \\    fun _sh: opt ptr 'C Opaque -> I32 with [/mem/ReadWrite 'Shared].
+    \\        overlay_ticks <- 10
+    \\        0
+    \\public tess_host_mod_on_unload = external "c"/"tess_host_mod_on_unload" fun _sh: opt ptr 'C Opaque -> I32. 0
+    \\public tess_host_mod_export_state = external "c"/"tess_host_mod_export_state"
+    \\    fun _sh: opt ptr 'C Opaque, out_buf: opt ptr 'C buffer U8, cap: USize, out_len: opt ptr 'C USize -> I32
+    \\    with [/mem/Read 'Shared, /mem/ReadWrite 'C].
+    \\        when out_buf is val bp, out_len is val lp, cap >= 4.
+    \\            v = overlay_ticks
+    \\            sl : ptr 'C slice U8 = /unsafe/eraseAction bp[0 ..< 4]
+    \\            sl[0] <- /instr/castWrap U8 v
+    \\            sl[1] <- /instr/castWrap U8 (v bshr 8)
+    \\            sl[2] <- /instr/castWrap U8 (v bshr 16)
+    \\            sl[3] <- /instr/castWrap U8 (v bshr 24)
+    \\            lp.* <- 4
+    \\        0
+    \\public tess_host_mod_on_reload = external "c"/"tess_host_mod_on_reload"
+    \\    fun _sh: opt ptr 'C Opaque, state_ptr: opt ptr 'C buffer U8, state_len: USize -> I32
+    \\    with [/mem/ReadWrite 'Shared, /mem/Read 'C].
+    \\        when state_ptr is val sp, state_len >= 4.
+    \\            sl : ptr 'C slice U8 = /unsafe/eraseAction sp[0 ..< 4]
+    \\            overlay_ticks <- U32 sl[0] bor (U32 sl[1] bshl 8) bor (U32 sl[2] bshl 16) bor (U32 sl[3] bshl 24)
+    \\        0
+    \\public tess_host_mod_step = external "c"/"tess_host_mod_step"
+    \\    fun shell: opt ptr 'C Opaque, _dt: F32 -> I32 with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop].
+    \\        overlay_ticks <- overlay_ticks + 10
+    \\        when shell is val sp.
+    \\            ctx : ptr 'C RenderPassCtx = /unsafe/eraseAction. /refl/bitCast (ptr 'C RenderPassCtx) sp
+    \\            ctx.last_marker <- /instr/castWrap I32 (overlay_ticks + 2000)
+    \\            when ctx.submit_quad_fn is val sfn.
+    \\                sfn ctx.queue_opaque 0.0 0.0 3.0 0.2 0.95 0.55 0.15 0.9 9.0
+    \\                sfn ctx.queue_opaque 0.0 0.3 3.0 0.2 0.95 0.55 0.15 0.9 9.5
+    \\        /instr/castWrap I32 overlay_ticks
+
+private readMosaicAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mosaic: ptr 'Constant slice U8 -> ptr 'C slice U8
+    with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
+        p = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
+        /fs/readFile 'C p
+
+test end_to_end_five_axis_live_hot_reload = fun () -> () with [
+    /mem/ReadWrite 'Shared
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        (/fs/hostFsRead 'C).run. fun ().
+            (/fs/hostFsWrite 'C).run. fun ().
+                /time/host_clock.run. fun ().
+                    (/process/hostProcess 'C).run. fun ().
+                        ;; Headless Vulkan 1.3 + validation instance
+                        empty_exts = local [null : /c/CStr]
+                        inst = local /mosaic/gpu/inst/Instance.init true "mosaic_e2e_hot_reload_test" /mosaic/api/engine_version (empty_exts[0 ..< 0])
+                        defer inst.deinit ()
+                        dev = local /mosaic/gpu/device/Device.init @inst null
+                        defer dev.deinit ()
+                        gpu = /mem/create 'C /mosaic/gpu/gpu/Gpu
+                        defer /mem/destroy gpu
+                        gpu.* <- /mosaic/gpu/gpu/Gpu.init @dev
+                        defer gpu.deinit ()
+
+                        ;; Axis 1 & 4: Boot Wasm32 sandbox mods via PluginHost and mount `.tesspack` into `AssetServer`
+                        gp_bytes = readMosaicAsset "mosaic/tess-out/plugins/sandbox_gameplay.wasm" "tess-out/plugins/sandbox_gameplay.wasm"
+                        defer /mem/free gp_bytes
+                        bm_v1 = readMosaicAsset "mosaic/tess-out/plugins/sandbox_behavior_mod.wasm" "tess-out/plugins/sandbox_behavior_mod.wasm"
+                        defer /mem/free bm_v1
+                        bm_v2 = readMosaicAsset "mosaic/tess-out/plugins/sandbox_behavior_mod_v2.wasm" "tess-out/plugins/sandbox_behavior_mod_v2.wasm"
+                        defer /mem/free bm_v2
+                        rp_bytes = readMosaicAsset "mosaic/tess-out/plugins/sandbox_render.wasm" "tess-out/plugins/sandbox_render.wasm"
+                        defer /mem/free rp_bytes
+                        pack_bytes = readMosaicAsset "mosaic/tess-out/sandbox.tesspack" "tess-out/sandbox.tesspack"
+                        defer /mem/free pack_bytes
+
+                        host = local PH/PluginHost.init ()
+                        defer (host.deinit () catch ())
+                        rel = host.initReloader Reload/GuestReloaderConfig{
+                            .poll_interval = /time/Duration.zero
+                            .debounce_window = /time/Duration.zero
+                        }
+
+                        ;; Mount `.tesspack` and verify zero-copy typed asset lookup + `reloadPackBytes` invalidation
+                        pack_mid = (host.assets ()).mountPackBytes "sandbox.tesspack" pack_bytes 0
+                        atlas_ref = (host.assets ()).getTyped Atlas/SpriteAtlasAsset "res://sandbox_atlas.asset.tess"
+                        atlas_val = atlas_ref.read ()
+                        /testing/expectEqual (U32 16) atlas_val.tile_size
+                        gen0 = (host.assets ()).pathGeneration "res://sandbox_atlas.asset.tess"
+                        _ = (host.assets ()).reloadPackBytes pack_mid pack_bytes
+                        gen1 = (host.assets ()).pathGeneration "res://sandbox_atlas.asset.tess"
+                        /testing/expect. gen1 > gen0
+
+                        _ = host.registerWasmMod gp_bytes (PH/gameplayPluginPolicy ())
+                        _ = host.registerWasmMod bm_v1 (PH/gameplayModPolicy ())
+                        _ = host.registerWasmMod rp_bytes (PH/appPluginPolicy ())
+                        rep = local host.bootstrap ()
+                        defer rep.deinit ()
+                        rep.requireOk ()
+
+                        in_repo = /fs/exists 'C "mosaic/package.tess"
+                        bm_src : ptr 'Constant slice U8 = if in_repo. "mosaic/examples/sandbox/mods/behavior/main.tess" else "examples/sandbox/mods/behavior/main.tess"
+                        empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                        rel.watchMod "mosaic.sandbox.behavior" bm_src empty_deps
+
+                        ;; Tick once with v1 behavior mod
+                        host.setRenderContext 1 2 1 128 128
+                        host.beginFrame (F32 1.0 / 60.0) 16_000_000
+                        host.callModTick "mosaic.sandbox.gameplay" (F32 1.0 / 60.0)
+                        host.callModTick "mosaic.sandbox.render" (F32 1.0 / 60.0)
+                        ents_before = (host.world ()).entityCount ()
+                        /testing/expect. ents_before > 100
+
+                        ;; Axis 3: `/kit/gfx` Vulkan 1.3 backend + inline `spirv64` render & compute + atomic shader hot reload
+                        gfx_bk = /mem/create 'C KitGfxVk/VulkanGfxBackend
+                        defer /mem/destroy gfx_bk
+                        gfx_bk.* <- KitGfxVk/VulkanGfxBackend.init gpu .r8g8b8a8_unorm
+                        defer gfx_bk.deinit ()
+
+                        cmd = /mem/create 'C /mosaic/gpu/cmd/CommandBuffer
+                        defer /mem/destroy cmd
+                        cmd.* <- /mosaic/gpu/cmd/CommandBuffer.initWithCapacity gpu 262144
+                        defer (cmd.deinit () catch ())
+                        cmd.reset ()
+                        gfx_bk.beginFrame cmd null
+
+                        sh_h = local Gfx/ShaderHandle.invalid
+                        pipe_h = local Gfx/PipelineHandle.invalid
+                        comp_pipe_h = local Gfx/PipelineHandle.invalid
+                        rt_tex = local Gfx/TextureHandle.invalid
+                        ubuf = local Gfx/BufferHandle.invalid
+
+                        KitGfxVk/runKitGfx gfx_bk. fun ().
+                            sh_h <- Gfx/registerShaderBlob fullscreen_v1.blob
+                            comp_sh = Gfx/registerShaderBlob noop_compute.blob
+                            rt_tex <- Gfx/KitGfx.createTexture Gfx/TextureDesc{
+                                .width = 64
+                                .height = 64
+                                .format = .rgba8_unorm
+                                .usage = Gfx/tex_usage_render_attachment bor Gfx/tex_usage_sampled
+                            }
+                            ubuf <- Gfx/KitGfx.createBuffer Gfx/BufferDesc{
+                                .size_bytes = 64
+                                .usage = Gfx/buf_usage_uniform bor Gfx/buf_usage_copy_dst
+                            }
+                            Gfx/writeUniform ubuf 0 (U32 42)
+                            pipe_h <- Gfx/KitGfx.createRenderPipeline Gfx/RenderPipelineDesc{
+                                .shader = sh_h
+                                .color_format = .rgba8_unorm
+                            }
+                            comp_pipe_h <- Gfx/KitGfx.createComputePipeline Gfx/ComputePipelineDesc{
+                                .shader = comp_sh
+                            }
+                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex, .clear_r = 0.1, .clear_g = 0.2, .clear_b = 0.3, .clear_a = 1.0 }. fun ().
+                                Gfx/KitGfx.setPipeline pipe_h
+                                Gfx/KitGfx.draw 3 1 0 0
+                            Gfx/withComputePass. fun ().
+                                Gfx/KitGfx.setPipeline comp_pipe_h
+                                Gfx/KitGfx.dispatch 1 1 1
+
+                        gfx_bk.endFrame ()
+                        cmd.submit ()
+                        gpu.waitDeviceIdle ()
+                        /testing/expectEqual (U32 1) gfx_bk.draw_calls
+                        /testing/expectEqual (U32 1) gfx_bk.dispatch_calls
+
+                        ;; Live swap `fullscreen_v1` -> `fullscreen_v2` via `KitGfx.replaceShader` (rebuilds live Vulkan pipeline!)
+                        v2_bytes = /unsafe/eraseAction. /mem/sliceAsBytes fullscreen_v2.blob.spirv
+                        ok_swap = local false
+                        bad_swap = local true
+                        KitGfxVk/runKitGfx gfx_bk. fun ().
+                            ok_swap <- Gfx/KitGfx.replaceShader sh_h fullscreen_v2.blob.spv_hash v2_bytes fullscreen_v2.blob.manifest_json
+                            corrupt = local [U8 0, 1, 2, 3]
+                            bad_swap <- Gfx/KitGfx.replaceShader sh_h 999999 corrupt[0 ..< 4] "{ \"schema_version\": 999 }"
+                        /testing/expect ok_swap
+                        /testing/expect. not bad_swap
+                        /testing/expectEqual fullscreen_v2.blob.spv_hash (gfx_bk.shaderHash sh_h)
+                        /testing/expectEqual (U32 1) (gfx_bk.shaderReplaceCount sh_h)
+
+                        ;; Re-render using the hot-swapped Vulkan pipeline with push constants and 0 validation errors
+                        cmd.reset ()
+                        gfx_bk.beginFrame cmd null
+                        KitGfxVk/runKitGfx gfx_bk. fun ().
+                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex }. fun ().
+                                Gfx/KitGfx.setPipeline pipe_h
+                                Gfx/pushConstants 0 TintPC{}
+                                Gfx/KitGfx.draw 3 1 0 0
+                        gfx_bk.endFrame ()
+                        cmd.submit ()
+                        gpu.waitDeviceIdle ()
+                        /testing/expectEqual (U32 2) gfx_bk.draw_calls
+
+                        ;; Axis 1 continued: Live Wasm mod reload (`behavior_mod` v1 -> v2) with `runVulkanShaderSwapper`
+                        ev_wasm = local do
+                            Reload/runNoopMigrationHook 'C. fun ().
+                                KitGfxVk/runVulkanShaderSwapper gfx_bk. fun ().
+                                    host.reloadModNow "mosaic.sandbox.behavior"
+                        where
+                            (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
+                                wb = local (/mem/ArrayList 'C U8).empty
+                                wb.appendSlice bm_v2
+                                (Reload/CompiledWasm 'C){ .ok = true, .wasm_bytes = wb }
+                        defer ev_wasm.deinit ()
+                        /testing/expect. ev_wasm.outcome == .reloaded
+                        /testing/expectEqual (U64 2) ev_wasm.generation
+                        /testing/expectEqual ents_before ((host.world ()).entityCount ())
+                        ;; Verify live Wasm guest Hook Chain swapped to v2 (`hook_damage_scale`: next(5 + 10) * 2 = 300)
+                        hp_dmg = (/ext/HookPoint I32 I32).define (host.hooks ()) "e2e.damage_scale"
+                        bm_gid = (host.orchestrator ()).modGuestId "mosaic.sandbox.behavior" orelse unreachable
+                        bm_oid = (host.orchestrator ()).modOwnerId "mosaic.sandbox.behavior" orelse unreachable
+                        _ = hp_dmg.addGuest (host.hooks ()) bm_oid .around 0 0 bm_gid "hook_damage_scale"
+                        scaled_v2 = (host.hookBridge ()).invokePoint hp_dmg (fun x: I32 -> I32. x * 10) 5
+                        /testing/expectEqual (I32 300) scaled_v2
+
+                        ;; Axis 2: Live `/refl` ECS component & resource schema migration preserving existing values
+                        ww = host.world ()
+                        c_v1 = ww.registerComponent MigStatsV1 "e2e.MigStats"
+                        r_v1 = ww.registerResource MigCfgV1 "e2e.MigCfg"
+                        me = ww.spawn ()
+                        ww.add me c_v1 MigStatsV1{ .hp = 77, .armor = 9 }
+                        ww.insertResource r_v1 MigCfgV1{ .difficulty = 4 }
+                        ww.flush ()
+
+                        mig_pol = Reload/MigrationPolicy{}
+                        cm_res = Reload/migrateComponent ww MigStatsV2 "e2e.MigStats" MigStatsV2{} mig_pol
+                        /testing/expect. cm_res.report.status == .migrated
+                        /testing/expectEqual (USize 1) cm_res.report.rows_migrated
+                        migrated_s = (ww.get me cm_res.component orelse unreachable).*
+                        /testing/expectEqual (I32 77) migrated_s.hp
+                        /testing/expectEqual (I32 9) migrated_s.armor
+                        /testing/expectEqual (I32 25) migrated_s.shield
+
+                        rm_res = Reload/migrateResource ww MigCfgV2 "e2e.MigCfg" MigCfgV2{} mig_pol
+                        /testing/expect. rm_res.report.status == .migrated
+                        migrated_r = (ww.getResource rm_res.resource orelse unreachable).*
+                        /testing/expectEqual (U32 4) migrated_r.difficulty
+                        /testing/expectEqual (U32 3) migrated_r.loot_mult
+
+                        ;; Axis 5: Native `--emit=sharedlib` `.so` custom render pass hot reload + state handoff + rollback
+                        tess_bin : ptr 'Constant slice U8 = if in_repo. "tess/tess-out/bin/tess" else "../tess/tess-out/bin/tess"
+                        std_root : ptr 'Constant slice U8 = if in_repo. "tess/std" else "../tess/std"
+                        tmp_dir : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass" else "tess-out/e2e-hot-pass"
+                        src_file : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass/pass.tess" else "tess-out/e2e-hot-pass/pass.tess"
+                        /fs/mkdir 'C tmp_dir
+                        defer (/fs/removeTree 'C tmp_dir catch false)
+                        /fs/writeBytes 'C src_file overlay_pass_v1_src
+
+                        hp = local HotPass/HotRenderPass.init "overlay_pass" tess_bin std_root Reload/NativeReloaderConfig{
+                            .poll_interval = /time/Duration.zero
+                            .debounce_window = /time/Duration.zero
+                        }
+                        defer hp.deinit ()
+                        hp.load src_file tmp_dir
+
+                        rq = /mem/create 'C (Ren/RenderQueue 'C)
+                        defer /mem/destroy rq
+                        rq.* <- (Ren/RenderQueue 'C).empty
+                        defer rq.deinit ()
+                        rq.setHandles 1 2 1 [128, 128]
+
+                        ;; v1: starts at 10, +1 -> 11, marker = 1011, submits 1 quad
+                        t1 = hp.execute rq 0.016
+                        /testing/expectEqual (I32 11) t1
+                        /testing/expectEqual (I32 1011) (hp.lastMarker ())
+                        /testing/expectEqual (USize 1) (rq.quadCount ())
+
+                        ;; Swap to v2: handoff preserves `11`, +10 -> 21, marker = 2021, submits 2 quads
+                        /fs/writeBytes 'C src_file overlay_pass_v2_src
+                        ev_v2 = local hp.reloadNow ()
+                        defer ev_v2.deinit ()
+                        /testing/expect. ev_v2.outcome == .reloaded
+                        rq.clearFrame ()
+                        t2 = hp.execute rq 0.016
+                        /testing/expectEqual (I32 21) t2
+                        /testing/expectEqual (I32 2021) (hp.lastMarker ())
+                        /testing/expectEqual (USize 2) (rq.quadCount ())
+
+                        ;; Broken source triggers compile rollback, keeping live v2 `.so` running (`21 + 10 = 31`)
+                        /fs/writeBytes 'C src_file "this is invalid tess syntax (("
+                        ev_bad = local hp.reloadNow ()
+                        defer ev_bad.deinit ()
+                        /testing/expect. ev_bad.outcome == .compile_failed
+                        t3 = hp.execute rq 0.016
+                        /testing/expectEqual (I32 31) t3
+
+                        /testing/expectEqual (U32 0) (inst.validationErrors ())

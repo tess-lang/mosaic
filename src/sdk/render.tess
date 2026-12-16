@@ -1,0 +1,133 @@
+;;; Dual-target compiler-lowered `Render` SDK effect (`effect [/attr/abi "mosaic.render"]`),
+;;; portable 2D instanced quad command queue, and native `runRender` handler.
+
+Vec2 = /math/Vec2
+Vec4 = /math/Vec4
+Vec2u = /math/UVec2
+
+public Color = Vec4
+
+;;; 64-byte target-invariant quad command shared across Wasm32 guests and native host.
+public QuadCmd = struct {
+    .pos: Vec2 = [0.0, 0.0]
+    .size: Vec2 = [1.0, 1.0]
+    .uv: Vec4 = [0.0, 0.0, 1.0, 1.0]
+    .color: Color = [1.0, 1.0, 1.0, 1.0]
+    .z: F32 = 0.0
+    .rot: F32 = 0.0
+    .image_handle: U32 = 0
+    .sampler_handle: U32 = 0
+}
+
+public RenderQueue = fun RM: Region -> Type.
+    QuadList = /mem/ArrayList RM QuadCmd
+
+    newtype struct {
+        .clear_color: Color = [0.0, 0.0, 0.0, 1.0]
+        .viewport: Vec2u = [1280, 720]
+        .camera_pos: Vec2 = [0.0, 0.0]
+        .camera_zoom: F32 = 1.0
+        .atlas_image: U32 = 0
+        .white_image: U32 = 0
+        .default_sampler: U32 = 0
+        .quads: QuadList = QuadList.empty
+    } with
+        empty = Self{}
+
+        deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc RM].
+            self.quads.deinit ()
+
+        clearFrame = fun self: ptr $R Self -> () with [/mem/ReadWrite R].
+            self.quads.clear ()
+
+        setHandles = fun
+            self: ptr $R Self
+            atlas_img: U32
+            white_img: U32
+            default_samp: U32
+            viewport: Vec2u
+        -> () with [/mem/Write R].
+            self.atlas_image <- atlas_img
+            self.white_image <- white_img
+            self.default_sampler <- default_samp
+            self.viewport <- viewport
+
+        submitQuad = fun self: ptr $R Self, q: QuadCmd -> ()
+            with [/mem/ReadWrite R, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+                self.quads.append q
+
+        quadCount = fun self: ptr $R Self -> USize with [/mem/Read R].
+            self.quads.len ()
+
+        quadAt = fun self: ptr $R Self, idx: USize -> QuadCmd with [
+            /mem/Read R
+            /mem/Read RM
+            /ctrl/Err
+        ].
+            self.quads.get idx catch /ctrl/fail 'OutOfBounds "QuadCmd index out of range"
+
+;;; Compiler-lowered boundary effect (`"mosaic.render"`) for 2D batched quad rendering.
+public Render = effect [/attr/abi "mosaic.render"].
+    setClearColor : fun r: F32, g: F32, b: F32, a: F32 -> ()
+    setCamera : fun x: F32, y: F32, zoom: F32 -> ()
+    submitQuadRaw : fun q_bytes: ptr $R slice U8 -> () with [/mem/Read R]
+    viewportWidth : fun () -> U32
+    viewportHeight : fun () -> U32
+    atlasImage : fun () -> U32
+    whiteImage : fun () -> U32
+    defaultSampler : fun () -> U32
+
+public setClearColor = fun c: Color -> () with [Render].
+    Render.setClearColor c[0] c[1] c[2] c[3]
+
+public setCamera = fun pos: Vec2, zoom: F32 -> () with [Render].
+    Render.setCamera pos[0] pos[1] zoom
+
+public submitQuad = fun q: QuadCmd -> () with [Render].
+    loc = local q
+    Render.submitQuadRaw (/unsafe/eraseAction (/mem/asBytes @loc))
+
+public viewportSize = fun () -> Vec2u with [Render].
+    [Render.viewportWidth (), Render.viewportHeight ()]
+
+public atlasImage = fun () -> U32 with [Render].
+    Render.atlasImage ()
+
+public whiteImage = fun () -> U32 with [Render].
+    Render.whiteImage ()
+
+public defaultSampler = fun () -> U32 with [Render].
+    Render.defaultSampler ()
+
+;;; Emit a solid untextured rectangle at `pos`, `size`, layer `z`, and `color`.
+public submitRect = fun pos: Vec2, size: Vec2, z: F32, color: Color -> () with [Render].
+    submitQuad QuadCmd{
+        .pos = pos
+        .size = size
+        .color = color
+        .z = z
+        .image_handle = Render.whiteImage ()
+        .sampler_handle = Render.defaultSampler ()
+    }
+
+;;; Discharge `Render` directly against a host `RenderQueue 'C`.
+public runRender = fun
+    rq: ptr 'C (RenderQueue 'C)
+    body: fun () -> $O with [Render, ...$Rest]
+-> O with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
+    do body () where
+        Render.setClearColor r g b a => rq.clear_color <- [r, g, b, a]
+        Render.setCamera x y zoom => do
+            rq.camera_pos <- [x, y]
+            rq.camera_zoom <- zoom
+        Render.submitQuadRaw q_bytes => do
+            /ctrl/assert 'InvalidArgument (q_bytes.len >= /refl/sizeOf QuadCmd).
+                "mosaic.render/submitQuadRaw slice too small"
+            q = local QuadCmd{}
+            /unsafe/eraseAction. /mem/copyFromBytes @q q_bytes
+            rq.submitQuad q
+        Render.viewportWidth () => rq.viewport[0]
+        Render.viewportHeight () => rq.viewport[1]
+        Render.atlasImage () => rq.atlas_image
+        Render.whiteImage () => rq.white_image
+        Render.defaultSampler () => rq.default_sampler

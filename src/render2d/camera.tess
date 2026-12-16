@@ -1,0 +1,60 @@
+;;; 2d orthographic world camera with aspect-preserving zoom, smooth tracking,
+;;; and screen <-> world coordinate projection
+
+Vec2 = /math/Vec2
+Vec2u = /math/UVec2
+Camera2DUniform = ~/render2d/types/Camera2DUniform
+
+public default_view_height : F32 = 16.0
+
+viewportF32 = fun vp: Vec2u -> Vec2.
+    vw: F32 = /refl/convert (if vp[0] > 0. vp[0] else 1)
+    vh: F32 = /refl/convert (if vp[1] > 0. vp[1] else 1)
+    [vw, vh]
+
+public Camera2D = newtype struct {
+    .pos: Vec2 = [0.0, 0.0]
+    .zoom: F32 = 1.0
+    .viewport: Vec2u = [1280, 720]
+} with
+    init = fun pos: Vec2, zoom: F32, viewport: Vec2u -> Self.
+        vw: U32 = if viewport[0] > 0. viewport[0] else 1
+        vh: U32 = if viewport[1] > 0. viewport[1] else 1
+        {
+            .pos = pos
+            .zoom = if zoom > 0.05. zoom else 0.05
+            .viewport = [vw, vh]
+        }
+
+    halfExtent = fun self: Self -> Vec2.
+        vp = viewportF32 self.viewport
+        aspect = vp[0] / vp[1]
+        z: F32 = if self.zoom > 0.05. self.zoom else 0.05
+        half_h = (default_view_height * 0.5) / z
+        [half_h * aspect, half_h]
+
+    toUniform = fun self: Self, time_sec: F32 -> Camera2DUniform.
+        {
+            .center = self.pos
+            .half_extent = self.halfExtent ()
+            .viewport_px = viewportF32 self.viewport
+            .time = time_sec
+            ._pad = 0.0
+        }
+
+    worldToScreen = fun self: Self, world: Vec2 -> Vec2.
+        he = self.halfExtent ()
+        vp = viewportF32 self.viewport
+        ndc = (world - self.pos) / he
+        (ndc + 1.0) * 0.5 * vp
+
+    screenToWorld = fun self: Self, screen: Vec2 -> Vec2.
+        he = self.halfExtent ()
+        vp = viewportF32 self.viewport
+        ndc = (screen / vp) * 2.0 - 1.0
+        self.pos + ndc * he
+
+    followSmooth = fun self: ptr $R Self, target: Vec2, dt: F32, speed: F32 -> ()
+        with [/mem/ReadWrite R].
+            alpha = /math/clamp (dt * speed) 0.0 1.0
+            self.pos <- self.pos + (target - self.pos) * alpha

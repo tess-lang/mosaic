@@ -1,0 +1,45 @@
+;;; Engine versioning and top-level configuration types bridged directly to Layer 2 `/kit`.
+
+public SemVer = /kit/mod/SemVer
+
+public semver_none = SemVer{}
+
+public engine_version = SemVer.make 0 1 0
+
+public engine_name = "mosaic_vk"
+
+;;; Pack a `SemVer` into a Vulkan API version word.
+public vkSemanticVersion = fun v: SemVer -> U32.
+    ~/ffi/vk/makeApiVersion 0 (U32 v.major) (U32 v.minor) (U32 v.patch)
+
+public WindowFlags = /kit/window/WindowFlags
+
+public default_window_flags = WindowFlags{
+    .focused = false
+    .visible = false
+}
+
+public WindowStrings = /kit/window/WindowStrings
+
+public default_window_strings = WindowStrings{}
+
+public WindowConfig = /kit/window/WindowConfig
+
+public default_window_config = WindowConfig{
+    .title = "untitled window"
+    .width = 800
+    .height = 600
+    .flags = default_window_flags
+}
+
+;;; Top-level realtime client configuration.
+public Config = struct {
+    .validation: Bool = true
+    ;;; Forces GLFW to use X11 on Linux for RenderDoc compatibility.
+    .render_doc_compat: Bool = false
+    .application_name: ptr 'Constant slice U8 = "mosaic engine application"
+    .application_version: SemVer = semver_none
+    .main_window: WindowConfig = default_window_config
+}
+
+public default_config = Config{}

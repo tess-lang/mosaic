@@ -1,0 +1,169 @@
+;;; CanonFloat, SampleCount, Gpu context, BufferStore, ImageStore,
+;;; SamplerStore deduplication, StagingBuffer, and generic RingBuffer tests.
+
+DynData = struct {
+    .offset_x: F32
+    .offset_y: F32
+    .time: F32
+    .pad: F32
+}
+
+test canon_float_and_sample_count = fun () -> () with [/ctrl/Err].
+    z_pos = /mosaic/gpu/util/CanonFloat.fromF32 0.0
+    z_neg = /mosaic/gpu/util/CanonFloat.fromF32 -0.0
+    /testing/expectEqual (U32 0) z_pos.bits
+    /testing/expectEqual z_pos.bits z_neg.bits
+
+    one = /mosaic/gpu/util/CanonFloat.fromF32 1.5
+    /testing/expectEqual (F32 1.5) (one.toF32 ())
+
+    sc4 = /mosaic/gpu/util/sampleCountToVk .s4
+    /testing/expectEqual (U32 /mosaic/ffi/vk/VK_SAMPLE_COUNT_4_BIT) sc4
+    back = /mosaic/gpu/util/sampleCountFromVk sc4
+    /testing/expectEqual (/mosaic/gpu/util/sampleCountToVk back) sc4
+
+test gpu_headless_resources_and_dedup = fun () -> () with [
+    /ctrl/Err
+    /mem/ReadWrite 'C
+    /host/Interop
+].
+    /c/c_allocator.run. fun ().
+        empty_exts = local [null : /c/CStr]
+        ext_sl = empty_exts[0 ..< 0]
+        inst = local /mosaic/gpu/inst/Instance.init true "mosaic_gpu_resources_test" /mosaic/api/engine_version ext_sl
+        defer inst.deinit ()
+
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+
+        gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+        defer gpu.deinit ()
+
+        /testing/expect. gpu.allocator != null
+        /testing/expect. gpu.descriptor_pool != null
+        /testing/expect. gpu.descriptor_layout != null
+        /testing/expect. gpu.descriptor_set != null
+        /testing/expect. gpu.command_pool != null
+        /testing/expect. gpu.max_images > 0
+        /testing/expect. gpu.max_samplers > 0
+
+        ;; sampler deduplication: linear -> 0, linear again -> 0, nearest -> 1, custom -> 2
+        lin0 = gpu.linearSampler ()
+        lin1 = gpu.linearSampler ()
+        near0 = gpu.nearestSampler ()
+        /testing/expectEqual (U32 0) (lin0.index ())
+        /testing/expectEqual (U32 0) (lin1.index ())
+        /testing/expectEqual (U32 1) (near0.index ())
+
+        ;; verify -0.0 and +0.0 canonicalize to the same sampler key
+        custom_a = /mosaic/gpu/sampler/SamplerConfig{
+            .mag_filter = .linear
+            .min_filter = .nearest
+            .mipmap_mode = .linear
+            .min_lod = -0.0
+            .max_lod = 4.0
+            .../refl/defaults
+        }
+        custom_b = /mosaic/gpu/sampler/SamplerConfig{
+            .mag_filter = .linear
+            .min_filter = .nearest
+            .mipmap_mode = .linear
+            .min_lod = 0.0
+            .max_lod = 4.0
+            .../refl/defaults
+        }
+        ca = gpu.customSampler custom_a
+        cb = gpu.customSampler custom_b
+        /testing/expectEqual (U32 2) (ca.index ())
+        /testing/expectEqual (U32 2) (cb.index ())
+
+        ;; image allocation, slot reuse + generation bump, double-free detection, and auto-cleanup
+        img0 = gpu.createImage 256 256
+        /testing/expectEqual (U32 0) (img0.index ())
+        /testing/expectEqual (U32 0) (img0.gen ())
+        gpu.destroyImage img0
+
+        ;; double-free of img0 must unwind `'UseAfterFree`
+        double_free_img = local false
+        do
+            gpu.destroyImage img0
+        where
+            /ctrl/Unwind _ => double_free_img <- true
+        /testing/expect double_free_img
+
+        ;; leave img1 alive to verify Gpu.deinit frees it without validation leaks
+        img1 = gpu.createImageWith
+            128
+            128
+            .r8g8b8a8_unorm
+            /mosaic/gpu/types/ImageUsage.default_sampled
+            /mosaic/gpu/types/MemoryFlags.device_local
+        /testing/expectEqual (U32 0) (img1.index ())
+        /testing/expectEqual (U32 1) (img1.gen ())
+        /testing/expectEqual (U32 0) ((img1.handle ()).index ())
+
+        ;; typed Buffer(DynData) allocation, DeviceBuf ptr, slot reuse + generation bump, double-free detection
+        buf0 = gpu.createBuffer DynData 64
+        /testing/expectEqual (U32 0) (buf0.index ())
+        /testing/expectEqual (U32 0) (buf0.gen ())
+        /testing/expectEqual (U32 64) (buf0.count ())
+        /testing/expectEqual (U32 1024) (buf0.byteSize ())
+        bda0 = gpu.rawBufferAddress buf0.raw
+        /testing/expect. bda0 != 0
+        gpu.bufferPtr buf0
+        gpu.destroyBuffer buf0
+
+        double_free_buf = local false
+        do
+            gpu.destroyBuffer buf0
+        where
+            /ctrl/Unwind _ => double_free_buf <- true
+        /testing/expect double_free_buf
+
+        ;; leave buf1 alive for Gpu.deinit cleanup
+        buf1 = gpu.createBuffer DynData 32
+        /testing/expectEqual (U32 0) (buf1.index ())
+        /testing/expectEqual (U32 1) (buf1.gen ())
+
+        ;; StagingBuffer push, aligned push, reset, and overflow check
+        staging = local gpu.createStagingBuffer 64
+        defer (staging.deinit @gpu.buffers) catch ()
+
+        payload = local [U8 1, U8 2, U8 3, U8 4]
+        p_sl = payload[0 ..< 4]
+        off0 = staging.push p_sl
+        /testing/expectEqual (U64 0) off0
+        off1 = staging.pushAligned 16 p_sl
+        /testing/expectEqual (U64 16) off1
+        staging.reset ()
+        /testing/expectEqual (U64 0) staging.offset
+
+        big = local [U8 7] ** 80
+        big_sl = big[0 ..< 80]
+        overflowed = local false
+        do
+            staging.push big_sl
+            ()
+        where
+            /ctrl/Unwind _ => overflowed <- true
+        /testing/expect overflowed
+
+        ;; generic RingBuffer(DynData) per-frame cpu writes and gpu bda spacing
+        DynRing = /mosaic/gpu/gpu/RingBuffer DynData
+        ring = local DynRing.init @gpu
+        defer (ring.deinit @gpu catch ())
+
+        a0 = ring.getDeviceAddress 0
+        a1 = ring.getDeviceAddress 1
+        /testing/expect. a0 != 0
+        /testing/expectEqual (U64 16) (a1 - a0)
+
+        p0 = ring.getPtr 0
+        p1 = ring.getPtr 1
+        p0.* <- { .offset_x = 1.0, .offset_y = 2.0, .time = 3.0, .pad = 0.0 }
+        p1.* <- { .offset_x = 4.0, .offset_y = 5.0, .time = 6.0, .pad = 0.0 }
+        /testing/expectEqual (F32 3.0) p0.time
+        /testing/expectEqual (F32 6.0) p1.time
+
+        gpu.waitDeviceIdle ()
+        /testing/expectEqual (U32 0) (inst.validationErrors ())

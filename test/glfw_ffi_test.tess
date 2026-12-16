@@ -1,0 +1,50 @@
+;;; Vendored GLFW 3.4 via `/kit/window`, required Vulkan extensions,
+;;; `api.Config`/`WindowConfig` defaults, and `SwapChain` composite alpha helper.
+
+KW = /kit/window
+
+test glfw_init_and_vulkan_extensions = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /thread/onMainThread. fun ().
+        v = KW/GlfwRuntime.version ()
+        /ctrl/assert 'AssertionFailed (v.major == 3 and v.minor == 4). "expected vendored GLFW 3.4.x"
+
+        rt = local KW/GlfwRuntime.init ()
+        defer rt.deinit ()
+
+        /ctrl/assert 'VulkanUnsupported (rt.vulkanSupported ()). "GLFW reported Vulkan is not supported"
+
+        exts_sl = rt.requiredVulkanExtensions ()
+        /ctrl/assert 'AssertionFailed (exts_sl.len >= 2). "expected at least 2 GLFW Vulkan instance extensions"
+        want_surface = /unsafe/eraseAction. /c/cStr "VK_KHR_surface"
+        found_surface = local false
+        i = local USize 0
+        while i < exts_sl.len.
+            name = exts_sl[i]
+            when name != null, /c/cStrEql name want_surface.
+                found_surface <- true
+            i <- i + 1
+        /ctrl/assert 'AssertionFailed found_surface. "VK_KHR_surface missing from GLFW required instance extensions"
+
+test api_config_and_composite_alpha = fun () -> () with [/ctrl/Err].
+    cfg = /mosaic/api/default_config
+    /ctrl/assert 'AssertionFailed cfg.validation. "Config.validation should default to true"
+    /ctrl/assert 'AssertionFailed (not cfg.render_doc_compat). "Config.render_doc_compat should default to false"
+    /ctrl/assert 'AssertionFailed (cfg.main_window.width == 800 and cfg.main_window.height == 600). "WindowConfig dimensions should default to 800x600"
+    /ctrl/assert 'AssertionFailed cfg.main_window.vsync. "WindowConfig.vsync should default to true"
+    /ctrl/assert 'AssertionFailed (not cfg.main_window.flags.visible). "WindowFlags.visible should default to false"
+    /ctrl/assert 'AssertionFailed (cfg.main_window.flags.decorated and cfg.main_window.flags.resizable). "WindowFlags.decorated and resizable should default to true"
+
+    opaque_bit: U32 = /mosaic/ffi/vk/VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+    inherit_bit: U32 = /mosaic/ffi/vk/VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+    pre_bit: U32 = /mosaic/ffi/vk/VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR
+    post_bit: U32 = /mosaic/ffi/vk/VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR
+
+    all_bits = opaque_bit bor inherit_bit bor pre_bit bor post_bit
+    /ctrl/assert 'AssertionFailed (/mosaic/gpu/swap_chain/chooseCompositeAlpha all_bits == opaque_bit). "chooseCompositeAlpha should prefer OPAQUE"
+    /ctrl/assert 'AssertionFailed (/mosaic/gpu/swap_chain/chooseCompositeAlpha (inherit_bit bor pre_bit) == inherit_bit). "chooseCompositeAlpha should fall back to INHERIT"
+    /ctrl/assert 'AssertionFailed (/mosaic/gpu/swap_chain/chooseCompositeAlpha (pre_bit bor post_bit) == pre_bit). "chooseCompositeAlpha should fall back to PRE_MULTIPLIED"
+    /ctrl/assert 'AssertionFailed (/mosaic/gpu/swap_chain/chooseCompositeAlpha post_bit == post_bit). "chooseCompositeAlpha should fall back to POST_MULTIPLIED"

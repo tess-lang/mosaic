@@ -1,0 +1,41 @@
+SpriteRectAsset = struct {
+    .name: /asset/RelStr = ""
+    .x: U32 = 0
+    .y: U32 = 0
+    .w: U32 = 0
+    .h: U32 = 0
+}
+
+SpriteAtlasAsset = struct {
+    .tile_size: U32 = 16
+    .atlas_width: U32 = 128
+    .atlas_height: U32 = 128
+    .sprites: /asset/RelSlice SpriteRectAsset = []
+}
+
+tile = fun name: /asset/RelStr, col: U32, row: U32 -> SpriteRectAsset.
+    SpriteRectAsset{ .name = name, .x = col * 16, .y = row * 16, .w = 16, .h = 16 }
+
+SpriteAtlasAsset{
+    .tile_size = 16
+    .atlas_width = 128
+    .atlas_height = 128
+    .sprites = [
+        tile "floor" 0 0
+        tile "floor_alt" 1 0
+        tile "wall" 2 0
+        tile "wall_cracked" 3 0
+        tile "lava" 4 0
+        tile "frost" 5 0
+        tile "hero" 6 0
+        tile "goblin" 7 0
+        tile "wraith" 0 1
+        tile "sword" 1 1
+        tile "armor" 2 1
+        tile "phase_aura" 3 1
+        tile "spark" 4 1
+        tile "projectile" 5 1
+        tile "heart" 6 1
+        tile "white" 7 1
+    ]
+}

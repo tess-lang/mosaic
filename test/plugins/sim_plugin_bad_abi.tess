@@ -1,0 +1,14 @@
+;;; Negative-test Wasm32 mod fixture: changes `Health` struct layout to trigger ABI reload rollback.
+
+public Health = newtype struct {
+    .hp: I64 = 100
+    .max_hp: I64 = 100
+    .extra: I32 = 0
+}
+
+public mod_declare = fun () -> (). ()
+public mod_wire = fun () -> (). ()
+public mod_ready = fun () -> (). ()
+
+public probe_health = fun h: Health -> I64.
+    h.hp + h.max_hp + I64 h.extra

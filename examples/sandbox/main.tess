@@ -1,0 +1,500 @@
+;;; Interactive Mosaic 2D Simulation Sandbox Host.
+;;;
+;;; - No Vulkan, VMA, GLFW, or Wasmtime FFI imports.
+;;; - Loads declarative assets (`assets/sandbox_config.asset.tess`, `assets/sandbox_atlas.asset.tess`)
+;;;   from `sandbox.tesspack` via `/kit/asset/AssetServer` and hot-reloads edits in-process via
+;;;   `/kit/reload/AssetReloader` + `/kit/host/EmbedCompiler`.
+;;; - Defaults to hot-reloadable Wasm32 mod mode: 3 capability-isolated `effect [/attr/abi]` mods
+;;;   (`mods/gameplay`, `mods/behavior`, `mods/render`) orchestrated via `/kit/mod` and live-recompiled
+;;;   in-process via `/kit/host/EmbedCompiler` + `/kit/reload/GuestReloader`.
+;;; - Loads the standalone `--emit=sharedlib` native `.so` HUD overlay pass (`overlay_pass.tess`)
+;;;   by default via `/kit/reload/NativeReloader`.
+;;;
+;;; CLI flags:
+;;;   --native      Run the exact same 3 mod files compiled natively via `PluginHost.runAllNative`
+;;;   --no-watch    Disable live hot-reload watching (assets, Wasm32 mods, and `.so` overlay)
+;;;   --no-overlay  Disable the native `.so` HUD overlay render pass
+;;;
+;;; Controls:
+;;;   WASD / Arrows / HJKL  Move & bump-attack enemies
+;;;   Space                 Fire arcane bolt projectile
+;;;   1                     Toggle PhaseShift (damage immunity, phase cracked walls, ghost aura)
+;;;   2                     Toggle Burning (ember glow + amplified damage)
+;;;   3                     Spawn a goblin + spark burst
+;;;   R                     Restore hero HP
+;;;   Tab                   Toggle the `.so` HUD overlay pass
+;;;   Escape                Quit cleanly
+
+Api = /mosaic/api
+ClientMod = /mosaic/client
+FrameMod = /mosaic/frame
+PH = /mosaic/plugin/host
+R2D = /mosaic/render2d/batch
+R2DShader = /mosaic/render2d/shader
+HotPass = /mosaic/render2d/hot_pass
+Ecs = /kit/ecs
+Win = /kit/window
+KH = /kit/host
+Reload = /kit/reload
+Asset = /kit/asset
+GP = ~/mods/gameplay/main
+BM = ~/mods/behavior/main
+RP = ~/mods/render/main
+ST = ~/types
+AtlasGen = ~/atlas_gen
+
+private OwnedStr = /mem/ArrayList 'C U8
+
+private hasArg = fun flag: ptr 'Constant slice U8 -> Bool with [/host/Interop].
+    n = /host/argsCount ()
+    i = local USize 0
+    while i < n.
+        when /str/eql (/host/arg i) flag. return true
+        i <- i + 1
+    false
+
+private joinPrefix = fun prefix: ptr 'Constant slice U8, rel: ptr 'Constant slice U8 -> OwnedStr
+    with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        out = local OwnedStr.empty
+        unwind defer out.deinit ()
+        out.appendSlice prefix
+        out.appendSlice rel
+        out
+
+private formatWindowTitle = fun base_title: ptr $Rt slice U8, native_mode: Bool -> OwnedStr
+    with [/mem/Read Rt, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        out = local OwnedStr.empty
+        unwind defer out.deinit ()
+        if base_title.len > 0.
+            out.appendSlice base_title
+        else
+            out.appendSlice "Mosaic 2D Sandbox"
+        if native_mode.
+            out.appendSlice " [NATIVE]"
+        else
+            out.appendSlice " [WASM32]"
+        out
+
+private readConfigTitle = fun
+    assets: ptr 'C (Asset/AssetServer 'C)
+    native_mode: Bool
+-> OwnedStr with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+    cfg_ref = assets.getTyped ST/SandboxConfigAsset "res://sandbox_config.asset.tess"
+    match cfg_ref.asOwned ().
+        val cp => formatWindowTitle (cp.title.asSlice ()) native_mode
+        null => match cfg_ref.asEmbedded ().
+            val cp => formatWindowTitle (cp.title.asSlice ()) native_mode
+            null => formatWindowTitle "Mosaic 2D Sandbox" native_mode
+
+private NativeHandles = struct {
+    .gp: ST/SandboxHandles
+    .rp: ST/SandboxHandles
+}
+
+private initNativeMods = fun nr: ptr 'C KH/NativeHostRunner -> NativeHandles
+    with [
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/ReadWrite Ecs/EcsMem
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gp_h = local ST/SandboxHandles undefined
+        rp_h = local ST/SandboxHandles undefined
+        nr.runWorld. fun ().
+            nr.runEvents. fun ().
+                Ecs/resetSdkHandlers ()
+                gp_h <- GP/onInit ()
+                _ = BM/registerV1 ()
+                rp_h <- RP/onInit ()
+        NativeHandles{ .gp = gp_h, .rp = rp_h }
+
+private tickNativeMods = fun
+    host: ptr $Rh PH/PluginHost
+    nh: NativeHandles
+-> () with [
+    /mem/Read Rh
+    /mem/ReadWrite 'Shared
+    /mem/ReadWrite 'C
+    /mem/ReadWrite Ecs/EcsMem
+    /mem/Alloc 'C
+    /host/Interop
+    /ctrl/Err
+].
+    host.runAllNative. fun ().
+        GP/onTickWith nh.gp
+        RP/onTickWith nh.rp
+
+private runSandbox = fun () -> () with [
+    /mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /mem/ReadWrite Ecs/EcsMem, /mem/Alloc 'C
+    /fs/FsRead 'C, /fs/FsWrite 'C, /time/Clock, /process/Process 'C, /thread/Affinity 'Main, /host/Interop, /ctrl/Err
+].
+    native_mode = hasArg "--native"
+    no_watch = hasArg "--no-watch"
+    overlay_enabled = local not hasArg "--no-overlay"
+
+    use_validation = do
+        v = /host/envGet "MOSAIC_VALIDATION"
+        v.len > 0 and v[0] != '0'
+    where
+        /ctrl/Err => fun _: /ctrl/Error -> Bool. false
+
+    ;; Resolve relative paths whether launched from repo root, `mosaic/`, or `mosaic/examples/sandbox/`.
+    mosaic_prefix : ptr 'Constant slice U8 = if /fs/exists 'C "mosaic/package.tess".
+        "mosaic/"
+    else if /fs/exists 'C "../../package.tess".
+        "../../"
+    else
+        ""
+    repo_prefix : ptr 'Constant slice U8 = if /fs/exists 'C "mosaic/package.tess".
+        ""
+    else if /fs/exists 'C "../../package.tess".
+        "../../../"
+    else
+        "../"
+
+    std_root = local joinPrefix repo_prefix "tess/std"
+    defer std_root.deinit ()
+    tess_bin = local joinPrefix repo_prefix "tess/tess-out/bin/tess"
+    defer tess_bin.deinit ()
+    sb_pkg_path = local joinPrefix mosaic_prefix "examples/sandbox/package.tess"
+    defer sb_pkg_path.deinit ()
+    pack_path = local joinPrefix mosaic_prefix "tess-out/sandbox.tesspack"
+    defer pack_path.deinit ()
+    cfg_asset_src = local joinPrefix mosaic_prefix "examples/sandbox/assets/sandbox_config.asset.tess"
+    defer cfg_asset_src.deinit ()
+    atlas_asset_src = local joinPrefix mosaic_prefix "examples/sandbox/assets/sandbox_atlas.asset.tess"
+    defer atlas_asset_src.deinit ()
+
+    host = local PH/PluginHost.init ()
+    defer (host.deinit () catch ())
+
+    pack_bytes = /fs/readFile 'C (pack_path.slice ())
+    defer /mem/free pack_bytes
+    pack_mid = (host.assets ()).mountPackBytes "sandbox.tesspack" pack_bytes 0
+
+    cfg_ref = (host.assets ()).getTyped ST/SandboxConfigAsset "res://sandbox_config.asset.tess"
+    cfg_val = cfg_ref.read ()
+    cur_win_w = local cfg_val.window_width
+    cur_win_h = local cfg_val.window_height
+    cur_zoom = local (if cfg_val.camera_zoom > 0.05. cfg_val.camera_zoom else 1.05)
+
+    win_title = local readConfigTitle (host.assets ()) native_mode
+    defer win_title.deinit ()
+
+    cfg = Api/Config{
+        .validation = use_validation
+        .application_name = "mosaic 2D sandbox"
+        .application_version = Api/engine_version
+        .main_window = {
+            .title = "Mosaic 2D Sandbox"
+            .width = cur_win_w
+            .height = cur_win_h
+            .flags = Api/default_window_flags
+            .../refl/defaults
+        }
+        .../refl/defaults
+    }
+
+    client = local ClientMod/Client.init cfg
+    defer client.deinit ()
+
+    gpu = client.gpu orelse unreachable
+    mw = client.main_window orelse unreachable
+    mw.setTitle (win_title.slice ())
+
+    atlas_rgba = local AtlasGen/generateSandboxAtlasImage 'C
+    defer atlas_rgba.deinit ()
+
+    init_cmd = client.getCommandBuffer 0
+    renderer = local ((R2D/Renderer2D 'C).initFromInlineShader
+        gpu
+        init_cmd
+        R2DShader/render2d_shader.blob
+        (host.assets ())
+        "res://sandbox_atlas.asset.tess"
+        atlas_rgba.width
+        atlas_rgba.height
+        (atlas_rgba.pixels.slice ())
+        (mw.surfaceFormat ())
+        R2D/default_max_instances)
+    defer renderer.deinit gpu
+    init_cmd.submit ()
+    gpu.waitDeviceIdle ()
+
+    ext0 = mw.extent ()
+    host.setRenderContext (renderer.atlasHandle ()) (renderer.whiteHandle ()) (renderer.samplerHandle ()) ext0[0] ext0[1]
+
+    inproc = local KH/EmbedCompiler.init (std_root.slice ()) (sb_pkg_path.slice ()) .debug
+    defer inproc.deinit ()
+
+    gp_man = local joinPrefix mosaic_prefix "examples/sandbox/mods/gameplay/package.tess"
+    defer gp_man.deinit ()
+    bm_man = local joinPrefix mosaic_prefix "examples/sandbox/mods/behavior/package.tess"
+    defer bm_man.deinit ()
+    rp_man = local joinPrefix mosaic_prefix "examples/sandbox/mods/render/package.tess"
+    defer rp_man.deinit ()
+    inproc.registerModManifest "mosaic.sandbox.gameplay" (gp_man.slice ())
+    inproc.registerModManifest "mosaic.sandbox.behavior" (bm_man.slice ())
+    inproc.registerModManifest "mosaic.sandbox.render" (rp_man.slice ())
+
+    rel = host.initReloader Reload/GuestReloaderConfig{
+        .poll_interval = /time/Duration.fromMs 400
+        .debounce_window = /time/Duration.fromMs 100
+        .dev_mode = true
+    }
+
+    asset_rel = host.initAssetReloader Reload/AssetReloaderConfig{
+        .poll_interval = /time/Duration.fromMs 400
+        .debounce_window = /time/Duration.fromMs 100
+    }
+    unless no_watch.
+        a_srcs = local [
+            (Reload/AssetSourcePair 'Constant 'C){
+                .virtual_path = "sandbox_config.asset.tess"
+                .source_path = cfg_asset_src.slice ()
+            }
+            (Reload/AssetSourcePair 'Constant 'C){
+                .virtual_path = "sandbox_atlas.asset.tess"
+                .source_path = atlas_asset_src.slice ()
+            }
+        ]
+        asset_rel.watchPack pack_mid a_srcs[0 ..< 2]
+
+    nat_h = local NativeHandles undefined
+
+    if native_mode.
+        nat_h <- initNativeMods (host.nativeRunner ())
+        /io/println "[sandbox] booted 3 mods natively via NativeHostRunner"
+    else
+        gp_w = local joinPrefix mosaic_prefix "tess-out/plugins/sandbox_gameplay.wasm"
+        defer gp_w.deinit ()
+        bm_w = local joinPrefix mosaic_prefix "tess-out/plugins/sandbox_behavior_mod.wasm"
+        defer bm_w.deinit ()
+        rp_w = local joinPrefix mosaic_prefix "tess-out/plugins/sandbox_render.wasm"
+        defer rp_w.deinit ()
+
+        gp_bytes = /fs/readFile 'C (gp_w.slice ())
+        defer /mem/free gp_bytes
+        bm_bytes = /fs/readFile 'C (bm_w.slice ())
+        defer /mem/free bm_bytes
+        rp_bytes = /fs/readFile 'C (rp_w.slice ())
+        defer /mem/free rp_bytes
+
+        _ = host.registerWasmMod gp_bytes (PH/gameplayPluginPolicy ())
+        _ = host.registerWasmMod bm_bytes (PH/gameplayModPolicy ())
+        _ = host.registerWasmMod rp_bytes (PH/appPluginPolicy ())
+
+        rep = local host.bootstrap ()
+        defer rep.deinit ()
+        rep.requireOk ()
+
+        unless no_watch.
+            gp_src = local joinPrefix mosaic_prefix "examples/sandbox/mods/gameplay/main.tess"
+            defer gp_src.deinit ()
+            bm_src = local joinPrefix mosaic_prefix "examples/sandbox/mods/behavior/main.tess"
+            defer bm_src.deinit ()
+            rp_src = local joinPrefix mosaic_prefix "examples/sandbox/mods/render/main.tess"
+            defer rp_src.deinit ()
+            st_dep = local joinPrefix mosaic_prefix "examples/sandbox/types.tess"
+            defer st_dep.deinit ()
+            deps_arr = local [st_dep.slice ()]
+            rel.watchMod "mosaic.sandbox.gameplay" (gp_src.slice ()) deps_arr[0 ..< 1]
+            rel.watchMod "mosaic.sandbox.behavior" (bm_src.slice ()) deps_arr[0 ..< 1]
+            rel.watchMod "mosaic.sandbox.render" (rp_src.slice ()) deps_arr[0 ..< 1]
+
+        /io/println "[sandbox] booted 3 isolated Wasm32 mods via /kit/mod + EnvBuilder"
+
+    overlay_pass = local HotPass/HotRenderPass.init "overlay_pass" (tess_bin.slice ()) (std_root.slice ()) Reload/NativeReloaderConfig{
+        .poll_interval = /time/Duration.fromMs 400
+        .debounce_window = /time/Duration.fromMs 100
+    }
+    defer overlay_pass.deinit ()
+    when overlay_enabled.
+        ov_src = local joinPrefix mosaic_prefix "examples/sandbox/overlay_pass.tess"
+        defer ov_src.deinit ()
+        ov_cache = local joinPrefix mosaic_prefix "tess-out/overlay-cache"
+        defer ov_cache.deinit ()
+        overlay_pass.load (ov_src.slice ()) (ov_cache.slice ())
+        /io/println "[sandbox] loaded native .so HUD overlay pass (press Tab to toggle)"
+
+    unless no_watch.
+        /io/println "[sandbox] live hot-reload active — edit & save while running:"
+        /io/println "  - examples/sandbox/assets/sandbox_config.asset.tess  (title, window size, camera_zoom)"
+        unless native_mode.
+            /io/println "  - examples/sandbox/mods/{gameplay,behavior,render}/main.tess  (Wasm32 mods)"
+        when overlay_enabled.
+            /io/println "  - examples/sandbox/overlay_pass.tess  (native .so HUD overlay pass)"
+    /io/println "[sandbox] controls: WASD move | Space bolt | 1 Phase | 2 Burn | 3 Spawn | R heal | Tab overlay | Esc quit"
+
+    mw.show ()
+
+    start_t = /time/now ()
+    prev_t = local start_t
+    frame_index = local U64 0
+
+    asset_evs = local (/mem/ArrayList 'C (Reload/AssetReloadEvent 'C)).empty
+    defer do
+        ai = local USize 0
+        while ai < asset_evs.len ().
+            ap = asset_evs.getPtr ai catch unreachable
+            ap.deinit ()
+            ai <- ai + 1
+        asset_evs.deinit ()
+
+    reload_evs = local (/mem/ArrayList 'C (Reload/GuestReloadEvent 'C)).empty
+    defer do
+        ei = local USize 0
+        while ei < reload_evs.len ().
+            ep = reload_evs.getPtr ei catch unreachable
+            ep.deinit ()
+            ei <- ei + 1
+        reload_evs.deinit ()
+
+    native_evs = local (/mem/ArrayList 'C (Reload/NativeReloadEvent 'C)).empty
+    defer do
+        ni = local USize 0
+        while ni < native_evs.len ().
+            np = native_evs.getPtr ni catch unreachable
+            np.deinit ()
+            ni <- ni + 1
+        native_evs.deinit ()
+
+    while not mw.shouldClose ().
+        client.pollEvents ()
+        mw.pollInput (host.input ())
+
+        when (host.input ()).isKeyPressed Win/key_escape.
+            mw.setShouldClose true
+
+        when (host.input ()).isKeyPressed Win/key_tab.
+            overlay_enabled <- not overlay_enabled
+            if overlay_enabled.
+                /io/println "[sandbox] HUD overlay pass enabled"
+            else
+                /io/println "[sandbox] HUD overlay pass hidden"
+
+        now_t = /time/now ()
+
+        ;; Poll watched `.asset.tess` files via Layer 2 `/kit/reload/AssetReloader`.
+        unless no_watch.
+            _ = inproc.runAssetCompiler. fun ().
+                host.pollAssetReloads @asset_evs
+            ai = local USize 0
+            while ai < asset_evs.len ().
+                ap = asset_evs.getPtr ai catch unreachable
+                if ap.outcome == .reloaded.
+                    new_ref = (host.assets ()).getTyped ST/SandboxConfigAsset "res://sandbox_config.asset.tess"
+                    new_val = new_ref.read ()
+                    new_title = local readConfigTitle (host.assets ()) native_mode
+                    defer new_title.deinit ()
+                    mw.setTitle (new_title.slice ())
+                    when
+                        new_val.window_width > 0
+                        new_val.window_height > 0
+                        new_val.window_width != cur_win_w or new_val.window_height != cur_win_h
+                    .
+                        cur_win_w <- new_val.window_width
+                        cur_win_h <- new_val.window_height
+                        mw.setSize [cur_win_w, cur_win_h]
+                    when new_val.camera_zoom > 0.05.
+                        cur_zoom <- new_val.camera_zoom
+                    /io/println "[sandbox] hot-reloaded sandbox_config.asset.tess (title/size/zoom updated live)"
+                else when ap.outcome != .unchanged, ap.outcome != .debouncing.
+                    /io/println "[sandbox] asset reload failed (keeping previous pack):"
+                    when ap.detail.len () > 0.
+                        /io/println (ap.detail.slice ())
+                ap.deinit ()
+                ai <- ai + 1
+            asset_evs.clear ()
+
+        unless native_mode or no_watch.
+            _ = inproc.runGuestCompiler. fun ().
+                Reload/runNoopMigrationHook 'C. fun ().
+                    Reload/runNoopShaderSwapper 'C. fun ().
+                        host.pollHotReloads @reload_evs
+            ei = local USize 0
+            while ei < reload_evs.len ().
+                ep = reload_evs.getPtr ei catch unreachable
+                if ep.outcome == .reloaded.
+                    /io/print "[sandbox] hot-reloaded Wasm32 mod '"
+                    /io/print (ep.mod_id.slice ())
+                    /io/println "' with ECS world intact"
+                else when ep.outcome != .unchanged.
+                    /io/print "[sandbox] Wasm32 mod reload failed for '"
+                    /io/print (ep.mod_id.slice ())
+                    /io/println "' (keeping previous generation):"
+                    when ep.detail.len () > 0.
+                        /io/println (ep.detail.slice ())
+                ep.deinit ()
+                ei <- ei + 1
+            reload_evs.clear ()
+
+        when overlay_pass.loaded and not no_watch.
+            _ = overlay_pass.pollReload @native_evs
+            ni = local USize 0
+            while ni < native_evs.len ().
+                np = native_evs.getPtr ni catch unreachable
+                if np.outcome == .reloaded.
+                    /io/println "[sandbox] hot-reloaded native .so overlay_pass with state preserved"
+                else when np.outcome != .unchanged.
+                    /io/println "[sandbox] overlay_pass .so reload failed (keeping previous .so):"
+                    when np.detail.len () > 0.
+                        /io/println (np.detail.slice ())
+                np.deinit ()
+                ni <- ni + 1
+            native_evs.clear ()
+
+        dt_ns = now_t.asNs () - prev_t.asNs ()
+        prev_t <- now_t
+        dt_sec = /math/clamp (/refl/convert F32 dt_ns / 1000000000.0) 0.001 0.05
+        elapsed_sec = /refl/convert F32 ((now_t.asNs () - start_t.asNs ()) / 1000000) / 1000.0
+
+        ext = mw.extent ()
+        host.setRenderContext (renderer.atlasHandle ()) (renderer.whiteHandle ()) (renderer.samplerHandle ()) ext[0] ext[1]
+        host.beginFrame dt_sec (now_t.asNs ())
+
+        if native_mode.
+            tickNativeMods @host nat_h
+        else
+            host.tickAllWasmMods dt_sec
+
+        host.flush ()
+
+        fid = FrameMod/idFromIndex frame_index
+        cmd = client.getCommandBuffer fid
+        rq = host.renderQueue ()
+        ;; Apply `SandboxConfigAsset.camera_zoom` cleanly on top of the render mod's camera zoom.
+        rq.camera_zoom <- rq.camera_zoom * cur_zoom
+        when overlay_enabled and overlay_pass.loaded.
+            _ = overlay_pass.execute rq dt_sec
+        _ = mw.withFrame fid cmd. fun tgt.
+            _ = renderer.renderQueue fid cmd tgt.target rq elapsed_sec
+            ()
+
+        frame_index <- frame_index + 1
+
+    gpu.waitDeviceIdle ()
+    val_errs = client.validationErrors ()
+    /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during sandbox run"
+
+public main = fun () -> I32 with [
+    /mem/ReadWrite 'Shared
+    /mem/ReadWrite 'C
+    /mem/ReadWrite Ecs/EcsMem
+    /host/Interop
+].
+    do
+        /thread/onMainThread. fun ().
+            /c/c_allocator.run. fun ().
+                /time/host_clock.run. fun ().
+                    (/fs/hostFsRead 'C).run. fun ().
+                        (/fs/hostFsWrite 'C).run. fun ().
+                            (/process/hostProcess 'C).run. fun ().
+                                runSandbox ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1

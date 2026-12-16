@@ -1,0 +1,11 @@
+;;; frame lifetime and double-buffered in-flight slot utilities
+
+public max_in_flight : USize = 2
+public max_in_flight_u32 : U32 = 2
+public FrameId = U32
+
+public InFlightArray = fun T: Type -> Type.
+    array 2 T
+
+public idFromIndex = fun frame_index: U64 -> FrameId.
+    /instr/castWrap U32 (frame_index % 2)

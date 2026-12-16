@@ -1,0 +1,71 @@
+;;; Host-visible coherent CPU->GPU `StagingBuffer`.
+
+public StagingBuffer = newtype struct {
+    .managed_buffer: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
+    .mapped_ptr: opt ptr 'C buffer U8 = null
+    .offset: U64 = 0
+    .capacity: U64 = 0
+} with
+    init = fun
+        buffers: ptr $RB ~/gpu/buf/BufferStore
+        capacity: U32
+    -> Self with [/mem/ReadWrite RB, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        usage: ~/ffi/vk/VkBufferUsageFlags = ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+        mem_flags = ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        mb = buffers.create capacity usage mem_flags
+        info = buffers.getAllocationInfo mb
+        mptr: opt ptr 'C buffer U8 = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer U8) info.pMappedData
+        when mptr == null.
+            buffers.destroy mb
+            /ctrl/fail 'MemoryMapFailed "staging buffer allocation was not persistently mapped"
+        Self{
+            .managed_buffer = mb
+            .mapped_ptr = mptr
+            .offset = 0
+            .capacity = /instr/castWrap U64 capacity
+        }
+
+    deinit = fun
+        self: ptr $R Self
+        buffers: ptr $RB ~/gpu/buf/BufferStore
+    -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite RB
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when self.mapped_ptr != null.
+            buffers.destroy self.managed_buffer
+            self.mapped_ptr <- null
+            self.offset <- 0
+            self.capacity <- 0
+
+    reset = fun self: ptr $R Self -> () with [/mem/Write R].
+        self.offset <- 0
+
+    ;;; Copy `bytes` into the staging buffer at the current offset; returns the starting offset.
+    push = fun
+        self: ptr $R Self
+        bytes: ptr $RD slice U8
+    -> U64 with [/mem/ReadWrite R, /mem/Read RD, /mem/Write 'C, /ctrl/Err].
+        start = self.offset
+        byte_len = /instr/castWrap U64 bytes.len
+        /ctrl/assert 'StagingBufferOverflow (start + byte_len <= self.capacity). "staging buffer capacity exceeded"
+        base_ptr = self.mapped_ptr orelse /ctrl/fail 'InvalidState "staging buffer uninitialized"
+        when bytes.len > 0.
+            start_sz = /instr/castWrap USize start
+            dst = /unsafe/eraseAction. base_ptr[start_sz ..< start_sz + bytes.len]
+            /mem/copy dst bytes
+        self.offset <- start + byte_len
+        start
+
+    ;;; Align `offset` up to `alignment`, then push `bytes`; returns aligned start offset.
+    pushAligned = fun
+        self: ptr $R Self
+        alignment: U64
+        bytes: ptr $RD slice U8
+    -> U64 with [/mem/ReadWrite R, /mem/Read RD, /mem/Write 'C, /ctrl/Err].
+        self.offset <- /mem/alignForwardT self.offset alignment
+        self.push bytes

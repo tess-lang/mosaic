@@ -1,0 +1,18 @@
+;;; Pure host/guest/shader shared GPU pointer and bindless handle types.
+;;; Contains zero FFI imports so SPIR-V shaders can import it directly alongside host/guest code.
+
+;;; Typed 64-bit GPU device pointer to a single value `T` (PhysicalStorageBuffer64 on SPIR-V).
+public DevicePtr = /gpu/DevicePtr
+
+;;; Typed 64-bit GPU device pointer to an unsized buffer of `T` (BDA vertex/instance/storage array).
+public DeviceBuf = /gpu/DeviceBuf
+
+;;; Strongly-typed bindless sampled-image descriptor index (`U32` layout).
+public ImageHandle = newtype U32 with
+    fromIndex = fun idx: U32 -> Self. Self idx
+    index = fun self: Self -> U32. U32 self
+
+;;; Strongly-typed bindless sampler descriptor index (`U32` layout).
+public SamplerHandle = newtype U32 with
+    fromIndex = fun idx: U32 -> Self. Self idx
+    index = fun self: Self -> U32. U32 self

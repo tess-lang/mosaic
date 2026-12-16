@@ -1,0 +1,530 @@
+;;; Dual-target gameplay & archetypal batch systems mod compiled directly to both
+;;; native and Wasm32 with zero manual `*_wasm.tess` wrapper.
+;;;
+;;; Capabilities: `[KitEcs, KitEcsSlab, KitEvents, KitTime, KitInput]` (no `Render`).
+;;; Implements Tier-2 `/kit/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
+;;; portable `SandboxStats` `Resource` singleton, and zero-copy `EcsMem` batch queries.
+;;;
+;;; Live hot-reload: edit and save this file while `mosaic_sandbox` is running
+;;; (e.g., tweak projectile speed/color or enemy AI timer) and watch the Wasm32 mod swap live!
+
+Ecs = /kit/ecs
+App = /kit/app
+Win = /kit/window
+EntityId = Ecs/EntityId
+Propagation = Ecs/Propagation
+KitEcs = Ecs/KitEcs
+KitEcsSlab = Ecs/KitEcsSlab
+KitEvents = Ecs/KitEvents
+EcsMem = Ecs/EcsMem
+Vec2 = /math/Vec2
+Vec2i = /math/IVec2
+
+ST = ~/types
+
+private g_handles : ST/SandboxHandles = shared undefined
+private g_world_populated : Bool = shared false
+
+private spawnSpark = fun
+    h: ST/SandboxHandles
+    pos: Vec2
+    vel: Vec2
+    rgb: /math/Vec3
+    life: F32
+-> () with [KitEcs, /ctrl/Err].
+    p = Ecs/sdkSpawn ()
+    Ecs/sdkAdd p h.pos_c pos
+    Ecs/sdkAdd p h.vel_c vel
+    Ecs/sdkAdd p h.sprite_c ST/Sprite{
+        .sprite_id = ST/spr_spark
+        .layer = 3.0
+        .color = [rgb[0], rgb[1], rgb[2], 1.0]
+        .scale = 0.45
+        .rot = 0.0
+    }
+    Ecs/sdkAdd p h.part_c ST/Particle{
+        .life = life
+        .max_life = life
+        .size = 0.45
+        .rot_speed = 6.0
+    }
+
+private spawnBurst = fun
+    h: ST/SandboxHandles
+    pos: Vec2
+    rgb: /math/Vec3
+-> () with [KitEcs, /ctrl/Err].
+    spawnSpark h pos [2.2, -1.4] rgb 0.45
+    spawnSpark h pos [-2.1, -1.6] rgb 0.45
+    spawnSpark h pos [1.8, 1.9] rgb 0.40
+    spawnSpark h pos [-1.9, 1.7] rgb 0.40
+
+private tileKindAt = fun g: Vec2i -> U32.
+    gx = g[0]
+    gy = g[1]
+    when gx == 0 or gy == 0 or gx == ST/map_width - 1 or gy == ST/map_height - 1.
+        return ST/tile_wall
+    when gx == 8, gy >= 3, gy <= 10.
+        when gy == 6 or gy == 7. return ST/tile_wall_cracked
+        return ST/tile_wall
+    when gx == 14, gy == 4 or gy == 5 or gy == 9.
+        return ST/tile_wall_cracked
+    when gx >= 4, gx <= 6, gy >= 9, gy <= 11.
+        return ST/tile_lava
+    when gx >= 11, gx <= 13, gy >= 2, gy <= 4.
+        return ST/tile_frost
+    if (gx + gy) % 2 == 0. ST/tile_floor else ST/tile_floor_alt
+
+private findTileEntity = fun
+    h: ST/SandboxHandles
+    g: Vec2i
+-> struct { .ent: EntityId, .kind: U32 } with [KitEcs, KitEcsSlab, /mem/Read EcsMem].
+    found = local EntityId.null_entity
+    fkind = local ST/tile_wall
+    Ecs/sdkQuery1 h.tile_c. fun ents, tiles.
+        i = local USize 0
+        while i < ents.len.
+            t = tiles[i]
+            when t.pos[0] == g[0], t.pos[1] == g[1].
+                found <- ents[i]
+                fkind <- t.kind
+            i <- i + 1
+    { .ent = found, .kind = fkind }
+
+private findActorAt = fun
+    h: ST/SandboxHandles
+    g: Vec2i
+    ignore: EntityId
+-> EntityId with [KitEcs, KitEcsSlab, /mem/Read EcsMem].
+    found = local EntityId.null_entity
+    Ecs/sdkQuery2 h.grid_c h.actor_c. fun ents, gpos, _acts.
+        i = local USize 0
+        while i < ents.len.
+            e = ents[i]
+            gp = gpos[i]
+            when e != ignore, gp[0] == g[0], gp[1] == g[1].
+                found <- e
+            i <- i + 1
+    found
+
+private findHero = fun h: ST/SandboxHandles -> EntityId with [
+    KitEcs
+    KitEcsSlab
+    /mem/Read EcsMem
+].
+    found = local EntityId.null_entity
+    Ecs/sdkQuery1 h.actor_c. fun ents, acts.
+        i = local USize 0
+        while i < ents.len.
+            when acts[i].kind == ST/actor_hero.
+                found <- ents[i]
+            i <- i + 1
+    found
+
+private spawnActor = fun
+    h: ST/SandboxHandles
+    kind: U32
+    team: U32
+    spr: U32
+    g: Vec2i
+    hp: I32
+    atk: I32
+    tile_ent: EntityId
+-> EntityId with [KitEcs, /ctrl/Err].
+    e = Ecs/sdkSpawn ()
+    Ecs/sdkAdd e h.grid_c g
+    Ecs/sdkAdd e h.pos_c [/refl/convert g[0], /refl/convert g[1]]
+    Ecs/sdkAdd e h.sprite_c ST/Sprite{
+        .sprite_id = spr
+        .layer = 1.0
+        .color = [1.0, 1.0, 1.0, 1.0]
+        .scale = 1.0
+        .rot = 0.0
+    }
+    Ecs/sdkAdd e h.hp_c ST/Health{ .hp = hp, .max_hp = hp }
+    Ecs/sdkAdd e h.actor_c ST/Actor{
+        .kind = kind
+        .team = team
+        .attack = atk
+        .facing = [1, 0]
+        .ai_timer = 0.0
+    }
+    unless tile_ent.isNull ().
+        Ecs/sdkLink e h.in_tile tile_ent
+    e
+
+private applyDamageCascade = fun
+    h: ST/SandboxHandles
+    attacker: EntityId
+    defender: EntityId
+    base_amount: I32
+-> () with [KitEcs, KitEcsSlab, KitEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+    ev = local ST/BeforeApplyDamage{
+        .attacker_raw = attacker.raw ()
+        .amount = base_amount
+        .applied_armor = 0
+        .damage_kind = 1
+    }
+    prop = Propagation.cascadeDown2 h.equipped_by h.effect_of
+    res = Ecs/sdkFire h.dmg_ev defender @ev prop
+
+    pos = local Vec2 [0.0, 0.0]
+    when Ecs/sdkGet defender h.pos_c is val pp.
+        pos <- pp.*
+
+    if res == .veto.
+        spawnBurst h pos [0.35, 0.95, 1.0]
+    else
+        when Ecs/sdkGet defender h.hp_c is val hp_p.
+            next_hp = hp_p.hp - ev.amount
+            hp_p.hp <- if next_hp > 0. next_hp else 0
+            spawnBurst h pos [1.0, 0.35, 0.25]
+            when hp_p.hp <= 0.
+                is_hero = match Ecs/sdkGet defender h.actor_c.
+                    val ap => ap.kind == ST/actor_hero
+                    null => false
+                if is_hero.
+                    hp_p.hp <- hp_p.max_hp
+                else
+                    Ecs/sdkDespawn defender
+
+private tryStepActor = fun
+    h: ST/SandboxHandles
+    actor: EntityId
+    delta: Vec2i
+-> Bool with [KitEcs, KitEcsSlab, KitEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+    gp_ptr = Ecs/sdkGet actor h.grid_c orelse return false
+    act_ptr = Ecs/sdkGet actor h.actor_c orelse return false
+    act_ptr.facing <- delta
+
+    tgt = gp_ptr.* + delta
+    when tgt[0] < 0 or tgt[1] < 0 or tgt[0] >= ST/map_width or tgt[1] >= ST/map_height.
+        return false
+
+    occ = findActorAt h tgt actor
+    unless occ.isNull ().
+        occ_team = match Ecs/sdkGet occ h.actor_c.
+            val oa => oa.team
+            null => U32 0
+        when occ_team != act_ptr.team.
+            applyDamageCascade h actor occ act_ptr.attack
+            return true
+        return false
+
+    tile_info = findTileEntity h tgt
+    when tile_info.ent.isNull ().
+        return false
+
+    ev = local ST/CanMoveTo{
+        .actor_raw = actor.raw ()
+        .target = tgt
+        .target_tile_kind = tile_info.kind
+        .phase_allowed = 0
+        .blocked_reason = 0
+    }
+    tgt_f : Vec2 = [/refl/convert tgt[0], /refl/convert tgt[1]]
+    r1 = Ecs/sdkFire h.can_move_ev actor @ev (Propagation.cascadeDown2 h.equipped_by h.effect_of)
+    when r1 == .veto.
+        spawnSpark h tgt_f [0.0, -1.2] [0.5, 0.85, 1.0] 0.35
+        return false
+
+    r2 = Ecs/sdkFire h.can_move_ev tile_info.ent @ev (Propagation.selfOnly ())
+    when r2 == .veto.
+        spawnSpark h tgt_f [0.0, -1.0] [0.85, 0.85, 0.9] 0.25
+        return false
+
+    gp_ptr.* <- tgt
+    Ecs/sdkLink actor h.in_tile tile_info.ent
+    true
+
+private toggleHeroStatus = fun
+    h: ST/SandboxHandles
+    hero: EntityId
+    status_kind: U32
+    power: I32
+-> () with [KitEcs, KitEcsSlab, /mem/Read EcsMem, /ctrl/Err].
+    existing = local EntityId.null_entity
+    Ecs/sdkQuery1 h.status_c. fun ents, stats.
+        i = local USize 0
+        while i < ents.len.
+            e = ents[i]
+            when stats[i].kind == status_kind, Ecs/sdkHasEdge e h.effect_of hero.
+                existing <- e
+            i <- i + 1
+
+    if not existing.isNull ().
+        Ecs/sdkDespawn existing
+    else
+        eff = Ecs/sdkSpawn ()
+        Ecs/sdkAdd eff h.status_c ST/StatusEffect{
+            .kind = status_kind
+            .power = power
+            .stacks = 1
+        }
+        Ecs/sdkLink eff h.effect_of hero
+
+;;; Populate the initial 20x14 dungeon world, hero + iron plate armor, monsters, and `SandboxStats` resource.
+public onInit = fun () -> ST/SandboxHandles
+    with [KitEcs, KitEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+        h = ST/registerHandles ()
+        g_handles <- h
+
+        when Ecs/sdkEntityCount () > 0.
+            g_world_populated <- true
+            return h
+
+        hero_tile = local EntityId.null_entity
+        gob1_tile = local EntityId.null_entity
+        gob2_tile = local EntityId.null_entity
+        wraith_tile = local EntityId.null_entity
+
+        gy = local I32 0
+        while gy < ST/map_height.
+            gx = local I32 0
+            while gx < ST/map_width.
+                k = tileKindAt [gx, gy]
+                te = Ecs/sdkSpawn ()
+                Ecs/sdkAdd te h.tile_c ST/Tile{
+                    .pos = [gx, gy]
+                    .kind = k
+                    .sprite_id = k
+                }
+                when gx == 3, gy == 7. hero_tile <- te
+                when gx == 5, gy == 7. gob1_tile <- te
+                when gx == 11, gy == 6. gob2_tile <- te
+                when gx == 15, gy == 7. wraith_tile <- te
+                gx <- gx + 1
+            gy <- gy + 1
+
+        hero = spawnActor h ST/actor_hero ST/team_player ST/spr_hero [3, 7] 40 8 hero_tile
+        plate = Ecs/sdkSpawn ()
+        Ecs/sdkAdd plate h.armor_c ST/Armor{ .defense = 3, .thorns = 2 }
+        Ecs/sdkLink plate h.equipped_by hero
+
+        gob1 = spawnActor h ST/actor_goblin ST/team_enemy ST/spr_goblin [5, 7] 18 5 gob1_tile
+        gob_armor = Ecs/sdkSpawn ()
+        Ecs/sdkAdd gob_armor h.armor_c ST/Armor{ .defense = 1, .thorns = 0 }
+        Ecs/sdkLink gob_armor h.equipped_by gob1
+
+        gob2 = spawnActor h ST/actor_goblin ST/team_enemy ST/spr_goblin [11, 6] 18 5 gob2_tile
+        chill = Ecs/sdkSpawn ()
+        Ecs/sdkAdd chill h.status_c ST/StatusEffect{ .kind = ST/status_chilled, .power = 1, .stacks = 1 }
+        Ecs/sdkLink chill h.effect_of gob2
+
+        wraith = spawnActor h ST/actor_wraith ST/team_enemy ST/spr_wraith [15, 7] 22 6 wraith_tile
+        w_burn = Ecs/sdkSpawn ()
+        Ecs/sdkAdd w_burn h.status_c ST/StatusEffect{ .kind = ST/status_burning, .power = 2, .stacks = 1 }
+        Ecs/sdkLink w_burn h.effect_of wraith
+
+        Ecs/sdkFlush ()
+        Ecs/sdkInsertResource h.stats_r ST/SandboxStats{ .ticks = 0, .hero_hp = 40, .enemy_count = 3 }
+        g_world_populated <- true
+        h
+
+;;; Per-frame gameplay update: input handling, movement/combat cascades, and batch ECS simulation.
+public onTickWith = fun h: ST/SandboxHandles -> ()
+    with [
+        KitEcs
+        KitEcsSlab
+        KitEvents
+        App/KitTime
+        Win/KitInput
+        /mem/ReadWrite EcsMem
+        /ctrl/Err
+    ].
+        dt = /math/clamp (App/deltaSeconds ()) 0.001 0.1
+        hero = findHero h
+
+        unless hero.isNull ().
+            dx = local I32 0
+            dy = local I32 0
+            when Win/isKeyPressed Win/key_w or Win/isKeyPressed Win/key_up or Win/isKeyPressed Win/key_k.
+                dy <- -1
+            when Win/isKeyPressed Win/key_s or Win/isKeyPressed Win/key_down or Win/isKeyPressed Win/key_j.
+                dy <- 1
+            when Win/isKeyPressed Win/key_a or Win/isKeyPressed Win/key_left or Win/isKeyPressed Win/key_h.
+                dx <- -1
+            when Win/isKeyPressed Win/key_d or Win/isKeyPressed Win/key_right or Win/isKeyPressed Win/key_l.
+                dx <- 1
+
+            when dx != 0 or dy != 0.
+                _ = tryStepActor h hero [dx, dy]
+
+            when Win/isKeyPressed Win/key_1.
+                toggleHeroStatus h hero ST/status_phase_shift 1
+                when Ecs/sdkGet hero h.pos_c is val pp.
+                    spawnBurst h pp.* [0.35, 0.95, 1.0]
+
+            when Win/isKeyPressed Win/key_2.
+                toggleHeroStatus h hero ST/status_burning 2
+                when Ecs/sdkGet hero h.pos_c is val pp.
+                    spawnBurst h pp.* [1.0, 0.55, 0.18]
+
+            when Win/isKeyPressed Win/key_3.
+                tinfo = findTileEntity h [12, 8]
+                _ = spawnActor h ST/actor_goblin ST/team_enemy ST/spr_goblin [12, 8] 15 4 tinfo.ent
+                spawnBurst h [12.0, 8.0] [0.45, 1.0, 0.45]
+
+            when Win/isKeyPressed Win/key_r.
+                when Ecs/sdkGet hero h.hp_c is val hp_p.
+                    hp_p.hp <- hp_p.max_hp
+                when Ecs/sdkGet hero h.pos_c is val pp.
+                    spawnBurst h pp.* [0.95, 0.9, 0.35]
+
+            when Win/isKeyPressed Win/key_space.
+                when Ecs/sdkGet hero h.pos_c is val pp.
+                    facing : Vec2i = match Ecs/sdkGet hero h.actor_c.
+                        val ap => if ap.facing[0] == 0, ap.facing[1] == 0. [1, 0] else ap.facing
+                        null => [1, 0]
+                    fdir : Vec2 = [/refl/convert facing[0], /refl/convert facing[1]]
+                    bolt = Ecs/sdkSpawn ()
+                    Ecs/sdkAdd bolt h.pos_c (pp.* + fdir * 0.4)
+                    Ecs/sdkAdd bolt h.vel_c (fdir * 9.0)
+                    Ecs/sdkAdd bolt h.sprite_c ST/Sprite{
+                        .sprite_id = ST/spr_projectile
+                        .layer = 2.5
+                        .color = [0.5, 0.92, 1.0, 1.0]
+                        .scale = 0.7
+                        .rot = 0.0
+                    }
+                    Ecs/sdkAdd bolt h.proj_c ST/Projectile{
+                        .owner_raw = hero.raw ()
+                        .team = ST/team_player
+                        .damage = 7
+                        .life = 1.8
+                    }
+
+        ;; smooth visual interpolation (WorldPos -> GridPos)
+        lerp_t = /math/clamp (dt * 14.0) 0.0 1.0
+        Ecs/sdkQuery2 h.grid_c h.pos_c. fun ents, gpos, wpos.
+            i = local USize 0
+            while i < ents.len.
+                gp = gpos[i]
+                tgt : Vec2 = [/refl/convert gp[0], /refl/convert gp[1]]
+                p = wpos[i]
+                wpos[i] <- p + (tgt - p) * lerp_t
+                i <- i + 1
+
+        ;; particle velocity, spin, fade, and deferred despawn
+        Ecs/sdkQuery4 h.pos_c h.vel_c h.part_c h.sprite_c. fun ents, wpos, vel, parts, sprs.
+            i = local USize 0
+            while i < ents.len.
+                pt = parts[i]
+                rem = pt.life - dt
+                if rem <= 0.0.
+                    Ecs/sdkDespawn ents[i]
+                else
+                    v = vel[i]
+                    wpos[i] <- wpos[i] + v * dt
+                    vel[i] <- v * 0.94
+                    parts[i].life <- rem
+                    ratio = /math/clamp (rem / pt.max_life) 0.0 1.0
+                    sp = sprs[i]
+                    sprs[i] <- ST/Sprite{
+                        .sprite_id = sp.sprite_id
+                        .layer = sp.layer
+                        .color = [sp.color[0], sp.color[1], sp.color[2], ratio]
+                        .scale = pt.size * (0.4 + 0.6 * ratio)
+                        .rot = sp.rot + pt.rot_speed * dt
+                    }
+                i <- i + 1
+
+        ;; projectile flight, wall hit, and enemy damage cascade
+        Ecs/sdkQuery3 h.pos_c h.vel_c h.proj_c. fun ents, wpos, vel, projs.
+            i = local USize 0
+            while i < ents.len.
+                pr = projs[i]
+                rem = pr.life - dt
+                if rem <= 0.0.
+                    Ecs/sdkDespawn ents[i]
+                else
+                    next = wpos[i] + vel[i] * dt
+                    wpos[i] <- next
+                    projs[i].life <- rem
+                    gx : I32 = /refl/convert (next[0] + 0.5)
+                    gy : I32 = /refl/convert (next[1] + 0.5)
+                    hit_actor = findActorAt h [gx, gy] (EntityId pr.owner_raw)
+                    if not hit_actor.isNull ().
+                        applyDamageCascade h (EntityId pr.owner_raw) hit_actor pr.damage
+                        Ecs/sdkDespawn ents[i]
+                    else
+                        when tileKindAt [gx, gy] == ST/tile_wall.
+                            spawnBurst h next [0.5, 0.9, 1.0]
+                            Ecs/sdkDespawn ents[i]
+                i <- i + 1
+
+        ;; enemy patrol/chase AI
+        when not hero.isNull (), Ecs/sdkGet hero h.grid_c is val hgp.
+            hpos = hgp.*
+            Ecs/sdkQuery2 h.grid_c h.actor_c. fun ents, gpos, acts.
+                i = local USize 0
+                while i < ents.len.
+                    a = acts[i]
+                    when a.team == ST/team_enemy.
+                        nt = a.ai_timer + dt
+                        if nt >= 0.85.
+                            acts[i].ai_timer <- 0.0
+                            diff = hpos - gpos[i]
+                            adx = diff[0]
+                            ady = diff[1]
+                            sx : I32 = if adx > 0. 1 else if adx < 0. -1 else 0
+                            sy : I32 = if ady > 0. 1 else if ady < 0. -1 else 0
+                            abs_x = if adx < 0. -adx else adx
+                            abs_y = if ady < 0. -ady else ady
+                            if abs_x >= abs_y, sx != 0.
+                                _ = tryStepActor h ents[i] [sx, 0]
+                            else when sy != 0.
+                                _ = tryStepActor h ents[i] [0, sy]
+                        else
+                            acts[i].ai_timer <- nt
+                    i <- i + 1
+
+        Ecs/sdkFlush ()
+
+        ;; Update portable `SandboxStats` singleton resource
+        cur_stats = Ecs/sdkReadResource h.stats_r orelse ST/SandboxStats{}
+        hero_hp = local cur_stats.hero_hp
+        enemies = local U32 0
+        Ecs/sdkQuery2 h.actor_c h.hp_c. fun _es, acts, hps.
+            i = local USize 0
+            while i < acts.len.
+                if acts[i].kind == ST/actor_hero.
+                    hero_hp <- hps[i].hp
+                else when acts[i].team == ST/team_enemy.
+                    enemies <- enemies + 1
+                i <- i + 1
+        Ecs/sdkInsertResource h.stats_r ST/SandboxStats{
+            .ticks = cur_stats.ticks + 1
+            .hero_hp = hero_hp
+            .enemy_count = enemies
+        }
+
+;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle entry points
+
+public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+    g_handles <- ST/registerHandles ()
+
+public mod_wire = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public mod_ready = fun () -> ()
+    with [KitEcs, KitEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+        _ = onInit ()
+
+public on_reload = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+    g_handles <- ST/registerHandles ()
+
+public on_unload = fun () -> (). ()
+
+public on_tick = fun _dt: F32 -> ()
+    with [
+        KitEcs
+        KitEcsSlab
+        KitEvents
+        App/KitTime
+        Win/KitInput
+        /mem/Read 'Shared
+        /mem/ReadWrite EcsMem
+        /ctrl/Err
+    ].
+        onTickWith g_handles

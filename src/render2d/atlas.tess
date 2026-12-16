@@ -1,0 +1,214 @@
+;;; Sprite-atlas loader (`.tesspack` zero-copy `SpriteAtlasAsset` and JSON manifest)
+;;; mapping named sprites (`"floor"`, `"wall"`, `"hero"`, etc.) to normalized `UvRect`s.
+
+Tga = ~/render2d/tga
+
+public UvRect = ~/render2d/types/UvRect
+public tileUv = ~/render2d/types/tileUv
+
+;;; Target-neutral zero-copy sprite rectangle entry stored in `.asset.tess` / `.tesspack` bundles.
+public SpriteRectAsset = struct {
+    .name: /asset/RelStr = /asset/RelStr.empty
+    .x: U32 = 0
+    .y: U32 = 0
+    .w: U32 = 0
+    .h: U32 = 0
+}
+
+;;; Target-neutral zero-copy sprite atlas manifest stored in `.asset.tess` / `.tesspack` bundles.
+public SpriteAtlasAsset = struct {
+    .tile_size: U32 = 16
+    .atlas_width: U32 = 128
+    .atlas_height: U32 = 128
+    .sprites: /asset/RelSlice SpriteRectAsset = (/asset/RelSlice SpriteRectAsset).empty
+}
+
+public SpriteAtlas = fun RM: Region -> Type.
+    ByteBuf = /mem/ArrayList RM U8
+    SpriteEntry = struct {
+        .name: ByteBuf = ByteBuf.empty
+        .uv: UvRect = [0.0, 0.0, 1.0, 1.0]
+    }
+    EntryList = /mem/ArrayList RM SpriteEntry
+    SpriteIndex = /mem/HashMap RM U64 USize
+
+    newtype struct {
+        .width: U32 = 0
+        .height: U32 = 0
+        .image: ~/gpu/image/Image = { .storage_index = 0, .generation = 0 }
+        .has_image: Bool = false
+        .entries: EntryList = EntryList.empty
+        .by_hash: SpriteIndex = SpriteIndex.empty
+    } with
+        empty = Self{}
+
+        deinitCpuOnly = fun self: ptr $R Self -> ()
+            with [/mem/ReadWrite R, /mem/ReadWrite RM, /mem/Alloc RM].
+                i = local USize 0
+                n = self.entries.len ()
+                while i < n.
+                    ep = self.entries.getPtr i catch unreachable
+                    ep.name.deinit ()
+                    i <- i + 1
+                self.entries.deinit ()
+                self.by_hash.deinit ()
+
+        deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> ()
+            with [
+                /mem/ReadWrite R
+                /mem/ReadWrite RG
+                /mem/ReadWrite RM
+                /mem/Alloc RM
+                /mem/ReadWrite 'C
+                /mem/Alloc 'C
+                /host/Interop
+            ].
+                when self.has_image.
+                    gpu.destroyImage self.image catch ()
+                    self.has_image <- false
+                self.deinitCpuOnly ()
+
+        imageHandle = fun self: ptr $R Self -> ~/gpu/shader_types/ImageHandle with [/mem/Read R].
+            self.image.handle ()
+
+        get = fun self: ptr $R Self, name: ptr $RN slice U8 -> opt UvRect
+            with [/mem/Read R, /mem/Read RN, /mem/Read RM].
+                h = /hash/fnv1aBytes name
+                when self.by_hash.get h is val idx.
+                    ep = self.entries.getPtr idx catch unreachable
+                    when /mem/eql (ep.name.slice ()) name. return ep.uv
+                ;; Linear fallback on hash collision.
+                i = local USize 0
+                n = self.entries.len ()
+                while i < n.
+                    ep = self.entries.getPtr i catch unreachable
+                    when /mem/eql (ep.name.slice ()) name. return ep.uv
+                    i <- i + 1
+                null
+
+        count = fun self: ptr $R Self -> USize with [/mem/Read R].
+            self.entries.len ()
+
+        ;;; Parse JSON manifest metadata (`{ "tile_size": 16, "sprites": [ { "name", "x", "y", "w", "h" } ] }`).
+        parseManifestInto = fun
+            self: ptr $R Self
+            atlas_w: U32
+            atlas_h: U32
+            json_bytes: ptr $RJ slice U8
+        -> () with [/mem/ReadWrite R, /mem/Read RJ, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+            /ctrl/assert 'InvalidAtlas (atlas_w > 0 and atlas_h > 0). "atlas dimensions must be > 0"
+            fw: F32 = /refl/convert atlas_w
+            fh: F32 = /refl/convert atlas_h
+
+            doc = local /json/parse RM json_bytes
+            defer doc.deinit ()
+            root = doc.root ()
+            arr = doc.requireField root "sprites" "atlas JSON missing 'sprites' array"
+            n = doc.arrayLen arr
+            i = local USize 0
+            while i < n.
+                entry = doc.arrayGet arr i
+                name_sl = doc.requireStr entry "name" "sprite entry missing 'name'"
+                px: F32 = /refl/convert (doc.requireU64 entry "x" "sprite entry missing 'x'")
+                py: F32 = /refl/convert (doc.requireU64 entry "y" "sprite entry missing 'y'")
+                pw: F32 = /refl/convert (doc.requireU64 entry "w" "sprite entry missing 'w'")
+                ph: F32 = /refl/convert (doc.requireU64 entry "h" "sprite entry missing 'h'")
+
+                nbuf = ByteBuf.fromSlice name_sl
+                idx = self.entries.len ()
+                uv: UvRect = [px / fw, py / fh, (px + pw) / fw, (py + ph) / fh]
+                h = /hash/fnv1aBytes name_sl
+                self.entries.append { .name = nbuf, .uv = uv }
+                self.by_hash.put h idx
+                i <- i + 1
+
+        ;;; Populate sprite UVs directly from a zero-copy `SpriteAtlasAsset` pointer (in `'Constant` or `RM`).
+        loadManifestFromAssetPtr = fun
+            self: ptr $R Self
+            atlas_w: U32
+            atlas_h: U32
+            asset_ptr: ptr $RA SpriteAtlasAsset
+        -> () with [/mem/ReadWrite R, /mem/Read RA, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+            /ctrl/assert 'InvalidAtlas (atlas_w > 0 and atlas_h > 0). "atlas dimensions must be > 0"
+            fw : F32 = /refl/convert atlas_w
+            fh : F32 = /refl/convert atlas_h
+            sprites = (@asset_ptr.sprites).asSlice ()
+            i = local USize 0
+            while i < sprites.len.
+                sp = @sprites[i]
+                name_sl = (@sp.name).asSlice ()
+                px : F32 = /refl/convert sp.x
+                py : F32 = /refl/convert sp.y
+                pw : F32 = /refl/convert sp.w
+                ph : F32 = /refl/convert sp.h
+                nbuf = ByteBuf.fromSlice name_sl
+                idx = self.entries.len ()
+                uv : UvRect = [px / fw, py / fh, (px + pw) / fw, (py + ph) / fh]
+                h = /hash/fnv1aBytes name_sl
+                self.entries.append { .name = nbuf, .uv = uv }
+                self.by_hash.put h idx
+                i <- i + 1
+
+        ;;; Load sprite atlas metadata zero-copy from `/kit/asset/AssetServer` and upload raw RGBA pixels to Vulkan.
+        loadFromAssetServerRgba = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            manifest_path: ptr $RP slice U8
+            width: U32
+            height: U32
+            rgba_pixels: ptr $RT slice U8
+        -> Self with [
+            /mem/Read RS
+            /mem/Read RA
+            /mem/Read RP
+            /mem/Read RT
+            /mem/ReadWrite RG
+            /mem/ReadWrite RC
+            /mem/ReadWrite RM
+            /mem/Alloc RM
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            img = gpu.createImage width height
+            out = local Self{
+                .width = width
+                .height = height
+                .image = img
+                .has_image = true
+            }
+            unwind defer out.deinit gpu
+
+            cmd.syncImage img rgba_pixels
+            aref = assets.getTyped SpriteAtlasAsset manifest_path
+            match aref.
+                .embedded ep => out.loadManifestFromAssetPtr width height ep
+                .owned op => out.loadManifestFromAssetPtr width height op
+            out
+
+        ;;; Load sprite atlas metadata zero-copy from `/kit/asset/AssetServer` and decode TGA bytes onto Vulkan.
+        loadFromAssetServerTga = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            manifest_path: ptr $RP slice U8
+            tga_bytes: ptr $RT slice U8
+        -> Self with [
+            /mem/Read RS
+            /mem/Read RA
+            /mem/Read RP
+            /mem/Read RT
+            /mem/ReadWrite RG
+            /mem/ReadWrite RC
+            /mem/ReadWrite RM
+            /mem/Alloc RM
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            rgba = local Tga/decodeTga RM tga_bytes
+            defer rgba.deinit ()
+            loadFromAssetServerRgba gpu cmd assets manifest_path rgba.width rgba.height (rgba.pixels.slice ())

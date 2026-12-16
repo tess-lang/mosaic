@@ -1,0 +1,308 @@
+;;; Content-deduplicated GPU sampler handle and bindless `SamplerStore`.
+
+public max_capacity: U32 = 255
+
+public Sampler = newtype struct {
+    .storage_index: U32
+} with
+    index = fun self: Self -> U32. self.storage_index
+    handle = fun self: Self -> ~/gpu/shader_types/SamplerHandle.
+        ~/gpu/shader_types/SamplerHandle.fromIndex self.storage_index
+
+public Filter = enum {
+    .nearest
+    .linear
+    .cubic
+}
+
+public MipmapMode = enum {
+    .nearest
+    .linear
+}
+
+public AddressMode = enum {
+    .repeat
+    .mirrored_repeat
+    .clamp_to_edge
+    .clamp_to_border
+    .mirror_clamp_to_edge
+}
+
+public CompareOp = enum {
+    .none
+    .never
+    .less
+    .equal
+    .less_or_equal
+    .greater
+    .not_equal
+    .greater_or_equal
+    .always
+}
+
+public BorderColor = enum {
+    .float_transparent_black
+    .int_transparent_black
+    .float_opaque_black
+    .int_opaque_black
+    .float_opaque_white
+    .int_opaque_white
+}
+
+public filterToVk = fun f: Filter -> ~/ffi/vk/VkFilter.
+    match f.
+        .nearest => ~/ffi/vk/VK_FILTER_NEAREST
+        .linear => ~/ffi/vk/VK_FILTER_LINEAR
+        .cubic => ~/ffi/vk/VK_FILTER_CUBIC_EXT
+
+public filterCode = fun f: Filter -> U32.
+    match f.
+        .nearest => 0
+        .linear => 1
+        .cubic => 2
+
+public mipmapModeToVk = fun m: MipmapMode -> ~/ffi/vk/VkSamplerMipmapMode.
+    match m.
+        .nearest => ~/ffi/vk/VK_SAMPLER_MIPMAP_MODE_NEAREST
+        .linear => ~/ffi/vk/VK_SAMPLER_MIPMAP_MODE_LINEAR
+
+public mipmapModeCode = fun m: MipmapMode -> U32.
+    match m.
+        .nearest => 0
+        .linear => 1
+
+public addressModeToVk = fun a: AddressMode -> ~/ffi/vk/VkSamplerAddressMode.
+    match a.
+        .repeat => ~/ffi/vk/VK_SAMPLER_ADDRESS_MODE_REPEAT
+        .mirrored_repeat => ~/ffi/vk/VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT
+        .clamp_to_edge => ~/ffi/vk/VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE
+        .clamp_to_border => ~/ffi/vk/VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER
+        .mirror_clamp_to_edge => ~/ffi/vk/VK_SAMPLER_ADDRESS_MODE_MIRROR_CLAMP_TO_EDGE
+
+public addressModeCode = fun a: AddressMode -> U32.
+    match a.
+        .repeat => 0
+        .mirrored_repeat => 1
+        .clamp_to_edge => 2
+        .clamp_to_border => 3
+        .mirror_clamp_to_edge => 4
+
+public compareOpEnabled = fun c: CompareOp -> Bool.
+    match c.
+        .none => false
+        _ => true
+
+public compareOpToVk = fun c: CompareOp -> ~/ffi/vk/VkCompareOp.
+    match c.
+        .none => ~/ffi/vk/VK_COMPARE_OP_ALWAYS
+        .never => ~/ffi/vk/VK_COMPARE_OP_NEVER
+        .less => ~/ffi/vk/VK_COMPARE_OP_LESS
+        .equal => ~/ffi/vk/VK_COMPARE_OP_EQUAL
+        .less_or_equal => ~/ffi/vk/VK_COMPARE_OP_LESS_OR_EQUAL
+        .greater => ~/ffi/vk/VK_COMPARE_OP_GREATER
+        .not_equal => ~/ffi/vk/VK_COMPARE_OP_NOT_EQUAL
+        .greater_or_equal => ~/ffi/vk/VK_COMPARE_OP_GREATER_OR_EQUAL
+        .always => ~/ffi/vk/VK_COMPARE_OP_ALWAYS
+
+public compareOpCode = fun c: CompareOp -> U32.
+    match c.
+        .none => 0
+        .never => 1
+        .less => 2
+        .equal => 3
+        .less_or_equal => 4
+        .greater => 5
+        .not_equal => 6
+        .greater_or_equal => 7
+        .always => 8
+
+public borderColorToVk = fun b: BorderColor -> ~/ffi/vk/VkBorderColor.
+    match b.
+        .float_transparent_black => ~/ffi/vk/VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK
+        .int_transparent_black => ~/ffi/vk/VK_BORDER_COLOR_INT_TRANSPARENT_BLACK
+        .float_opaque_black => ~/ffi/vk/VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK
+        .int_opaque_black => ~/ffi/vk/VK_BORDER_COLOR_INT_OPAQUE_BLACK
+        .float_opaque_white => ~/ffi/vk/VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE
+        .int_opaque_white => ~/ffi/vk/VK_BORDER_COLOR_INT_OPAQUE_WHITE
+
+public borderColorCode = fun b: BorderColor -> U32.
+    match b.
+        .float_transparent_black => 0
+        .int_transparent_black => 1
+        .float_opaque_black => 2
+        .int_opaque_black => 3
+        .float_opaque_white => 4
+        .int_opaque_white => 5
+
+public SamplerConfig = struct {
+    .unnormalized_coordinates: Bool = false
+    .mag_filter: Filter = .nearest
+    .min_filter: Filter = .nearest
+    .mipmap_mode: MipmapMode = .nearest
+    .address_mode_u: AddressMode = .repeat
+    .address_mode_v: AddressMode = .repeat
+    .address_mode_w: AddressMode = .repeat
+    .compare_op: CompareOp = .none
+    .border_color: BorderColor = .int_opaque_white
+    .min_lod: F32 = 0.0
+    .max_lod: F32 = 0.0
+    .mip_lod_bias: F32 = 0.0
+    .max_anisotropy: F32 = 0.0
+}
+
+public nearest_config = SamplerConfig{
+    .mag_filter = .nearest
+    .min_filter = .nearest
+    .mipmap_mode = .nearest
+    .../refl/defaults
+}
+
+public linear_config = SamplerConfig{
+    .mag_filter = .linear
+    .min_filter = .linear
+    .mipmap_mode = .linear
+    .max_anisotropy = 0.0
+    .../refl/defaults
+}
+
+public SamplerKey = newtype struct {
+    .bits: U32 = 0
+    .min_lod: U32 = 0
+    .max_lod: U32 = 0
+    .mip_lod_bias: U32 = 0
+    .max_anisotropy: U32 = 0
+} with
+    instance /hash/Hash Self.
+        hash = fun k.
+            h1 = /hash/fnvMixU32 /hash/fnv_offset k.bits
+            h2 = /hash/fnvMixU32 h1 k.min_lod
+            h3 = /hash/fnvMixU32 h2 k.max_lod
+            h4 = /hash/fnvMixU32 h3 k.mip_lod_bias
+            /hash/fnvMixU32 h4 k.max_anisotropy
+        eql = fun a, b.
+            a.bits == b.bits
+                and a.min_lod == b.min_lod
+                and a.max_lod == b.max_lod
+                and a.mip_lod_bias == b.mip_lod_bias
+                and a.max_anisotropy == b.max_anisotropy
+
+public keyFromConfig = fun cfg: SamplerConfig -> SamplerKey with [/ctrl/Err].
+    b0: U32 = if cfg.unnormalized_coordinates. 1 else 0
+    b1 = filterCode cfg.mag_filter bshl 1
+    b2 = filterCode cfg.min_filter bshl 3
+    b3 = mipmapModeCode cfg.mipmap_mode bshl 5
+    b4 = addressModeCode cfg.address_mode_u bshl 6
+    b5 = addressModeCode cfg.address_mode_v bshl 9
+    b6 = addressModeCode cfg.address_mode_w bshl 12
+    b7 = compareOpCode cfg.compare_op bshl 15
+    b8 = borderColorCode cfg.border_color bshl 19
+    bits = b0 bor b1 bor b2 bor b3 bor b4 bor b5 bor b6 bor b7 bor b8
+    SamplerKey{
+        .bits = bits
+        .min_lod = (~/gpu/util/CanonFloat.fromF32 cfg.min_lod).bits
+        .max_lod = (~/gpu/util/CanonFloat.fromF32 cfg.max_lod).bits
+        .mip_lod_bias = (~/gpu/util/CanonFloat.fromF32 cfg.mip_lod_bias).bits
+        .max_anisotropy = (~/gpu/util/CanonFloat.fromF32 cfg.max_anisotropy).bits
+    }
+
+SamplerMap = /mem/HashMap 'C SamplerKey U32
+SamplerHandles = /mem/ArrayList 'C ~/ffi/vk/VkSampler
+
+public SamplerStore = newtype struct {
+    .device: ~/ffi/vk/VkDevice = null
+    .descriptor_set: ~/ffi/vk/VkDescriptorSet = null
+    .max_samplers: U32 = 0
+    .by_key: SamplerMap = SamplerMap.empty
+    .handles: SamplerHandles = SamplerHandles.empty
+} with
+    init = fun
+        dev: ~/ffi/vk/VkDevice
+        desc_set: ~/ffi/vk/VkDescriptorSet
+        max_samps: U32
+    -> Self.
+        Self{
+            .device = dev
+            .descriptor_set = desc_set
+            .max_samplers = max_samps
+            .../refl/defaults
+        }
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        hs = self.handles.slice ()
+        i = local USize 0
+        while i < hs.len.
+            ~/ffi/vk/vkDestroySampler self.device (hs[i]) null
+            i <- i + 1
+        self.handles.deinit ()
+        self.by_key.deinit ()
+
+    fetch = fun self: ptr $R Self, cfg: SamplerConfig -> Sampler with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        key = keyFromConfig cfg
+        when self.by_key.get key is val existing_idx.
+            return Sampler{ .storage_index = existing_idx }
+
+        cur_count = /instr/castWrap U32 (self.handles.len ())
+        /ctrl/assert 'OutOfMemory (cur_count < self.max_samplers). "SamplerStore capacity exceeded"
+
+        cmp_en = compareOpEnabled cfg.compare_op
+        sci = local ~/ffi/vk/VkSamplerCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .magFilter = filterToVk cfg.mag_filter
+            .minFilter = filterToVk cfg.min_filter
+            .mipmapMode = mipmapModeToVk cfg.mipmap_mode
+            .addressModeU = addressModeToVk cfg.address_mode_u
+            .addressModeV = addressModeToVk cfg.address_mode_v
+            .addressModeW = addressModeToVk cfg.address_mode_w
+            .mipLodBias = cfg.mip_lod_bias
+            .anisotropyEnable = if cfg.max_anisotropy > 0.0. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .maxAnisotropy = cfg.max_anisotropy
+            .compareEnable = if cmp_en. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .compareOp = compareOpToVk cfg.compare_op
+            .minLod = cfg.min_lod
+            .maxLod = cfg.max_lod
+            .borderColor = borderColorToVk cfg.border_color
+            .unnormalizedCoordinates = if cfg.unnormalized_coordinates. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+        }
+
+        vk_samp = local ~/ffi/vk/VkSampler null
+        rc = ~/ffi/vk/vkCreateSampler self.device (~/util/asCPtr @sci) null (~/util/asCPtr @vk_samp)
+        ~/gpu/util/checkVk rc "vkCreateSampler failed"
+
+        self.handles.append vk_samp
+        self.by_key.put key cur_count
+
+        ;; update bindless descriptor set (binding 1 = samplers)
+        img_info = local ~/ffi/vk/VkDescriptorImageInfo{
+            .sampler = vk_samp
+            .imageView = null
+            .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+        }
+
+        wds = local ~/ffi/vk/VkWriteDescriptorSet{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+            .pNext = null
+            .dstSet = self.descriptor_set
+            .dstBinding = 1
+            .dstArrayElement = cur_count
+            .descriptorCount = 1
+            .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
+            .pImageInfo = ~/util/asCPtr @img_info
+            .pBufferInfo = null
+            .pTexelBufferView = null
+        }
+        ~/ffi/vk/vkUpdateDescriptorSets self.device 1 (~/util/asCPtr @wds) 0 null
+
+        Sampler{ .storage_index = cur_count }

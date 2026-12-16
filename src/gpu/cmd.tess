@@ -1,0 +1,742 @@
+;;; Vulkan 1.3 `CommandBuffer` with staging uploads, barrier deduplication, and dynamic rendering.
+
+public default_staging_capacity: U32 = 4194304
+
+public BoundRawPipeline = struct {
+    .state: ptr 'C ~/gpu/pipeline/RawPipeline
+    .push_constant_index: U32 = 0
+}
+
+;;; Statically push-constant-typed handle yielded inside `cmd.withPipeline`.
+public BoundPipeline = fun PC: Type -> Type.
+    newtype struct {
+        .cmd_handle: ~/ffi/vk/VkCommandBuffer
+        .pipeline: ptr 'C ~/gpu/pipeline/RawPipeline
+    } with
+        pushConstants = fun self: Self, data: PC -> () with [
+            /mem/Read 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            range = self.pipeline.getPushConstantRange 0
+            data_size = /instr/castWrap U32 (/refl/sizeOf PC)
+            /ctrl/assert 'InvalidArgument (data_size == range.size). "push constant data size disagrees with pipeline layout range"
+            val_loc = local data
+            ~/ffi/vk/vkCmdPushConstants
+                self.cmd_handle
+                self.pipeline.layout
+                range.stageFlags
+                range.offset
+                range.size
+                (~/util/asCOpaque @val_loc)
+
+        draw = fun
+            self: Self
+            vertex_count: U32
+            instance_count: U32
+            first_vertex: U32
+            first_instance: U32
+        -> () with [/host/Interop].
+            ~/ffi/vk/vkCmdDraw self.cmd_handle vertex_count instance_count first_vertex first_instance
+
+SemaList = /mem/ArrayList 'C ~/ffi/vk/VkSemaphore
+BarrierImageList = /mem/ArrayList 'C ~/gpu/image/Image
+BarrierList = /mem/ArrayList 'C ~/ffi/vk/VkImageMemoryBarrier
+
+public CommandBuffer = newtype struct {
+    .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
+    .handle: ~/ffi/vk/VkCommandBuffer = null
+    .staging: ~/gpu/staging/StagingBuffer = ~/gpu/staging/StagingBuffer{ .../refl/defaults }
+    .area: opt ~/ffi/vk/VkRect2D = null
+    .pipeline: opt BoundRawPipeline = null
+    .wait_semas: SemaList = SemaList.empty
+    .signal_semas: SemaList = SemaList.empty
+    .barrier_images: BarrierImageList = BarrierImageList.empty
+    .barriers: BarrierList = BarrierList.empty
+    .in_flight_fence: ~/ffi/vk/VkFence = null
+    .flushed: Bool = false
+} with
+    initWithCapacity = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        staging_capacity: U32
+    -> Self with [/mem/ReadWrite RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        dev = gpu.deviceHandle ()
+        /ctrl/assert 'InvalidState (dev != null). "Gpu missing device handle"
+
+        cmd_handle = local ~/ffi/vk/VkCommandBuffer null
+        staging = local ~/gpu/staging/StagingBuffer{ .../refl/defaults }
+        fence = local ~/ffi/vk/VkFence null
+        unwind defer do
+            when fence != null. ~/ffi/vk/vkDestroyFence dev fence null
+            staging.deinit @gpu.buffers catch ()
+            when cmd_handle != null.
+                ~/ffi/vk/vkFreeCommandBuffers dev gpu.command_pool 1 (~/util/asCPtr @cmd_handle)
+
+        cbai = local ~/ffi/vk/VkCommandBufferAllocateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO
+            .pNext = null
+            .commandPool = gpu.command_pool
+            .level = ~/ffi/vk/VK_COMMAND_BUFFER_LEVEL_PRIMARY
+            .commandBufferCount = 1
+        }
+        rc_alloc = ~/ffi/vk/vkAllocateCommandBuffers dev (~/util/asCPtr @cbai) (~/util/asCPtr @cmd_handle)
+        ~/gpu/util/checkVk rc_alloc "vkAllocateCommandBuffers failed"
+
+        staging <- gpu.createStagingBuffer staging_capacity
+
+        fci = local ~/ffi/vk/VkFenceCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_FENCE_CREATE_INFO
+            .pNext = null
+            .flags = ~/ffi/vk/VK_FENCE_CREATE_SIGNALED_BIT
+        }
+        rc_f = ~/ffi/vk/vkCreateFence dev (~/util/asCPtr @fci) null (~/util/asCPtr @fence)
+        ~/gpu/util/checkVk rc_f "vkCreateFence failed"
+
+        Self{
+            .gpu = ~/util/asCPtr gpu
+            .handle = cmd_handle
+            .staging = staging
+            .in_flight_fence = fence
+            .../refl/defaults
+        }
+
+    init = fun gpu: ptr $RG ~/gpu/gpu/Gpu -> Self with [
+        /mem/ReadWrite RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        initWithCapacity gpu default_staging_capacity
+
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.wait_semas.deinit ()
+        self.signal_semas.deinit ()
+        self.barrier_images.deinit ()
+        self.barriers.deinit ()
+
+        when self.gpu is val gpu.
+            dev = gpu.deviceHandle ()
+            when dev != null.
+                when self.in_flight_fence != null.
+                    ~/ffi/vk/vkDestroyFence dev self.in_flight_fence null
+                    self.in_flight_fence <- null
+                when self.handle != null.
+                    ch = local self.handle
+                    ~/ffi/vk/vkFreeCommandBuffers dev gpu.command_pool 1 (~/util/asCPtr @ch)
+                    self.handle <- null
+            self.staging.deinit @gpu.buffers
+        self.gpu <- null
+
+    addWaitSemaphore = fun self: ptr $R Self, sema: ~/ffi/vk/VkSemaphore -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        self.wait_semas.append sema
+
+    addSignalSemaphore = fun self: ptr $R Self, sema: ~/ffi/vk/VkSemaphore -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        self.signal_semas.append sema
+
+    hasQueuedBarrier = fun self: ptr $R Self, img: ~/gpu/image/Image -> Bool with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        imgs = self.barrier_images.slice ()
+        i = local USize 0
+        while i < imgs.len.
+            cur = imgs[i]
+            when cur.storage_index == img.storage_index, cur.generation == img.generation.
+                return true
+            i <- i + 1
+        false
+
+    queueImageBarrier = fun
+        self: ptr $R Self
+        img: ~/gpu/image/Image
+        barrier: ~/ffi/vk/VkImageMemoryBarrier
+    -> () with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        self.barrier_images.append img
+        self.barriers.append barrier
+
+    reset = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        dev = gpu.deviceHandle ()
+        f = local self.in_flight_fence
+        f_ptr = ~/util/asCPtr @f
+        rc_w = ~/ffi/vk/vkWaitForFences dev 1 f_ptr ~/ffi/vk/VK_TRUE (/math/maxInt U64)
+        ~/gpu/util/checkVk rc_w "vkWaitForFences failed"
+        rc_rf = ~/ffi/vk/vkResetFences dev 1 f_ptr
+        ~/gpu/util/checkVk rc_rf "vkResetFences failed"
+
+        self.wait_semas.clear ()
+        self.signal_semas.clear ()
+        self.barrier_images.clear ()
+        self.barriers.clear ()
+
+        rc_rcb = ~/ffi/vk/vkResetCommandBuffer self.handle 0
+        ~/gpu/util/checkVk rc_rcb "vkResetCommandBuffer failed"
+
+        bi = local ~/ffi/vk/VkCommandBufferBeginInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO
+            .pNext = null
+            .flags = 0
+            .pInheritanceInfo = null
+        }
+        rc_b = ~/ffi/vk/vkBeginCommandBuffer self.handle (~/util/asCPtr @bi)
+        ~/gpu/util/checkVk rc_b "vkBeginCommandBuffer failed"
+
+        self.staging.reset ()
+        self.flushed <- false
+
+    flush = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop].
+        when self.flushed. return
+        self.flushed <- true
+        mem_bar = local ~/ffi/vk/VkMemoryBarrier{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_MEMORY_BARRIER
+            .pNext = null
+            .srcAccessMask = ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
+            .dstAccessMask = ~/ffi/vk/VK_ACCESS_SHADER_READ_BIT
+        }
+        dst_stages = ~/ffi/vk/VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+            bor ~/ffi/vk/VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            bor ~/ffi/vk/VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+        bar_sl = self.barriers.slice ()
+        img_bar_ptr = if bar_sl.len > 0.
+            /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkImageMemoryBarrier) bar_sl.ptr
+        else
+            null
+        ~/ffi/vk/vkCmdPipelineBarrier
+            self.handle
+            ~/ffi/vk/VK_PIPELINE_STAGE_TRANSFER_BIT
+            dst_stages
+            0
+            1
+            (~/util/asCPtr @mem_bar)
+            0
+            null
+            (/instr/castWrap U32 bar_sl.len)
+            img_bar_ptr
+        self.barriers.clear ()
+        self.barrier_images.clear ()
+
+    submit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        dev = gpu.device orelse /ctrl/fail 'InvalidState "Gpu missing device"
+        self.flush ()
+        rc_end = ~/ffi/vk/vkEndCommandBuffer self.handle
+        ~/gpu/util/checkVk rc_end "vkEndCommandBuffer failed"
+
+        wait_sl = self.wait_semas.slice ()
+        sig_sl = self.signal_semas.slice ()
+
+        wait_stages = /mem/alloc 'C ~/ffi/vk/VkPipelineStageFlags wait_sl.len
+        defer /mem/free wait_stages
+        when wait_sl.len > 0.
+            /mem/fill wait_stages (U32 ~/ffi/vk/VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT)
+
+        ch = local self.handle
+        si = local ~/ffi/vk/VkSubmitInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SUBMIT_INFO
+            .pNext = null
+            .waitSemaphoreCount = /instr/castWrap U32 wait_sl.len
+            .pWaitSemaphores = if wait_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkSemaphore) wait_sl.ptr else null
+            .pWaitDstStageMask = if wait_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPipelineStageFlags) wait_stages.ptr else null
+            .commandBufferCount = 1
+            .pCommandBuffers = ~/util/asCPtr @ch
+            .signalSemaphoreCount = /instr/castWrap U32 sig_sl.len
+            .pSignalSemaphores = if sig_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkSemaphore) sig_sl.ptr else null
+        }
+
+        rc_sub = ~/ffi/vk/vkQueueSubmit dev.graphics_queue.handle 1 (~/util/asCPtr @si) self.in_flight_fence
+        ~/gpu/util/checkVk rc_sub "vkQueueSubmit failed"
+
+    setViewport = fun self: ptr $R Self, viewport: ~/gpu/types/Viewport -> () with [
+        /mem/Read R
+        /host/Interop
+    ].
+        vp = local viewport.toVk ()
+        ~/ffi/vk/vkCmdSetViewport self.handle 0 1 (~/util/asCPtr @vp)
+
+    setViewportVk = fun self: ptr $R Self, viewport: ~/ffi/vk/VkViewport -> () with [
+        /mem/Read R
+        /host/Interop
+    ].
+        vp = local viewport
+        ~/ffi/vk/vkCmdSetViewport self.handle 0 1 (~/util/asCPtr @vp)
+
+    setViewports = fun self: ptr $R Self, viewports: ptr $RV slice ~/ffi/vk/VkViewport -> () with [
+        /mem/Read R
+        /mem/Read RV
+        /host/Interop
+    ].
+        when viewports.len > 0.
+            ~/ffi/vk/vkCmdSetViewport self.handle 0 (/instr/castWrap U32 viewports.len) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkViewport) viewports.ptr)
+
+    setScissor = fun self: ptr $R Self, scissor: ~/gpu/types/Rect2D -> () with [
+        /mem/Read R
+        /host/Interop
+    ].
+        sc = local scissor.toVk ()
+        ~/ffi/vk/vkCmdSetScissor self.handle 0 1 (~/util/asCPtr @sc)
+
+    setScissorVk = fun self: ptr $R Self, scissor: ~/ffi/vk/VkRect2D -> () with [
+        /mem/Read R
+        /host/Interop
+    ].
+        sc = local scissor
+        ~/ffi/vk/vkCmdSetScissor self.handle 0 1 (~/util/asCPtr @sc)
+
+    setViewportAndScissor = fun self: ptr $R Self, extent: /math/UVec2 -> () with [
+        /mem/Read R
+        /host/Interop
+    ].
+        self.setViewport (~/gpu/types/Viewport.fromExtent extent)
+        self.setScissor (~/gpu/types/Rect2D.fromExtent extent)
+
+    setScissors = fun self: ptr $R Self, scissors: ptr $RS slice ~/ffi/vk/VkRect2D -> () with [
+        /mem/Read R
+        /mem/Read RS
+        /host/Interop
+    ].
+        when scissors.len > 0.
+            ~/ffi/vk/vkCmdSetScissor self.handle 0 (/instr/castWrap U32 scissors.len) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkRect2D) scissors.ptr)
+
+    ;;; Transition an offscreen `Image` into color-attachment-optimal layout for dynamic rendering.
+    transitionImageForRender = fun self: ptr $R Self, image: ~/gpu/image/Image -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+        cao: ~/ffi/vk/VkPipelineStageFlags = ~/ffi/vk/VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        self.transitionImageLayout
+            slot.state.handle
+            slot.state.layout
+            ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+            cao
+            0
+            cao
+            ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+        gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+
+    transitionImageLayout = fun
+        self: ptr $R Self
+        image: ~/ffi/vk/VkImage
+        old_layout: ~/ffi/vk/VkImageLayout
+        new_layout: ~/ffi/vk/VkImageLayout
+        src_stage: ~/ffi/vk/VkPipelineStageFlags
+        src_access: ~/ffi/vk/VkAccessFlags
+        dst_stage: ~/ffi/vk/VkPipelineStageFlags
+        dst_access: ~/ffi/vk/VkAccessFlags
+    -> () with [/mem/Read R, /host/Interop].
+        barrier = local ~/ffi/vk/VkImageMemoryBarrier{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
+            .pNext = null
+            .srcAccessMask = src_access
+            .dstAccessMask = dst_access
+            .oldLayout = old_layout
+            .newLayout = new_layout
+            .srcQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+            .dstQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+            .image = image
+            .subresourceRange = {
+                .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+                .baseMipLevel = 0
+                .levelCount = 1
+                .baseArrayLayer = 0
+                .layerCount = 1
+            }
+        }
+        ~/ffi/vk/vkCmdPipelineBarrier
+            self.handle
+            src_stage
+            dst_stage
+            0
+            0
+            null
+            0
+            null
+            1
+            (~/util/asCPtr @barrier)
+
+    beginRendering = fun
+        self: ptr $R Self
+        color_view: ~/ffi/vk/VkImageView
+        depth_view: ~/ffi/vk/VkImageView
+        area: ~/ffi/vk/VkRect2D
+        clear_color: opt /math/Vec4
+        clear_depth_stencil: opt ~/ffi/vk/VkClearDepthStencilValue
+    -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.area == null). "beginRendering called while already rendering"
+        self.flush ()
+
+        color_att = local /mem/zeroes ~/ffi/vk/VkRenderingAttachmentInfo
+        when color_view != null.
+            load_op: ~/ffi/vk/VkAttachmentLoadOp = if clear_color == null.
+                ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_LOAD
+            else
+                ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_CLEAR
+            cv = match clear_color.
+                null => ~/ffi/vk/VkClearValue{ .color = { .float32 = [0.0, 0.0, 0.0, 0.0] } }
+                val c => ~/ffi/vk/VkClearValue{ .color = { .float32 = /math/vec4ToArray c } }
+            color_att <- {
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+                .pNext = null
+                .imageView = color_view
+                .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                .resolveMode = ~/ffi/vk/VK_RESOLVE_MODE_NONE
+                .resolveImageView = null
+                .resolveImageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+                .loadOp = load_op
+                .storeOp = ~/ffi/vk/VK_ATTACHMENT_STORE_OP_STORE
+                .clearValue = cv
+            }
+
+        depth_att = local /mem/zeroes ~/ffi/vk/VkRenderingAttachmentInfo
+        when depth_view != null.
+            d_load_op: ~/ffi/vk/VkAttachmentLoadOp = if clear_depth_stencil == null.
+                ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_LOAD
+            else
+                ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_CLEAR
+            d_cv = match clear_depth_stencil.
+                null => ~/ffi/vk/VkClearValue{ .depthStencil = { .depth = 1.0, .stencil = 0 } }
+                val d => ~/ffi/vk/VkClearValue{ .depthStencil = d }
+            depth_att <- {
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+                .pNext = null
+                .imageView = depth_view
+                .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                .resolveMode = ~/ffi/vk/VK_RESOLVE_MODE_NONE
+                .resolveImageView = null
+                .resolveImageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+                .loadOp = d_load_op
+                .storeOp = ~/ffi/vk/VK_ATTACHMENT_STORE_OP_STORE
+                .clearValue = d_cv
+            }
+
+        ri = local ~/ffi/vk/VkRenderingInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_INFO
+            .pNext = null
+            .flags = 0
+            .renderArea = area
+            .layerCount = 1
+            .viewMask = 0
+            .colorAttachmentCount = if color_view != null. 1 else 0
+            .pColorAttachments = if color_view != null. ~/util/asCPtr @color_att else null
+            .pDepthAttachment = if depth_view != null. ~/util/asCPtr @depth_att else null
+            .pStencilAttachment = null
+        }
+
+        ~/ffi/vk/vkCmdBeginRendering self.handle (~/util/asCPtr @ri)
+        self.area <- area
+
+    endRendering = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.area != null). "endRendering called without active beginRendering"
+        ~/ffi/vk/vkCmdEndRendering self.handle
+        self.area <- null
+
+    ;;; Scoped `defer`-backed dynamic rendering block over an opaque `RenderTarget`.
+    withRendering = fun
+        self: ptr $R Self
+        target: ~/gpu/types/RenderTarget
+        clear_color: opt /math/Vec4
+        body: fun () -> () with [/ctrl/Err, ...$Rest]
+    -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
+        area = (~/gpu/types/Rect2D.fromExtent target.extent).toVk ()
+        self.beginRendering target.view null area clear_color null
+        defer (self.endRendering () catch ())
+        body ()
+
+    getOffset = fun self: ptr $R Self -> /math/IVec2 with [/mem/Read R, /ctrl/Err].
+        a = self.area orelse /ctrl/fail 'InvalidState "getOffset requires active render area"
+        [a.offset.x, a.offset.y]
+
+    getSize = fun self: ptr $R Self -> /math/UVec2 with [/mem/Read R, /ctrl/Err].
+        a = self.area orelse /ctrl/fail 'InvalidState "getSize requires active render area"
+        [a.extent.width, a.extent.height]
+
+    bindRawPipeline = fun
+        self: ptr $R Self
+        pipeline: ptr $RP ~/gpu/pipeline/RawPipeline
+    -> () with [/mem/ReadWrite R, /mem/Read RP, /mem/Read 'C, /host/Interop, /ctrl/Err].
+        is_compute = pipeline.kind == .compute
+        when not is_compute.
+            /ctrl/assert 'InvalidState (self.area != null). "bindPipeline requires active beginRendering"
+        /ctrl/assert 'InvalidState (self.pipeline == null). "pipeline already bound"
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        ds = local gpu.descriptor_set
+        bp: ~/ffi/vk/VkPipelineBindPoint = if is_compute.
+            ~/ffi/vk/VK_PIPELINE_BIND_POINT_COMPUTE
+        else
+            ~/ffi/vk/VK_PIPELINE_BIND_POINT_GRAPHICS
+        ~/ffi/vk/vkCmdBindDescriptorSets
+            self.handle
+            bp
+            pipeline.layout
+            0
+            1
+            (~/util/asCPtr @ds)
+            0
+            null
+        ~/ffi/vk/vkCmdBindPipeline self.handle bp pipeline.handle
+        self.pipeline <- {
+            .state = ~/util/asCPtr pipeline
+            .push_constant_index = 0
+        }
+
+    ;;; Issue an indexed instanced draw call on the active bound graphics pipeline.
+    drawIndexed = fun
+        self: ptr $R Self
+        index_count: U32
+        instance_count: U32
+        first_index: U32
+        vertex_offset: I32
+        first_instance: U32
+    -> () with [/mem/Read R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.area != null and self.pipeline != null). "drawIndexed requires active render pass and bound pipeline"
+        ~/ffi/vk/vkCmdDrawIndexed self.handle index_count instance_count first_index vertex_offset first_instance
+
+    ;;; Dispatch compute workgroups on the active bound compute pipeline.
+    dispatch = fun
+        self: ptr $R Self
+        group_x: U32
+        group_y: U32
+        group_z: U32
+    -> () with [/mem/Read R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.pipeline != null). "dispatch requires bound compute pipeline"
+        ~/ffi/vk/vkCmdDispatch self.handle group_x group_y group_z
+
+    unbindRawPipeline = fun
+        self: ptr $R Self
+        pipeline: ptr $RP ~/gpu/pipeline/RawPipeline
+    -> () with [/mem/ReadWrite R, /mem/Read RP, /ctrl/Err].
+        bp = self.pipeline orelse /ctrl/fail 'InvalidState "no pipeline currently bound"
+        expected = /unsafe/eraseAction. /refl/bitCast USize (~/util/asCPtr pipeline)
+        actual = /unsafe/eraseAction. /refl/bitCast USize bp.state
+        /ctrl/assert 'InvalidState (expected == actual). "unbindPipeline target does not match bound pipeline"
+        self.pipeline <- null
+
+    ;;; Scoped `defer`-backed typed pipeline binding yielding a statically push-constant-typed `BoundPipeline PC`.
+    withPipeline = fun
+        self: ptr $R Self
+        pipeline: ptr $RP (~/gpu/pipeline/Pipeline $PC)
+        body: fun bound: BoundPipeline PC -> () with [/ctrl/Err, ...$Rest]
+    -> () with [/mem/ReadWrite R, /mem/Read RP, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
+        raw_ptr = @pipeline.raw
+        self.bindRawPipeline raw_ptr
+        defer (self.unbindRawPipeline raw_ptr catch ())
+        bound = (BoundPipeline PC){
+            .cmd_handle = self.handle
+            .pipeline = ~/util/asCPtr raw_ptr
+        }
+        body bound
+
+    pushConstantsRaw = fun
+        self: ptr $R Self
+        data: ptr $RD $T
+    -> () with [/mem/ReadWrite R, /mem/Read RD, /mem/Read 'C, /host/Interop, /ctrl/Err].
+        bp = self.pipeline orelse /ctrl/fail 'InvalidState "pushConstants requires bound pipeline"
+        range = bp.state.getPushConstantRange bp.push_constant_index
+        data_size = /instr/castWrap U32 (/refl/sizeOf T)
+        /ctrl/assert 'InvalidArgument (data_size == range.size). "push constant data size disagrees with pipeline layout range"
+        ~/ffi/vk/vkCmdPushConstants
+            self.handle
+            bp.state.layout
+            range.stageFlags
+            range.offset
+            range.size
+            (~/util/asCOpaque data)
+        self.pipeline <- {
+            .state = bp.state
+            .push_constant_index = bp.push_constant_index + 1
+        }
+
+    draw = fun
+        self: ptr $R Self
+        vertex_count: U32
+        instance_count: U32
+        first_vertex: U32
+        first_instance: U32
+    -> () with [/mem/Read R, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.pipeline != null). "draw requires bound pipeline"
+        ~/ffi/vk/vkCmdDraw self.handle vertex_count instance_count first_vertex first_instance
+
+    syncImageRegion = fun
+        self: ptr $R Self
+        image: ~/gpu/image/Image
+        bytes: ptr $RB slice U8
+        dest_pos: /math/UVec2
+        dest_dims: /math/UVec2
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RB
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when dest_dims[0] == 0 or dest_dims[1] == 0 or bytes.len == 0. return
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+        img_handle = slot.state.handle
+        old_layout = slot.state.layout
+
+        start_offset = self.staging.pushAligned 16 bytes
+
+        unless self.hasQueuedBarrier image.
+            self.transitionImageLayout
+                img_handle
+                old_layout
+                ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                ~/ffi/vk/VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+                0
+                ~/ffi/vk/VK_PIPELINE_STAGE_TRANSFER_BIT
+                ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
+
+            post_barrier = ~/ffi/vk/VkImageMemoryBarrier{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
+                .pNext = null
+                .srcAccessMask = ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
+                .dstAccessMask = ~/ffi/vk/VK_ACCESS_SHADER_READ_BIT
+                .oldLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                .newLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                .srcQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+                .dstQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+                .image = img_handle
+                .subresourceRange = {
+                    .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+                    .baseMipLevel = 0
+                    .levelCount = 1
+                    .baseArrayLayer = 0
+                    .layerCount = 1
+                }
+            }
+            self.queueImageBarrier image post_barrier
+            gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+
+        staging_vk = gpu.buffers.getHandle self.staging.managed_buffer
+        region = local ~/ffi/vk/VkBufferImageCopy{
+            .bufferOffset = start_offset
+            .bufferRowLength = 0
+            .bufferImageHeight = 0
+            .imageSubresource = {
+                .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+                .mipLevel = 0
+                .baseArrayLayer = 0
+                .layerCount = 1
+            }
+            .imageOffset = {
+                .x = /instr/castWrap I32 dest_pos[0]
+                .y = /instr/castWrap I32 dest_pos[1]
+                .z = 0
+            }
+            .imageExtent = {
+                .width = dest_dims[0]
+                .height = dest_dims[1]
+                .depth = 1
+            }
+        }
+        ~/ffi/vk/vkCmdCopyBufferToImage
+            self.handle
+            staging_vk
+            img_handle
+            ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+            1
+            (~/util/asCPtr @region)
+
+        self.flushed <- false
+
+    syncImage = fun
+        self: ptr $R Self
+        image: ~/gpu/image/Image
+        bytes: ptr $RB slice U8
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RB
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when bytes.len == 0. return
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+        self.syncImageRegion image bytes [0, 0] [slot.width, slot.height]
+
+    syncRawBufferRegion = fun
+        self: ptr $R Self
+        buf: ~/gpu/buf/RawBuffer
+        dst_offset: U64
+        bytes: ptr $RB slice U8
+    -> () with [/mem/ReadWrite R, /mem/Read RB, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        when bytes.len == 0. return
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        dst_vk = gpu.buffers.getHandle buf
+        staging_vk = gpu.buffers.getHandle self.staging.managed_buffer
+        start_offset = self.staging.pushAligned 16 bytes
+        region = local ~/ffi/vk/VkBufferCopy{
+            .srcOffset = start_offset
+            .dstOffset = dst_offset
+            .size = /instr/castWrap U64 bytes.len
+        }
+        ~/ffi/vk/vkCmdCopyBuffer self.handle staging_vk dst_vk 1 (~/util/asCPtr @region)
+        self.flushed <- false
+
+    syncRawBuffer = fun
+        self: ptr $R Self
+        buf: ~/gpu/buf/RawBuffer
+        bytes: ptr $RB slice U8
+    -> () with [/mem/ReadWrite R, /mem/Read RB, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        self.syncRawBufferRegion buf 0 bytes
+
+    ;;; Type-safe upload of a slice of `T` into a typed `Buffer T` at element offset `first_elem`.
+    uploadBufferRegion = fun
+        self: ptr $R Self
+        buf: ~/gpu/buf/Buffer $T
+        first_elem: U32
+        items: ptr $RS slice T
+    -> () with [/mem/ReadWrite R, /mem/Read RS, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        when items.len == 0. return
+        end_elem = /instr/castWrap USize first_elem + items.len
+        /ctrl/assert 'OutOfBounds (end_elem <= /instr/castWrap USize buf.len).
+            "uploadBufferRegion exceeds typed Buffer capacity"
+        byte_len = items.len * /refl/sizeOf T
+        dst_off = /instr/castWrap U64 first_elem * /instr/castWrap U64 (/refl/sizeOf T)
+        raw_bytes = /unsafe/eraseAction. do
+            raw_bytes_buf = /refl/bitCast (ptr RS buffer U8) items.ptr
+            raw_bytes_buf[0 ..< byte_len]
+        self.syncRawBufferRegion buf.raw dst_off raw_bytes
+
+    ;;; Type-safe upload of a slice of `T` into a typed `Buffer T` starting at index 0.
+    uploadBuffer = fun
+        self: ptr $R Self
+        buf: ~/gpu/buf/Buffer $T
+        items: ptr $RS slice T
+    -> () with [/mem/ReadWrite R, /mem/Read RS, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        self.uploadBufferRegion buf 0 items

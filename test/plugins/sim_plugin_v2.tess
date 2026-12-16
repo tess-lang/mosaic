@@ -1,0 +1,38 @@
+;;; Hot-reloaded v2 variant of `sim_plugin.tess` (2x velocity + 2x armor defense).
+
+Ecs = /kit/ecs
+App = /kit/app
+Sim = ~/plugins/sim_plugin
+
+private g_handles : Sim/SimHandles = shared undefined
+
+public mod_declare = fun () -> () with [Ecs/KitEcs, /mem/Write 'Shared, /ctrl/Err].
+    g_handles <- Sim/registerHandles ()
+
+public mod_wire = fun () -> () with [Ecs/KitEcs, Ecs/KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    Ecs/resetSdkHandlers ()
+    g_handles <- Sim/onReloadV2 ()
+
+public mod_ready = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public on_reload = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public on_unload = fun () -> (). ()
+
+public on_tick = fun _dt: F32 -> ()
+    with [
+        Ecs/KitEcs
+        Ecs/KitEcsSlab
+        Ecs/KitEvents
+        App/KitTime
+        /mem/Read 'Shared
+        /mem/ReadWrite Ecs/EcsMem
+        /ctrl/Err
+    ].
+        Sim/onTickV2 g_handles
+
+public get_gen = fun () -> I32. 202
+
+public kit_dispatch_event = Ecs/dispatchEvent

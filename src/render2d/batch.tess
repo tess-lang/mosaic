@@ -1,0 +1,200 @@
+;;; bindless single-draw-call instanced 2d renderer (`Renderer2D`)
+;;; drains a `RenderQueue`, sorts quads stably by `z`, uploads into persistently mapped bda
+;;; ring buffers, and executes one instanced draw call against a live hot-reloadable `HotPipeline`
+
+QuadInstance = ~/render2d/types/QuadInstance
+Camera2DUniform = ~/render2d/types/Camera2DUniform
+PushConstants2D = ~/render2d/types/PushConstants2D
+Camera2D = ~/render2d/camera/Camera2D
+SpriteAtlas = ~/render2d/atlas/SpriteAtlas
+RenderQueue = ~/sdk/render/RenderQueue
+ImageHandle = ~/gpu/shader_types/ImageHandle
+SamplerHandle = ~/gpu/shader_types/SamplerHandle
+
+InstanceRing = ~/gpu/gpu/SliceRingBuffer QuadInstance
+CameraRing = ~/gpu/gpu/RingBuffer Camera2DUniform
+HotPipe2D = ~/gpu/pipeline/HotPipeline PushConstants2D
+
+public default_max_instances : U32 = 16384
+
+public Renderer2D = fun R: Region -> Type.
+    Atlas = SpriteAtlas R
+    InstanceList = /mem/ArrayList R QuadInstance
+
+    newtype struct {
+        .hot_pipe: HotPipe2D = HotPipe2D{}
+        .instances: InstanceRing = InstanceRing{}
+        .cameras: CameraRing = CameraRing{}
+        .white_img: ~/gpu/image/Image = { .storage_index = 0, .generation = 0 }
+        .has_white: Bool = false
+        .atlas: Atlas = Atlas.empty
+        .nearest_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
+        .staging: InstanceList = InstanceList.empty
+        .last_drawn_count: U32 = 0
+    } with
+        ;;; Initialize `Renderer2D` directly from an inline `/gpu/ShaderBlob` (e.g. `~/render2d/shader/render2d_shader`)
+        ;;; and a `/kit/asset/AssetServer` `.tesspack` sprite atlas manifest with RGBA pixel data.
+        initFromInlineShader = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            init_cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+            shader_blob: /gpu/ShaderBlob
+            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            atlas_asset_path: ptr $RP slice U8
+            atlas_width: U32
+            atlas_height: U32
+            atlas_rgba: ptr $RT slice U8
+            format: ~/gpu/types/Format
+            max_instances: U32
+        -> Self with [
+            /mem/Read RS
+            /mem/Read RA
+            /mem/Read RP
+            /mem/Read RT
+            /mem/ReadWrite RG
+            /mem/ReadWrite RC
+            /mem/ReadWrite R
+            /mem/Alloc R
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            out = local Self{}
+            unwind defer out.deinit gpu
+
+            out.hot_pipe <- HotPipe2D.fromBlob gpu shader_blob .d2d format .s1
+            out.instances <- InstanceRing.init gpu max_instances
+            out.cameras <- CameraRing.init gpu
+
+            white = gpu.createImage 1 1
+            out.white_img <- white
+            out.has_white <- true
+            white_px = local [U8 255, 255, 255, 255]
+            init_cmd.syncImage white (@white_px)[0 ..< 4]
+
+            out.atlas <- Atlas.loadFromAssetServerRgba gpu init_cmd assets atlas_asset_path atlas_width atlas_height atlas_rgba
+            out.nearest_samp <- gpu.nearestSampler ()
+            out
+
+        deinit = fun self: ptr $RS Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> ()
+            with [
+                /mem/ReadWrite RS
+                /mem/ReadWrite RG
+                /mem/ReadWrite R
+                /mem/Alloc R
+                /mem/ReadWrite 'C
+                /mem/Alloc 'C
+                /host/Interop
+            ].
+                self.staging.deinit ()
+                (@self.atlas).deinit gpu
+                when self.has_white.
+                    gpu.destroyImage self.white_img catch ()
+                    self.has_white <- false
+                (@self.cameras).deinit gpu catch ()
+                (@self.instances).deinit gpu catch ()
+                (@self.hot_pipe).deinit gpu
+
+        atlasHandle = fun self: ptr $RS Self -> U32 with [/mem/Read RS].
+            ((@self.atlas).imageHandle ()).index ()
+
+        whiteHandle = fun self: ptr $RS Self -> U32 with [/mem/Read RS].
+            (self.white_img.handle ()).index ()
+
+        samplerHandle = fun self: ptr $RS Self -> U32 with [/mem/Read RS].
+            (self.nearest_samp.handle ()).index ()
+
+        pollHotReload = fun self: ptr $RS Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> ~/gpu/pipeline/ReloadStatus
+            with [
+                /mem/ReadWrite RS
+                /mem/Read RG
+                /mem/ReadWrite 'C
+                /mem/Alloc 'C
+                /fs/FsRead 'C
+                /time/Clock
+                /host/Interop
+            ].
+                (@self.hot_pipe).pollReload gpu
+
+        ;;; drain `queue`, stably sort instances by `.z`, upload into bda ring buffers, and execute 1 draw call
+        renderQueue = fun
+            self: ptr $RS Self
+            frame_id: ~/frame/FrameId
+            cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+            target: ~/gpu/types/RenderTarget
+            queue: ptr $RQ (RenderQueue $RM)
+            time_sec: F32
+        -> U32 with [
+            /mem/ReadWrite RS
+            /mem/ReadWrite RC
+            /mem/Read RQ
+            /mem/Read RM
+            /mem/ReadWrite R
+            /mem/Alloc R
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            self.staging.clear ()
+            cap: USize = (@self.instances).capacity ()
+            n = /math/min (queue.quadCount ()) cap
+            default_img = self.whiteHandle ()
+            default_samp = self.samplerHandle ()
+
+            i = local USize 0
+            while i < n.
+                q = queue.quadAt i
+                img_idx = if
+                    q.image_handle == 0
+                    q.sampler_handle == 0
+                .
+                    default_img else q.image_handle
+                samp_idx = if q.sampler_handle == 0. default_samp else q.sampler_handle
+                self.staging.append {
+                    .pos_size = [q.pos[0], q.pos[1], q.size[0], q.size[1]]
+                    .uv_rect = q.uv
+                    .color = q.color
+                    .rot = q.rot
+                    .z = q.z
+                    .img = ImageHandle.fromIndex img_idx
+                    .samp = SamplerHandle.fromIndex samp_idx
+                }
+                i <- i + 1
+
+            ;; stable insertion sort by `.z` (o(n) when pre-ordered by layer)
+            st_sl = self.staging.slice ()
+            si = local USize 1
+            while si < st_sl.len.
+                key = st_sl[si]
+                j = local si
+                while j > 0, st_sl[j - 1].z > key.z.
+                    st_sl[j] <- st_sl[j - 1]
+                    j <- j - 1
+                st_sl[j] <- key
+                si <- si + 1
+
+            ;; upload into persistently mapped bda ring buffer
+            when st_sl.len > 0.
+                dst_sl = (@self.instances).sliceForFrame frame_id
+                /mem/move dst_sl[0 ..< st_sl.len] st_sl
+
+            cam = Camera2D.init queue.camera_pos queue.camera_zoom target.extent
+            (@self.cameras).write frame_id (cam.toUniform time_sec)
+
+            inst_buf_ptr = (@self.instances).deviceBuf frame_id
+            cam_ptr = (@self.cameras).devicePtr frame_id
+            draw_count: U32 = /refl/convert st_sl.len
+            self.last_drawn_count <- draw_count
+
+            cmd.withRendering target queue.clear_color. fun ().
+                cmd.setViewportAndScissor target.extent
+                when draw_count > 0.
+                    cmd.withPipeline (@self.hot_pipe.active). fun bound.
+                        bound.pushConstants {
+                            .instances = inst_buf_ptr
+                            .camera = cam_ptr
+                        }
+                        bound.draw 6 draw_count 0 0
+
+            draw_count

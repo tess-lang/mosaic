@@ -1,0 +1,155 @@
+;;; Full `Client` lifecycle, multi-frame Vulkan 1.3 dynamic rendering + live `SwapChain`
+;;; acquire/present loop (via `mw.withFrame` / `cmd.withRendering` / `cmd.withPipeline`),
+;;; and mid-session `SwapChain` recreation on both X11 and Wayland with 0 validation errors.
+
+KW = /kit/window
+GF = /kit/window/glfw_ffi
+Vertex = ~/shaders/min_types/Vertex
+DynamicData = ~/shaders/min_types/DynamicData
+PushConstants = ~/shaders/min_types/PushConstants
+
+runPresentScenario = fun
+    render_doc_compat: Bool
+    expected_platform: opt KW/WindowPlatform
+    exercise_recreate: Bool
+-> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    /thread/onMainThread. fun ().
+        /c/c_allocator.run. fun ().
+            (/fs/hostFsRead 'C).run. fun ().
+                runPresentScenarioInner render_doc_compat expected_platform exercise_recreate
+
+runPresentScenarioInner = fun
+    render_doc_compat: Bool
+    expected_platform: opt KW/WindowPlatform
+    exercise_recreate: Bool
+-> () with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /fs/FsRead 'C
+    /thread/Affinity 'Main
+    /host/Interop
+    /ctrl/Err
+].
+    do
+        do
+            cfg = /mosaic/api/Config{
+                .validation = true
+                .render_doc_compat = render_doc_compat
+                .application_name = "mosaic_swapchain_present_test"
+                .application_version = /mosaic/api/engine_version
+                .main_window = {
+                    .title = "mosaic present test"
+                    .width = 320
+                    .height = 240
+                    .flags = /mosaic/api/default_window_flags
+                    .../refl/defaults
+                }
+            }
+
+            client = local /mosaic/client/Client.init cfg
+            defer client.deinit ()
+
+            glfw_err = GF/glfwGetError null
+            /ctrl/assert 'GlfwError (glfw_err == 0). "GLFW reported an error during Client.init"
+
+            when expected_platform is val exp.
+                /ctrl/assert 'AssertionFailed (client.platform () == exp). "unexpected GLFW platform selected"
+
+            gpu = client.gpu orelse unreachable
+            mw = client.main_window orelse unreachable
+
+            spv_path = /mosaic/util/resolvePath 'C "mosaic/tess-out/min.shader.spv" "tess-out/min.shader.spv"
+            mf_path = /mosaic/util/resolvePath 'C "mosaic/tess-out/min.shader.tess-spv.json" "tess-out/min.shader.tess-spv.json"
+
+            prog = local /mosaic/gpu/shader/ShaderProgram.load gpu spv_path mf_path
+            defer prog.deinit gpu
+
+            Pipe = /mosaic/gpu/pipeline/Pipeline PushConstants
+            pipe = local Pipe.fromProgram gpu @prog .d2d (mw.surfaceFormat ()) .s1
+            defer pipe.deinit gpu
+
+            tex_img = gpu.createImage 2 2
+            defer (gpu.destroyImage tex_img catch ())
+            lin_samp = gpu.linearSampler ()
+
+            vbo = gpu.createBuffer Vertex 6
+            defer (gpu.destroyBuffer vbo catch ())
+
+            DynRing = /mosaic/gpu/gpu/RingBuffer DynamicData
+            dyn_ring = local DynRing.init gpu
+            defer (dyn_ring.deinit gpu catch ())
+
+            verts = local [
+                Vertex{ .pos = [-0.5, -0.5], .uv = [0.0, 0.0], .color = [1.0, 0.0, 0.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+                Vertex{ .pos = [-0.5, 0.5], .uv = [0.0, 1.0], .color = [0.0, 1.0, 0.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+                Vertex{ .pos = [0.5, -0.5], .uv = [1.0, 0.0], .color = [0.0, 0.0, 1.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+                Vertex{ .pos = [0.5, -0.5], .uv = [1.0, 0.0], .color = [0.0, 0.0, 1.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+                Vertex{ .pos = [-0.5, 0.5], .uv = [0.0, 1.0], .color = [0.0, 1.0, 0.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+                Vertex{ .pos = [0.5, 0.5], .uv = [1.0, 1.0], .color = [1.0, 0.0, 0.0], .img = tex_img.handle (), .samp = lin_samp.handle () }
+            ]
+            tex_pixels = local [
+                U8 255, U8 255, U8 255, U8 255
+                U8 64, U8 64, U8 255, U8 255
+                U8 64, U8 255, U8 64, U8 255
+                U8 255, U8 64, U8 64, U8 255
+            ]
+
+            ;; initial resource upload pass
+            cmd_init = client.getCommandBuffer 0
+            cmd_init.uploadBuffer vbo verts[0 ..< 6]
+            cmd_init.syncImage tex_img tex_pixels[0 ..< 16]
+            cmd_init.submit ()
+            gpu.waitDeviceIdle ()
+
+            clear_col: /math/Vec4 = [0.1, 0.1, 0.1, 1.0]
+            vbo_ptr = gpu.bufferPtr vbo
+
+            ;; render and present frames across both in-flight slots
+            presented = local U32 0
+            frame_idx = local U64 0
+            total_frames: U64 = if exercise_recreate. 6 else 4
+            while frame_idx < total_frames.
+                when exercise_recreate, frame_idx == 4.
+                    mw.swap_chain.recreate [400, 300]
+                    /ctrl/assert 'AssertionFailed (mw.swap_chain.handle != null and mw.swap_chain.swap_image_count >= 2).
+                        "SwapChain recreation produced invalid swapchain"
+
+                client.pollEvents ()
+                fid = /mosaic/frame/idFromIndex frame_idx
+                cmd = client.getCommandBuffer fid
+
+                dyn_ring.write fid { .offset = [0.0, 0.0], .time = 0.016 }
+                dyn_ptr = dyn_ring.devicePtr fid
+
+                did_present = mw.withFrame fid cmd. fun tgt.
+                    cmd.withRendering tgt.target clear_col. fun ().
+                        cmd.setViewportAndScissor tgt.extent
+                        cmd.withPipeline (@pipe). fun bound.
+                            bound.pushConstants {
+                                .vbo = vbo_ptr
+                                .dyn_data = dyn_ptr
+                            }
+                            bound.draw 6 1 0 0
+
+                when did_present.
+                    presented <- presented + 1
+
+                frame_idx <- frame_idx + 1
+
+            gpu.waitDeviceIdle ()
+
+            expected_presented = /instr/castWrap U32 total_frames
+            /ctrl/assert 'AssertionFailed (presented == expected_presented).
+                "expected every frame (including resize-recreate frames) to render and present without skipping"
+            /ctrl/assert 'ValidationError (client.validationErrors () == 0).
+                "Vulkan validation layer reported errors during live SwapChain presentation"
+
+test client_present_loop_and_recreate_x11 = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    runPresentScenario true (val .x11) true
+
+test client_present_loop_wayland = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    runPresentScenario false null true

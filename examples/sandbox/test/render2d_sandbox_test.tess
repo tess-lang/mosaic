@@ -1,0 +1,556 @@
+;;; 2D renderer and sandbox end-to-end automated verification suite:
+;;; - Pure-Tess 32-bit RGBA TGA encode/decode & JSON `SpriteAtlas` roundtrip via `MemoryFs`
+;;; - `GuestReloader` debounce and compile-failure rollback
+;;; - Headless Vulkan 1.3 bindless instanced `Renderer2D` (`draw 6 N 0 0`) + inline `HotPipeline` + `.tesspack` reload
+;;; - 3-plugin Wasm32 (`PluginHost`, capability-isolated) vs. Native (`NativeRunner`) simulation & render parity
+;;; - Live Wasm32 `behavior` mod v1 -> v2 hot-reload preserving `'Ecs` state while changing damage + display-tint rules
+
+Tga = /mosaic/render2d/tga
+Atlas = /mosaic/render2d/atlas
+Cam = /mosaic/render2d/camera
+R2D = /mosaic/render2d/batch
+R2DShader = /mosaic/render2d/shader
+Asset = /kit/asset
+Ecs = /kit/ecs
+Win = /kit/window
+PH = /mosaic/plugin/host
+Ren = /mosaic/sdk/render
+GP = ~/mods/gameplay/main
+BM = ~/mods/behavior/main
+RP = ~/mods/render/main
+ST = ~/types
+AtlasGen = ~/atlas_gen
+Reload = /kit/reload
+
+private resolveOut = fun rel_from_mosaic: ptr 'Constant slice U8 -> /mem/ArrayList 'C U8
+    with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
+        out = local (/mem/ArrayList 'C U8).empty
+        unwind defer out.deinit ()
+        if /fs/exists 'C "mosaic/package.tess".
+            out.appendSlice "mosaic/"
+        else when /fs/exists 'C "../../package.tess".
+            out.appendSlice "../../"
+        out.appendSlice rel_from_mosaic
+        out
+
+test tga_and_atlas_roundtrip = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    /c/c_allocator.run. fun ().
+        src = local AtlasGen/generateSandboxAtlasImage 'C
+        defer src.deinit ()
+        /ctrl/assert 'AssertionFailed (src.width == 128 and src.height == 128). "expected 128x128 sandbox atlas"
+
+        tga_bytes = local Tga/encodeTga 'C src.width src.height (src.pixels.slice ())
+        defer tga_bytes.deinit ()
+
+        mfs = local (/fs/MemoryFs 'C).empty
+        defer mfs.deinit ()
+        mfs.putFile "atlas.tga" (tga_bytes.slice ()) 1000
+        mfs.putFile "atlas.json" AtlasGen/sandbox_atlas_json 1000
+
+        (@mfs).runRead. fun ().
+            raw_tga = /fs/readFile 'C "atlas.tga"
+            defer /mem/free raw_tga
+            raw_json = /fs/readFile 'C "atlas.json"
+            defer /mem/free raw_json
+
+            dec = local Tga/decodeTga 'C raw_tga
+            defer dec.deinit ()
+            /ctrl/assert 'AssertionFailed (dec.width == 128 and dec.height == 128). "decoded TGA dimensions mismatch"
+            /ctrl/assert 'AssertionFailed (/mem/eql (src.pixels.slice ()) (dec.pixels.slice ())).
+                "decoded TGA pixels must match source RGBA byte-for-byte"
+
+            sa = local (Atlas/SpriteAtlas 'C).empty
+            defer sa.deinitCpuOnly ()
+            sa.parseManifestInto dec.width dec.height raw_json
+            /ctrl/assert 'AssertionFailed (sa.count () == 16). "expected 16 named sprites in atlas manifest"
+
+            hero_uv = sa.get "hero" orelse /ctrl/fail 'AssertionFailed "missing 'hero' in atlas"
+            ;; hero is at col 6, row 0 => u0 = 6/8 = 0.75, v0 = 0.0
+            /ctrl/assert 'AssertionFailed (hero_uv[0] > 0.74 and hero_uv[0] < 0.76 and hero_uv[1] == 0.0).
+                "hero UV rect mismatch"
+            white_uv = sa.get "white" orelse /ctrl/fail 'AssertionFailed "missing 'white' in atlas"
+            /ctrl/assert 'AssertionFailed (white_uv[0] > 0.87 and white_uv[1] > 0.12).
+                "white UV rect mismatch"
+
+            ;; Camera2D screen <-> world roundtrip
+            cam = Cam/Camera2D.init [10.0, 7.0] 1.25 [1280, 720]
+            scr = cam.worldToScreen [12.5, 5.25]
+            back = cam.screenToWorld scr
+            diff = back - /math/Vec2 [12.5, 5.25]
+            /ctrl/assert 'AssertionFailed (diff[0] > -0.01 and diff[0] < 0.01 and diff[1] > -0.01 and diff[1] < 0.01).
+                "Camera2D world <-> screen roundtrip drift"
+
+test guest_reloader_debounce_and_rollback_unit = fun () -> () with [
+    /mem/ReadWrite 'Shared
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        bm1_wb = local (/mem/ArrayList 'C U8).empty
+        defer bm1_wb.deinit ()
+        gp_wb = local (/mem/ArrayList 'C U8).empty
+        defer gp_wb.deinit ()
+        (/fs/hostFsRead 'C).run. fun ().
+            gp_p = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
+            defer gp_p.deinit ()
+            bm_p = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
+            defer bm_p.deinit ()
+            gb = /fs/readFile 'C (gp_p.slice ())
+            defer /mem/free gb
+            gp_wb.appendSlice gb
+            bb = /fs/readFile 'C (bm_p.slice ())
+            defer /mem/free bb
+            bm1_wb.appendSlice bb
+
+        mfs = local (/fs/MemoryFs 'C).empty
+        defer mfs.deinit ()
+        mfs.putFile "mods/behavior/main.tess" "v1" 100
+        clk = local /time/StepClock.init 1_000_000_000 0
+
+        (@clk).run. fun ().
+            (@mfs).runRead. fun ().
+                host = local PH/PluginHost.init ()
+                defer (host.deinit () catch ())
+                rel = host.initReloader Reload/GuestReloaderConfig{
+                    .poll_interval = /time/Duration.fromMs 100
+                    .debounce_window = /time/Duration.zero
+                }
+                _ = host.registerWasmMod (gp_wb.slice ()) (PH/gameplayPluginPolicy ())
+                _ = host.registerWasmMod (bm1_wb.slice ()) (PH/gameplayModPolicy ())
+                rep = local host.bootstrap ()
+                defer rep.deinit ()
+                rep.requireOk ()
+
+                empty_d = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                rel.watchMod "mosaic.sandbox.behavior" "mods/behavior/main.tess" empty_d
+
+                evs = local (/mem/ArrayList 'C (Reload/GuestReloadEvent 'C)).empty
+                defer do
+                    ei = local USize 0
+                    while ei < evs.len ().
+                        ep = evs.getPtr ei catch unreachable
+                        ep.deinit ()
+                        ei <- ei + 1
+                    evs.deinit ()
+
+                mfs.putFile "mods/behavior/main.tess" "broken" 200
+                clk.advance 200_000_000
+                r0 = do
+                    Reload/runNoopMigrationHook 'C. fun ().
+                        Reload/runNoopShaderSwapper 'C. fun ().
+                            host.pollHotReloads @evs
+                where
+                    (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid =>
+                        (Reload/CompiledWasm 'C){ .ok = false }
+                /ctrl/assert 'AssertionFailed (r0 == 0 and evs.len () == 1). "failed compile must not increment reloaded count"
+                /ctrl/assert 'AssertionFailed ((evs.getPtr 0 catch unreachable).outcome == .compile_failed). "expected compile_failed outcome"
+
+test headless_render2d_instanced_batch = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        (/fs/hostFsRead 'C).run. fun ().
+            empty_exts = local [null : /c/CStr]
+            inst = local /mosaic/gpu/inst/Instance.init true "mosaic_render2d_test" /mosaic/api/engine_version (empty_exts[0 ..< 0])
+            defer inst.deinit ()
+            dev = local /mosaic/gpu/device/Device.init @inst null
+            defer dev.deinit ()
+            gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+            defer gpu.deinit ()
+
+            pack_path = local resolveOut "tess-out/sandbox.tesspack"
+            defer pack_path.deinit ()
+            pack_bytes = /fs/readFile 'C (pack_path.slice ())
+            defer /mem/free pack_bytes
+
+            assets = local (Asset/AssetServer 'C).init ()
+            defer assets.deinit ()
+            pack_mid = assets.mountPackBytes "sandbox.tesspack" pack_bytes 0
+
+            ;; Zero-copy read of declarative `.asset.tess` config from `.tesspack`
+            cfg_ref = assets.getTyped ST/SandboxConfigAsset "res://sandbox_config.asset.tess"
+            cfg_val = cfg_ref.read ()
+            /ctrl/assert 'AssertionFailed (cfg_val.window_width == 1024 and cfg_val.fixed_hz == 60).
+                "unexpected SandboxConfigAsset values from sandbox.tesspack"
+            cfg_title_len = match cfg_ref.asOwned ().
+                val cp => (cp.title.asSlice ()).len
+                null => USize 0
+            /ctrl/assert 'AssertionFailed (cfg_title_len > 0).
+                "expected non-empty SandboxConfigAsset.title from sandbox.tesspack"
+
+            rgba = local AtlasGen/generateSandboxAtlasImage 'C
+            defer rgba.deinit ()
+
+            cmd = local /mosaic/gpu/cmd/CommandBuffer.initWithCapacity @gpu 1048576
+            defer (cmd.deinit () catch ())
+            cmd.reset ()
+
+            r2d = local ((R2D/Renderer2D 'C).initFromInlineShader
+                @gpu
+                @cmd
+                R2DShader/render2d_shader.blob
+                @assets
+                "res://sandbox_atlas.asset.tess"
+                rgba.width
+                rgba.height
+                (rgba.pixels.slice ())
+                .r8g8b8a8_unorm
+                1024)
+            defer r2d.deinit @gpu
+            /ctrl/assert 'AssertionFailed ((@r2d.atlas).count () == 16). "expected 16 sprites from sandbox_atlas.asset.tess"
+            /ctrl/assert 'AssertionFailed ((@r2d.atlas).get "hero" != null). "expected 'hero' sprite in SpriteAtlasAsset"
+
+            rt_img = gpu.createImage 128 128
+            defer (gpu.destroyImage rt_img catch ())
+            cmd.transitionImageForRender rt_img
+
+            ;; build a layered RenderQueue (out-of-order z layers to exercise stable sorting)
+            rq = local (Ren/RenderQueue 'C).empty
+            defer rq.deinit ()
+            rq.setHandles (r2d.atlasHandle ()) (r2d.whiteHandle ()) (r2d.samplerHandle ()) [128, 128]
+            rq.clear_color <- [0.05, 0.06, 0.09, 1.0]
+            rq.camera_pos <- [2.0, 2.0]
+            rq.camera_zoom <- cfg_val.camera_zoom
+
+            ;; emit z=2 hud rect first, z=0 tile second, z=1 rotated sprite third
+            rq.submitQuad {
+                .pos = [1.0, 0.8]
+                .size = [0.8, 0.12]
+                .color = [0.2, 0.9, 0.3, 0.95]
+                .z = 2.0
+                .image_handle = r2d.whiteHandle ()
+                .sampler_handle = r2d.samplerHandle ()
+                .../refl/defaults
+            }
+            tile_uv = ST/spriteUv ST/spr_lava
+            rq.submitQuad {
+                .pos = [1.0, 1.0]
+                .size = [1.0, 1.0]
+                .uv = tile_uv
+                .z = 0.0
+                .image_handle = r2d.atlasHandle ()
+                .sampler_handle = r2d.samplerHandle ()
+                .../refl/defaults
+            }
+            hero_uv = ST/spriteUv ST/spr_hero
+            rq.submitQuad {
+                .pos = [1.0, 1.0]
+                .size = [1.0, 1.0]
+                .uv = hero_uv
+                .color = [0.45, 0.95, 1.0, 0.58]
+                .z = 1.0
+                .rot = 0.5
+                .image_handle = r2d.atlasHandle ()
+                .sampler_handle = r2d.samplerHandle ()
+                .../refl/defaults
+            }
+
+            rt_target = gpu.imageRenderTarget rt_img
+            drawn = r2d.renderQueue 0 @cmd rt_target @rq 0.5
+            /ctrl/assert 'AssertionFailed (drawn == 3). "expected 3 instanced quads drawn"
+            ;; verify staging buffer sorted strictly by ascending z: 0.0, 1.0, 2.0
+            sl = r2d.staging.slice ()
+            /ctrl/assert 'AssertionFailed (sl[0].z == 0.0 and sl[1].z == 1.0 and sl[2].z == 2.0).
+                "Renderer2D must sort quads by z ascending"
+
+            cmd.submit ()
+            gpu.waitDeviceIdle ()
+
+            ;; Exercise inline `HotPipeline` spv_hash dedup + corrupt-shader rollback
+            st_same = (@r2d.hot_pipe).swapFromBlob @gpu R2DShader/render2d_shader.blob
+            /ctrl/assert 'AssertionFailed (st_same == .unchanged). "same spv_hash must report .unchanged"
+            bad_spv = local [U8 0, 1, 2, 3]
+            st_bad = (@r2d.hot_pipe).swapFromBytes @gpu bad_spv[0 ..< 4] "{ \"schema_version\": 999 }"
+            /ctrl/assert 'AssertionFailed (st_bad == .failed). "corrupt inline shader swap must rollback with .failed"
+
+            ;; Exercise `.tesspack` hot reload invalidation via `AssetServer.reloadPackBytes`
+            gen_before = assets.pathGeneration "res://sandbox_atlas.asset.tess"
+            new_mgen = assets.reloadPackBytes pack_mid pack_bytes
+            gen_after = assets.pathGeneration "res://sandbox_atlas.asset.tess"
+            /ctrl/assert 'AssertionFailed (new_mgen == 2 and gen_after > gen_before).
+                "AssetServer.reloadPackBytes must bump mount and asset generations"
+
+            /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
+                "Vulkan validation errors observed during headless Renderer2D instanced batch test"
+
+private driveScriptedInput = fun inp: ptr 'C Win/InputState, step: U32 -> () with [/mem/ReadWrite 'C].
+    inp.clearFrameTransitions ()
+    ;; step 0: step right (3,7 -> 4,7)
+    inp.setKey Win/key_d (step == 0 or step == 1 or step == 4 or step == 5 or step == 6 or step == 7 or step == 8)
+    ;; step 2: toggle PhaseShift on
+    inp.setKey Win/key_1 (step == 2)
+    ;; step 3: fire arcane bolt projectile right
+    inp.setKey Win/key_space (step == 3)
+
+private inspectSandboxWorld = fun w: ptr 'C (/kit/ecs/World 'C 'C) -> struct {
+    .entities: U32
+    .hero_x: I32
+    .hero_y: I32
+    .hero_hp: I32
+    .enemy_count: U32
+    .gob1_hp: I32
+} with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+    grid_c = w.registerComponent ST/GridPos "sandbox.GridPos"
+    act_c = w.registerComponent ST/Actor "sandbox.Actor"
+    hp_c = w.registerComponent ST/Health "sandbox.Health"
+
+    hx = local I32 0
+    hy = local I32 0
+    hhp = local I32 0
+    ecnt = local U32 0
+    g1hp = local I32 0
+
+    w.query3 grid_c act_c hp_c. fun ents, gpos, acts, hps.
+        i = local USize 0
+        while i < ents.len.
+            a = acts[i]
+            gp = gpos[i]
+            if a.kind == ST/actor_hero.
+                hx <- gp[0]
+                hy <- gp[1]
+                hhp <- hps[i].hp
+            else
+                ecnt <- ecnt + 1
+                when gp[0] == 5, gp[1] == 7.
+                    g1hp <- hps[i].hp
+            i <- i + 1
+    {
+        .entities = w.entityCount ()
+        .hero_x = hx
+        .hero_y = hy
+        .hero_hp = hhp
+        .enemy_count = ecnt
+        .gob1_hp = g1hp
+    }
+
+test sandbox_wasm_vs_native_parity = fun () -> ()
+    with [
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/ReadWrite Ecs/EcsMem
+        /host/Interop
+        /ctrl/Err
+    ].
+        /c/c_allocator.run. fun ().
+            /time/host_clock.run. fun ().
+                (/fs/hostFsRead 'C).run. fun ().
+                    gp_w = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
+                    defer gp_w.deinit ()
+                    bm_w = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
+                    defer bm_w.deinit ()
+                    rp_w = local resolveOut "tess-out/plugins/sandbox_render.wasm"
+                    defer rp_w.deinit ()
+
+                    gp_wb = /fs/readFile 'C (gp_w.slice ())
+                    defer /mem/free gp_wb
+                    bm_wb = /fs/readFile 'C (bm_w.slice ())
+                    defer /mem/free bm_wb
+                    rp_wb = /fs/readFile 'C (rp_w.slice ())
+                    defer /mem/free rp_wb
+
+                    ;; Run A: 3 capability-isolated Wasm32 mods orchestrated via `/kit/mod` + `EnvBuilder`
+                    ;; Register behavior & render BEFORE gameplay to verify Tier-1 DAG topo sort!
+                    whost = local PH/PluginHost.init ()
+                    defer (whost.deinit () catch ())
+                    whost.setRenderContext 1 0 0 1280 720
+
+                    _ = whost.registerWasmMod rp_wb (PH/appPluginPolicy ())
+                    _ = whost.registerWasmMod bm_wb (PH/gameplayModPolicy ())
+                    _ = whost.registerWasmMod gp_wb (PH/gameplayPluginPolicy ())
+                    wrep = local whost.bootstrap ()
+                    defer wrep.deinit ()
+                    wrep.requireOk ()
+
+                    ;; Run B: exact same 3 mod files compiled natively via NativeRunner
+                    nhost = local PH/PluginHost.init ()
+                    defer (nhost.deinit () catch ())
+                    nhost.setRenderContext 1 0 0 1280 720
+                    nr = nhost.nativeRunner ()
+                    nat_gp_h = local ST/SandboxHandles undefined
+                    nat_rp_h = local ST/SandboxHandles undefined
+                    nr.runWorld. fun ().
+                        nr.runEvents. fun ().
+                            Ecs/resetSdkHandlers ()
+                            nat_gp_h <- GP/onInit ()
+                            _ = BM/registerV1 ()
+                            nat_rp_h <- RP/onInit ()
+
+                    ;; Step both worlds with identical deterministic input and dt for 14 frames
+                    step = local U32 0
+                    while step < 14.
+                        dt : F32 = 0.05
+                        now_ns = I128 step * 50_000_000
+
+                        driveScriptedInput (whost.input ()) step
+                        whost.beginFrame dt now_ns
+                        whost.tickAllWasmMods dt
+                        whost.flush ()
+
+                        driveScriptedInput (nhost.input ()) step
+                        nhost.beginFrame dt now_ns
+                        nhost.runAllNative. fun ().
+                            GP/onTickWith nat_gp_h
+                            RP/onTickWith nat_rp_h
+                        nhost.flush ()
+
+                        step <- step + 1
+
+                    w_st = inspectSandboxWorld (whost.world ())
+                    n_st = inspectSandboxWorld (nhost.world ())
+
+                    /ctrl/assert 'AssertionFailed (w_st.entities == n_st.entities). "Wasm vs Native entity count mismatch"
+                    /ctrl/assert 'AssertionFailed (w_st.hero_x == n_st.hero_x and w_st.hero_y == n_st.hero_y).
+                        "Wasm vs Native hero position mismatch"
+                    /ctrl/assert 'AssertionFailed (w_st.hero_hp == n_st.hero_hp). "Wasm vs Native hero HP mismatch"
+                    /ctrl/assert 'AssertionFailed (w_st.enemy_count == n_st.enemy_count). "Wasm vs Native enemy count mismatch"
+                    /ctrl/assert 'AssertionFailed (w_st.hero_x >= 4). "hero should have advanced east"
+                    /ctrl/assert 'AssertionFailed (w_st.gob1_hp < 18 or w_st.enemy_count < 3). "goblin should have taken bump/bolt damage"
+
+                    ;; Verify portable `SandboxStats` Resource singleton parity
+                    w_stats_r = (whost.world ()).registerResource ST/SandboxStats "sandbox.Stats"
+                    n_stats_r = (nhost.world ()).registerResource ST/SandboxStats "sandbox.Stats"
+                    ws_p = (whost.world ()).getResource w_stats_r orelse unreachable
+                    ns_p = (nhost.world ()).getResource n_stats_r orelse unreachable
+                    /ctrl/assert 'AssertionFailed (ws_p.ticks == 14 and ns_p.ticks == 14). "SandboxStats Resource ticks mismatch"
+                    /ctrl/assert 'AssertionFailed (ws_p.hero_hp == ns_p.hero_hp). "SandboxStats Resource hero_hp mismatch"
+
+                    w_rq = whost.renderQueue ()
+                    n_rq = nhost.renderQueue ()
+                    /ctrl/assert 'AssertionFailed (w_rq.quadCount () == n_rq.quadCount () and w_rq.quadCount () > 280).
+                        "Wasm vs Native RenderQueue quad count mismatch (expected >280 quads)"
+
+                    saw_phase_tint = local false
+                    qi = local USize 0
+                    qn = w_rq.quadCount ()
+                    while qi < qn.
+                        q = w_rq.quadAt qi
+                        when q.z == 1.0, q.color[3] < 0.7, q.color[0] < 0.5, q.color[2] > 0.9.
+                            saw_phase_tint <- true
+                        qi <- qi + 1
+                    /ctrl/assert 'AssertionFailed saw_phase_tint. "expected cyan PhaseShift GetDisplayTint quad in Wasm32 render output"
+
+test sandbox_live_mod_hot_reload = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            gp_wb = local (/mem/ArrayList 'C U8).empty
+            defer gp_wb.deinit ()
+            bm1_wb = local (/mem/ArrayList 'C U8).empty
+            defer bm1_wb.deinit ()
+            bm2_wb = local (/mem/ArrayList 'C U8).empty
+            defer bm2_wb.deinit ()
+            rp_wb = local (/mem/ArrayList 'C U8).empty
+            defer rp_wb.deinit ()
+            (/fs/hostFsRead 'C).run. fun ().
+                gp_w = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
+                defer gp_w.deinit ()
+                bm1_w = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
+                defer bm1_w.deinit ()
+                bm2_w = local resolveOut "tess-out/plugins/sandbox_behavior_mod_v2.wasm"
+                defer bm2_w.deinit ()
+                rp_w = local resolveOut "tess-out/plugins/sandbox_render.wasm"
+                defer rp_w.deinit ()
+                b0 = /fs/readFile 'C (gp_w.slice ())
+                defer /mem/free b0
+                gp_wb.appendSlice b0
+                b1 = /fs/readFile 'C (bm1_w.slice ())
+                defer /mem/free b1
+                bm1_wb.appendSlice b1
+                b2 = /fs/readFile 'C (bm2_w.slice ())
+                defer /mem/free b2
+                bm2_wb.appendSlice b2
+                b3 = /fs/readFile 'C (rp_w.slice ())
+                defer /mem/free b3
+                rp_wb.appendSlice b3
+
+            mfs = local (/fs/MemoryFs 'C).empty
+            defer mfs.deinit ()
+            mfs.putFile "mods/behavior/main.tess" "v1" 1000
+            clk = local /time/StepClock.init 1_000_000_000 0
+
+            (@clk).run. fun ().
+                (@mfs).runRead. fun ().
+                    host = local PH/PluginHost.init ()
+                    defer (host.deinit () catch ())
+                    host.setRenderContext 1 0 0 1280 720
+                    rel = host.initReloader Reload/GuestReloaderConfig{
+                        .poll_interval = /time/Duration.fromMs 100
+                        .debounce_window = /time/Duration.zero
+                    }
+
+                    _ = host.registerWasmMod (gp_wb.slice ()) (PH/gameplayPluginPolicy ())
+                    _ = host.registerWasmMod (bm1_wb.slice ()) (PH/gameplayModPolicy ())
+                    _ = host.registerWasmMod (rp_wb.slice ()) (PH/appPluginPolicy ())
+                    rep = local host.bootstrap ()
+                    defer rep.deinit ()
+                    rep.requireOk ()
+
+                    empty_d = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                    rel.watchMod "mosaic.sandbox.behavior" "mods/behavior/main.tess" empty_d
+
+                    (host.input ()).clearFrameTransitions ()
+                    (host.input ()).setKey Win/key_1 true
+                    host.beginFrame 0.05 50_000_000
+                    host.tickAllWasmMods 0.05
+                    host.flush ()
+
+                    (host.input ()).clearFrameTransitions ()
+                    (host.input ()).setKey Win/key_1 false
+                    host.beginFrame 0.05 100_000_000
+                    host.tickAllWasmMods 0.05
+                    host.flush ()
+
+                    before_st = inspectSandboxWorld (host.world ())
+
+                    rq1 = host.renderQueue ()
+                    saw_v1_cyan = local false
+                    i1 = local USize 0
+                    while i1 < rq1.quadCount ().
+                        q = rq1.quadAt i1
+                        when q.z == 1.0, q.color[3] < 0.7, q.color[0] < 0.5, q.color[1] > 0.9.
+                            saw_v1_cyan <- true
+                        i1 <- i1 + 1
+                    /ctrl/assert 'AssertionFailed saw_v1_cyan. "expected v1 cyan PhaseShift tint before hot-reload"
+
+                    mfs.putFile "mods/behavior/main.tess" "v2" 2000
+                    clk.advance 500_000_000
+                    evs = local (/mem/ArrayList 'C (Reload/GuestReloadEvent 'C)).empty
+                    defer do
+                        ei = local USize 0
+                        while ei < evs.len ().
+                            ep = evs.getPtr ei catch unreachable
+                            ep.deinit ()
+                            ei <- ei + 1
+                        evs.deinit ()
+
+                    reloaded_n = do
+                        Reload/runNoopMigrationHook 'C. fun ().
+                            Reload/runNoopShaderSwapper 'C. fun ().
+                                host.pollHotReloads @evs
+                    where
+                        (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
+                            wb = local (/mem/ArrayList 'C U8).empty
+                            wb.appendSlice (bm2_wb.slice ())
+                            (Reload/CompiledWasm 'C){ .ok = true, .wasm_bytes = wb }
+
+                    /ctrl/assert 'AssertionFailed (reloaded_n == 1). "behavior_mod should hot-reload cleanly via GuestReloader"
+
+                    after_st = inspectSandboxWorld (host.world ())
+                    /ctrl/assert 'AssertionFailed (after_st.entities == before_st.entities and after_st.hero_hp == before_st.hero_hp and after_st.hero_x == before_st.hero_x).
+                        "hot-reloading behavior_mod must preserve all ECS entities and state"
+
+                    host.beginFrame 0.05 150_000_000
+                    host.tickAllWasmMods 0.05
+                    host.flush ()
+
+                    rq2 = host.renderQueue ()
+                    saw_v2_violet = local false
+                    i2 = local USize 0
+                    while i2 < rq2.quadCount ().
+                        q = rq2.quadAt i2
+                        when q.z == 1.0, q.color[3] < 0.7, q.color[0] > 0.9, q.color[2] > 0.9.
+                            saw_v2_violet <- true
+                        i2 <- i2 + 1
+                    /ctrl/assert 'AssertionFailed saw_v2_violet. "expected v2 violet-gold PhaseShift tint immediately after hot-reload"

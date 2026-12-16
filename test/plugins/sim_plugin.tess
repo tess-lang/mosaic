@@ -1,0 +1,259 @@
+;;; Dual-target simulation plugin compiled directly to both native and Wasm32
+;;; against Layer 2 `/kit/ecs` and `/kit/app` SDK effects.
+
+Ecs = /kit/ecs
+App = /kit/app
+
+EntityId = Ecs/EntityId
+Component = Ecs/Component
+Event = Ecs/Event
+EventId = Ecs/EventId
+Relation = Ecs/Relation
+EventResult = Ecs/EventResult
+Propagation = Ecs/Propagation
+KitEcs = Ecs/KitEcs
+KitEcsSlab = Ecs/KitEcsSlab
+KitEvents = Ecs/KitEvents
+EcsMem = Ecs/EcsMem
+priority_early = Ecs/priority_early
+priority_normal = Ecs/priority_normal
+
+Position = ~/plugins/sim_types/Position
+Velocity = ~/plugins/sim_types/Velocity
+Vec2 = /math/Vec2
+Health = ~/plugins/sim_types/Health
+Armor = ~/plugins/sim_types/Armor
+PhaseShifted = ~/plugins/sim_types/PhaseShifted
+DamageEvent = ~/plugins/sim_types/DamageEvent
+CounterEvent = ~/plugins/sim_types/CounterEvent
+
+public SimHandles = struct {
+    .pos_c: Component Position
+    .vel_c: Component Velocity
+    .hp_c: Component Health
+    .armor_c: Component Armor
+    .phase_c: Component PhaseShifted
+    .dmg_ev: Event DamageEvent
+    .counter_ev: Event CounterEvent
+    .equipped_by: Relation
+    .effect_of: Relation
+}
+
+public registerHandles = fun () -> SimHandles with [KitEcs, /ctrl/Err].
+    SimHandles{
+        .pos_c = Ecs/sdkRegisterComponent Position "sim.Position"
+        .vel_c = Ecs/sdkRegisterComponent Velocity "sim.Velocity"
+        .hp_c = Ecs/sdkRegisterComponent Health "sim.Health"
+        .armor_c = Ecs/sdkRegisterComponent Armor "sim.Armor"
+        .phase_c = Ecs/sdkRegisterComponent PhaseShifted "sim.PhaseShifted"
+        .dmg_ev = Ecs/sdkRegisterEvent DamageEvent "sim.DamageEvent"
+        .counter_ev = Ecs/sdkRegisterEvent CounterEvent "sim.CounterEvent"
+        .equipped_by = Ecs/sdkRegisterRelation "sim.EquippedBy" .multi
+        .effect_of = Ecs/sdkRegisterRelation "sim.EffectOf" .multi
+    }
+
+private g_handles : SimHandles = shared undefined
+private h_hp_id : U32 = shared 0
+private h_counter_ev_id : U32 = shared 0
+
+private syncHandlerIds = fun h: SimHandles -> () with [/mem/Write 'Shared].
+    g_handles <- h
+    h_hp_id <- h.hp_c.id.raw ()
+    h_counter_ev_id <- h.counter_ev.id.raw ()
+
+;;; v1 handler (priority_early): reduces damage by `armor.defense` and fires nested re-entrant `CounterEvent`.
+public armorHandlerV1 : Ecs/SdkHandlerFn Armor DamageEvent = fun _entity, armor, ev.
+    def_val = armor.defense
+    thorns_val = armor.thorns
+    ev.applied_armor <- ev.applied_armor + def_val
+    ev.amount <- if ev.amount > def_val. ev.amount - def_val else 0
+    when thorns_val > 0, ev.attacker_raw != 0.
+        cev = local CounterEvent{ .thorns_damage = thorns_val }
+        c_handle = (Event CounterEvent).fromId (EventId h_counter_ev_id)
+        _ = Ecs/sdkFire c_handle (EntityId ev.attacker_raw) @cev (Propagation.selfOnly ())
+    .continue
+
+;;; v2 hot-reloaded handler (priority_early): doubles armor defense.
+public armorHandlerV2 : Ecs/SdkHandlerFn Armor DamageEvent = fun _entity, armor, ev.
+    def_val = armor.defense * 2
+    ev.applied_armor <- ev.applied_armor + def_val
+    ev.amount <- if ev.amount > def_val. ev.amount - def_val else 0
+    .continue
+
+;;; Tag handler: PhaseShifted vetoes incoming damage.
+public phaseShiftHandler : Ecs/SdkTagHandlerFn DamageEvent = fun _entity, ev.
+    ev.amount <- 0
+    .veto
+
+;;; Nested re-entrant counter-damage handler: reduces attacker HP in place.
+public counterHandler : Ecs/SdkHandlerFn Health CounterEvent = fun _entity, hp, ev.
+    hp.hp <- hp.hp - ev.thorns_damage
+    .continue
+
+public registerHandlersV1 = fun h: SimHandles -> () with [
+    KitEvents
+    /mem/ReadWrite 'Shared
+    /ctrl/Err
+].
+    syncHandlerIds h
+    Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorHandlerV1
+    Ecs/sdkOnTagEvent h.phase_c h.dmg_ev priority_normal phaseShiftHandler
+    Ecs/sdkOnEvent h.hp_c h.counter_ev priority_normal counterHandler
+
+public registerHandlersV2 = fun h: SimHandles -> () with [
+    KitEvents
+    /mem/ReadWrite 'Shared
+    /ctrl/Err
+].
+    syncHandlerIds h
+    Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorHandlerV2
+    Ecs/sdkOnTagEvent h.phase_c h.dmg_ev priority_normal phaseShiftHandler
+    Ecs/sdkOnEvent h.hp_c h.counter_ev priority_normal counterHandler
+
+;;; Initial world population: spawns hero, attacker, and equipped iron plate armor.
+public onInit = fun () -> SimHandles with [
+    KitEcs
+    KitEvents
+    /mem/ReadWrite 'Shared
+    /ctrl/Err
+].
+    h = registerHandles ()
+    registerHandlersV1 h
+
+    when Ecs/sdkEntityCount () == 0.
+        hero = Ecs/sdkSpawn ()
+        Ecs/sdkAdd hero h.pos_c (Position [0.0, 0.0])
+        Ecs/sdkAdd hero h.vel_c [2.0, 1.0]
+        Ecs/sdkAdd hero h.hp_c Health{ .hp = 100, .max_hp = 100 }
+
+        attacker = Ecs/sdkSpawn ()
+        Ecs/sdkAdd attacker h.hp_c Health{ .hp = 50, .max_hp = 50 }
+
+        iron_plate = Ecs/sdkSpawn ()
+        Ecs/sdkAdd iron_plate h.armor_c Armor{ .defense = 4, .thorns = 3 }
+        Ecs/sdkLink iron_plate h.equipped_by hero
+
+        Ecs/sdkFlush ()
+    h
+
+;;; Hot-reload lifecycle: re-bind existing handles and register v2 handlers without duplicating entities.
+public onReloadV2 = fun () -> SimHandles with [
+    KitEcs
+    KitEvents
+    /mem/ReadWrite 'Shared
+    /ctrl/Err
+].
+    h = registerHandles ()
+    registerHandlersV2 h
+    h
+
+;;; v1 tick: `sdkQuery2` integration (`pos += vel * dt`) and `DamageEvent` cascade.
+public onTickV1 = fun h: SimHandles -> ()
+    with [KitEcs, KitEcsSlab, KitEvents, App/KitTime, /mem/ReadWrite EcsMem, /ctrl/Err].
+        dt = App/deltaSeconds ()
+        Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
+            i = local USize 0
+            while i < ents.len.
+                p = Vec2 pos[i]
+                v = vel[i]
+                pos[i] <- Position (p + v * dt)
+                i <- i + 1
+
+        hero_ent = local EntityId.null_entity
+        attacker_ent = local EntityId.null_entity
+        Ecs/sdkQuery1 h.hp_c. fun ents, _hps.
+            i = local USize 0
+            while i < ents.len.
+                e = ents[i]
+                if Ecs/sdkHas e h.pos_c.
+                    hero_ent <- e
+                else
+                    attacker_ent <- e
+                i <- i + 1
+
+        unless hero_ent.isNull ().
+            dmg = local DamageEvent{
+                .attacker_raw = attacker_ent.raw ()
+                .amount = 10
+                .applied_armor = 0
+            }
+            prop = Propagation.cascadeDown2 h.equipped_by h.effect_of
+            res = Ecs/sdkFire h.dmg_ev hero_ent @dmg prop
+            when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
+                hp_ptr.hp <- hp_ptr.hp - dmg.amount
+
+;;; v2 hot-reloaded tick: 2x velocity boost and updated `DamageEvent` cascade.
+public onTickV2 = fun h: SimHandles -> ()
+    with [KitEcs, KitEcsSlab, KitEvents, App/KitTime, /mem/ReadWrite EcsMem, /ctrl/Err].
+        dt = App/deltaSeconds ()
+        Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
+            i = local USize 0
+            while i < ents.len.
+                p = Vec2 pos[i]
+                v = vel[i]
+                pos[i] <- Position (p + v * dt * 2.0)
+                i <- i + 1
+
+        hero_ent = local EntityId.null_entity
+        Ecs/sdkQuery2 h.pos_c h.hp_c. fun ents, _ps, _hps.
+            when ents.len > 0.
+                hero_ent <- ents[0]
+
+        unless hero_ent.isNull ().
+            dmg = local DamageEvent{
+                .attacker_raw = 0
+                .amount = 10
+                .applied_armor = 0
+            }
+            prop = Propagation.cascadeDown2 h.equipped_by h.effect_of
+            res = Ecs/sdkFire h.dmg_ev hero_ent @dmg prop
+            when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
+                hp_ptr.hp <- hp_ptr.hp - dmg.amount
+
+;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle exports (v1)
+
+public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+    syncHandlerIds (registerHandles ())
+
+public mod_wire = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    Ecs/resetSdkHandlers ()
+    registerHandlersV1 (registerHandles ())
+
+public mod_ready = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    when Ecs/sdkEntityCount () == 0.
+        h = g_handles
+        hero = Ecs/sdkSpawn ()
+        Ecs/sdkAdd hero h.pos_c (Position [0.0, 0.0])
+        Ecs/sdkAdd hero h.vel_c [2.0, 1.0]
+        Ecs/sdkAdd hero h.hp_c Health{ .hp = 100, .max_hp = 100 }
+
+        attacker = Ecs/sdkSpawn ()
+        Ecs/sdkAdd attacker h.hp_c Health{ .hp = 50, .max_hp = 50 }
+
+        iron_plate = Ecs/sdkSpawn ()
+        Ecs/sdkAdd iron_plate h.armor_c Armor{ .defense = 4, .thorns = 3 }
+        Ecs/sdkLink iron_plate h.equipped_by hero
+        Ecs/sdkFlush ()
+
+public on_reload = fun () -> () with [/mem/Read 'Shared].
+    ()
+
+public on_unload = fun () -> (). ()
+
+public on_tick = fun _dt: F32 -> ()
+    with [
+        KitEcs
+        KitEcsSlab
+        KitEvents
+        App/KitTime
+        /mem/Read 'Shared
+        /mem/ReadWrite EcsMem
+        /ctrl/Err
+    ].
+        onTickV1 g_handles
+
+public get_gen = fun () -> I32. 101
+
+public probe_health = fun h: Health -> I32. h.hp
+
+public kit_dispatch_event = Ecs/dispatchEvent

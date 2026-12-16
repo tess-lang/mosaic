@@ -1,0 +1,493 @@
+;;; Mosaic Layer 3 `PluginHost` wrapping Layer 2 `/kit/host/WasmHost` with Mosaic's
+;;; 2D `"mosaic.render"` Wasm capability callbacks, native `Render` discharge, and policy presets.
+
+WT = /tess/driver/wasmtime_ffi
+WRT = /tess/driver/wasm_rt
+EvB = /tess/driver/env_builder
+
+KH = /kit/host
+Ecs = /kit/ecs
+AppMod = /kit/app
+Mod = /kit/mod
+Reload = /kit/reload
+Asset = /kit/asset
+Win = /kit/window
+
+Ren = ~/sdk/render
+RenderQueue = Ren/RenderQueue 'C
+QuadCmd = Ren/QuadCmd
+
+private k_i32 : U8 = 0
+private k_f32 : U8 = 2
+
+public default_ecs_initial_pages : U32 = KH/default_ecs_initial_pages
+public default_ecs_max_pages : U32 = KH/default_ecs_max_pages
+
+;;; Build a `/ext/PolicySpec 'C` for gameplay behavior mods (ECS/events/time, denies input and `"mosaic.render"`).
+public gameplayModPolicy = fun () -> /ext/PolicySpec 'C with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /ctrl/Err
+].
+    p = local KH/baseModPolicy ()
+    unwind defer p.deinit ()
+    p.denyCap "mosaic.render" "gameplay mod lacks render capability"
+    p
+
+;;; Build a `/ext/PolicySpec 'C` for gameplay plugins (ECS/events/time + `"kit.input"`, denies `"mosaic.render"`).
+public gameplayPluginPolicy = fun () -> /ext/PolicySpec 'C with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /ctrl/Err
+].
+    p = local KH/inputModPolicy ()
+    unwind defer p.deinit ()
+    p.denyCap "mosaic.render" "gameplay plugin lacks render capability"
+    p
+
+;;; Build a `/ext/PolicySpec 'C` for full app/render plugins (all Layer 2 caps + `"mosaic.render"`).
+public appPluginPolicy = fun () -> /ext/PolicySpec 'C with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /ctrl/Err
+].
+    p = local KH/fullHostPolicy ()
+    unwind defer p.deinit ()
+    p.allowCap "mosaic.render"
+    p
+
+private rqFromEnv = fun env: opt ptr 'C Opaque -> ptr 'C RenderQueue.
+    /unsafe/eraseAction. /refl/bitCast (ptr 'C RenderQueue) (env orelse unreachable)
+
+private argU32 = fun args: opt ptr 'C buffer WT/TessVal, idx: USize -> U32 with [/mem/Read 'C].
+    match args.
+        val a => WRT/asU32 (WRT/fromRawVal (/unsafe/eraseAction a[idx]))
+        null => 0
+
+private argF32 = fun args: opt ptr 'C buffer WT/TessVal, idx: USize -> F32 with [/mem/Read 'C].
+    match args.
+        val a => WRT/asF32 (WRT/fromRawVal (/unsafe/eraseAction a[idx]))
+        null => 0.0
+
+private setRes0 = fun results: opt ptr 'C buffer WT/TessVal, v: WRT/WasmVal -> () with [/mem/Write 'C].
+    when results is val r.
+        /unsafe/eraseAction. do
+            r[0] <- WRT/toRawVal v
+
+private runRenderCb = fun
+    env: opt ptr 'C Opaque
+    err_buf: opt ptr 'C buffer U8
+    err_cap: USize
+    err_len: opt ptr 'C USize
+    body: fun ptr 'C RenderQueue -> () with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ]
+-> Bool with [/mem/ReadWrite 'C, /host/Interop].
+    rq = rqFromEnv env
+    do
+        /c/c_allocator.run. fun ().
+            body rq
+            true
+    where
+        /ctrl/Err => fun e: /ctrl/Error -> Bool. WRT/writeCallbackErr e.msg err_buf err_cap err_len
+
+private cbRenderClearColor : WT/TessHostCallback = fun env, _c, args, _na, _r, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        rq.clear_color <- [argF32 args 0, argF32 args 1, argF32 args 2, argF32 args 3]
+
+private cbRenderCamera : WT/TessHostCallback = fun env, _c, args, _na, _r, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        rq.camera_pos <- [argF32 args 0, argF32 args 1]
+        rq.camera_zoom <- argF32 args 2
+
+private cbRenderSubmitQuadRaw : WT/TessHostCallback = fun env, caller, args, _na, _r, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        sl = KH/readCallerMem0 caller (argU32 args 0) (argU32 args 1)
+        /ctrl/assert 'InvalidArgument (sl.len >= /refl/sizeOf QuadCmd).
+            "mosaic.render/submitQuadRaw slice too small"
+        q = local QuadCmd{}
+        /unsafe/eraseAction. /mem/copyFromBytes @q sl
+        rq.submitQuad q
+
+private cbRenderViewportW : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        setRes0 res (WRT/valU32 rq.viewport[0])
+
+private cbRenderViewportH : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        setRes0 res (WRT/valU32 rq.viewport[1])
+
+private cbRenderAtlasImg : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        setRes0 res (WRT/valU32 rq.atlas_image)
+
+private cbRenderWhiteImg : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        setRes0 res (WRT/valU32 rq.white_image)
+
+private cbRenderDefaultSamp : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
+    runRenderCb env eb ec el. fun rq.
+        setRes0 res (WRT/valU32 rq.default_sampler)
+
+private registerMosaicRenderEnv : KH/ExtraEnvConfigFn = fun env, policy, user_data.
+    when KH/isCapPermitted policy "mosaic.render".
+        empty_k = local [U8 0]
+        ek = empty_k[0 ..< 0]
+        p_cc = local [k_f32, k_f32, k_f32, k_f32]
+        p_cam = local [k_f32, k_f32, k_f32]
+        p_sq = local [k_i32, k_i32]
+        r_i32 = local [k_i32]
+        env.provideFunc "mosaic.render" "setClearColor" p_cc[0 ..< 4] ek cbRenderClearColor user_data
+        env.provideFunc "mosaic.render" "setCamera" p_cam[0 ..< 3] ek cbRenderCamera user_data
+        env.provideFunc "mosaic.render" "submitQuadRaw" p_sq[0 ..< 2] ek cbRenderSubmitQuadRaw user_data
+        env.provideFunc "mosaic.render" "viewportWidth" ek r_i32[0 ..< 1] cbRenderViewportW user_data
+        env.provideFunc "mosaic.render" "viewportHeight" ek r_i32[0 ..< 1] cbRenderViewportH user_data
+        env.provideFunc "mosaic.render" "atlasImage" ek r_i32[0 ..< 1] cbRenderAtlasImg user_data
+        env.provideFunc "mosaic.render" "whiteImage" ek r_i32[0 ..< 1] cbRenderWhiteImg user_data
+        env.provideFunc "mosaic.render" "defaultSampler" ek r_i32[0 ..< 1] cbRenderDefaultSamp user_data
+
+;;; Mosaic Layer 3 plugin host combining `/kit/host/WasmHost` with a 2D `RenderQueue 'C`.
+public PluginHost = newtype struct {
+    .kit_host: KH/WasmHost = KH/WasmHost{}
+    .render: opt ptr 'C RenderQueue = null
+} with
+    ;;; Initialize a `PluginHost` with default 16..1024 Wasm pages for the shared `("kit", "ecs")` memory.
+    init = fun () -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        initWithPages default_ecs_initial_pages default_ecs_max_pages
+
+    ;;; Initialize a `PluginHost` with explicit initial and max Wasm 64 KiB page counts for `("kit", "ecs")`.
+    initWithPages = fun initial_pages: U32, max_pages: U32 -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        kh = local KH/WasmHost.initWithPages initial_pages max_pages
+        unwind defer (kh.deinit () catch ())
+        rq = /mem/create 'C RenderQueue
+        unwind defer do
+            rq.deinit ()
+            /mem/destroy rq
+        rq.* <- RenderQueue.empty
+        rq_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) rq
+        kh.setExtraEnvHook registerMosaicRenderEnv rq_opaque
+        Self{ .kit_host = kh, .render = rq }
+
+    deinit = fun self: ptr $R Self -> ()
+        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+            (@self.kit_host).deinit ()
+            when self.render is val rq.
+                rq.deinit ()
+                /mem/destroy rq
+                self.render <- null
+
+    initReloader = fun self: ptr $R Self, cfg: Reload/GuestReloaderConfig -> ptr 'C (Reload/GuestReloader 'C)
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /time/Clock, /ctrl/Err].
+            (@self.kit_host).initReloader cfg
+
+    initAssetReloader = fun self: ptr $R Self, cfg: Reload/AssetReloaderConfig -> ptr 'C (Reload/AssetReloader 'C)
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /time/Clock, /ctrl/Err].
+            (@self.kit_host).initAssetReloader cfg
+
+    world = fun self: ptr $R Self -> ptr 'C (Ecs/World 'C 'C) with [/mem/Read R, /ctrl/Err].
+        (@self.kit_host).world ()
+
+    app = fun self: ptr $R Self -> ptr 'C (AppMod/App 'C 'C) with [/mem/Read R, /ctrl/Err].
+        (@self.kit_host).app ()
+
+    metaWorld = fun self: ptr $R Self -> ptr 'C Ecs/HostMetaWorld with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).metaWorld ()
+
+    hooks = fun self: ptr $R Self -> ptr 'C (/ext/HookRegistry 'C) with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).hooks ()
+
+    assets = fun self: ptr $R Self -> ptr 'C (Asset/AssetServer 'C) with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).assets ()
+
+    orchestrator = fun self: ptr $R Self -> ptr 'C (Mod/ModOrchestrator 'C) with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).orchestrator ()
+
+    reloader = fun self: ptr $R Self -> ptr 'C (Reload/GuestReloader 'C) with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).reloader ()
+
+    assetReloader = fun self: ptr $R Self -> ptr 'C (Reload/AssetReloader 'C) with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).assetReloader ()
+
+    runtime = fun self: ptr $R Self -> ptr 'C WRT/WasmRuntime with [/mem/Read R, /ctrl/Err].
+        (@self.kit_host).runtime ()
+
+    hookBridge = fun self: ptr $R Self -> ptr 'C EvB/HookHostBridge with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).hookBridge ()
+
+    hostContext = fun self: ptr $R Self -> ptr 'C KH/WasmHostContext with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).hostContext ()
+
+    time = fun self: ptr $R Self -> ptr 'C AppMod/FrameTime with [/mem/Read R, /ctrl/Err].
+        (@self.kit_host).time ()
+
+    input = fun self: ptr $R Self -> ptr 'C Win/InputState with [/mem/Read R, /ctrl/Err].
+        (@self.kit_host).input ()
+
+    renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
+        self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"
+
+    nativeRunner = fun self: ptr $R Self -> ptr 'C KH/NativeHostRunner with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).nativeRunner ()
+
+    ;;; Discharge Mosaic's `Render` effect natively against this host's `RenderQueue 'C`.
+    runNativeRender = fun
+        self: ptr $R Self
+        body: fun () -> $O with [Ren/Render, ...$Rest]
+    -> O with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
+        Ren/runRender (self.renderQueue ()) body
+
+    ;;; Discharge all Layer 2 SDK effects plus Mosaic's `Render` effect natively.
+    runAllNative = fun
+        self: ptr $R Self
+        body: fun () -> $O with [
+            Ecs/KitEcs
+            Ecs/KitEcsSlab
+            Ecs/KitEvents
+            AppMod/KitTime
+            Win/KitInput
+            Ren/Render
+            ...$Rest
+        ]
+    -> O with [
+        /mem/Read R
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+        ...Rest
+    ].
+        (self.nativeRunner ()).runAll. fun ().
+            Ren/runRender (self.renderQueue ()) body
+
+    ensureEcsHeadroom = fun self: ptr $R Self, min_free_bytes: U32 -> ()
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+            (@self.kit_host).ensureEcsHeadroom min_free_bytes
+
+    flush = fun self: ptr $R Self -> ()
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+            (@self.kit_host).flush ()
+
+    setRenderContext = fun
+        self: ptr $R Self
+        atlas_img: U32
+        white_img: U32
+        default_samp: U32
+        viewport_w: U32
+        viewport_h: U32
+    -> () with [/mem/Read R, /mem/ReadWrite 'C, /ctrl/Err].
+        (self.renderQueue ()).setHandles atlas_img white_img default_samp [viewport_w, viewport_h]
+        (self.app ()).setViewport viewport_w viewport_h
+
+    beginFrame = fun self: ptr $R Self, dt: F32, now_ns: I128 -> ()
+        with [/mem/Read R, /mem/ReadWrite 'C, /ctrl/Err].
+            (@self.kit_host).advanceFrame dt now_ns
+            (self.renderQueue ()).clearFrame ()
+
+    registerWasmMod = fun
+        self: ptr $R Self
+        wasm_bytes: ptr $Rw slice U8
+        policy: /ext/PolicySpec 'C
+    -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        (@self.kit_host).registerWasmMod wasm_bytes policy
+
+    registerWasmModWithManifest = fun
+        self: ptr $R Self
+        manifest: Mod/ModManifest 'C
+        wasm_bytes: ptr $Rw slice U8
+        policy: /ext/PolicySpec 'C
+    -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        (@self.kit_host).registerWasmModWithManifest manifest wasm_bytes policy
+
+    registerNativeMod = fun self: ptr $R Self, desc: Mod/NativeExtensionDesc 'C -> Mod/ModHandle
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+            (@self.kit_host).registerNativeMod desc
+
+    bootstrap = fun self: ptr $R Self -> Mod/OrchestratorReport 'C
+        with [
+            /mem/Read R
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).bootstrap ()
+
+    unloadMod = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, cascade: Bool -> USize
+        with [
+            /mem/Read R
+            /mem/Read Rm
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).unloadMod mod_id cascade
+
+    findGuest = fun self: ptr $R Self, mod_id: ptr $Rm slice U8 -> opt ptr 'C (EvB/WasmGuest 'C)
+        with [/mem/Read R, /mem/Read Rm, /mem/Read 'C, /ctrl/Err].
+            (@self.kit_host).findGuest mod_id
+
+    callModVoid = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> ()
+        with [
+            /mem/Read R
+            /mem/Read Rm
+            /mem/Read Re
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).callModVoid mod_id export_name
+
+    callModTick = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, dt: F32 -> ()
+        with [
+            /mem/Read R
+            /mem/Read Rm
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).callModTick mod_id dt
+
+    callModI32 = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> I32
+        with [
+            /mem/Read R
+            /mem/Read Rm
+            /mem/Read Re
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).callModI32 mod_id export_name
+
+    tickAllWasmMods = fun self: ptr $R Self, dt: F32 -> ()
+        with [
+            /mem/Read R
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).tickAllWasmMods dt
+
+    stepAppFrame = fun self: ptr $R Self, dt: F32 -> U32
+        with [
+            /mem/Read R
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (@self.kit_host).stepAppFrame dt
+
+    pollHotReloads = fun
+        self: ptr $R Self
+        events_out: ptr $Re (/mem/ArrayList 'C (Reload/GuestReloadEvent 'C))
+    -> U32 with [
+        /mem/Read R
+        /mem/ReadWrite Re
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /time/Clock
+        Reload/GuestCompiler 'C
+        Reload/ReloadMigrationHook 'C
+        Reload/ShaderPipelineSwapper 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        (@self.kit_host).pollHotReloads events_out
+
+    reloadModNow = fun
+        self: ptr $R Self
+        mod_id: ptr $Rm slice U8
+    -> Reload/GuestReloadEvent 'C with [
+        /mem/Read R
+        /mem/Read Rm
+        /mem/ReadWrite 'Shared
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /time/Clock
+        Reload/GuestCompiler 'C
+        Reload/ReloadMigrationHook 'C
+        Reload/ShaderPipelineSwapper 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        (@self.kit_host).reloadModNow mod_id
+
+    pollAssetReloads = fun
+        self: ptr $R Self
+        events_out: ptr $Re (/mem/ArrayList 'C (Reload/AssetReloadEvent 'C))
+    -> U32 with [
+        /mem/Read R
+        /mem/ReadWrite Re
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /fs/FsRead 'C
+        /time/Clock
+        Reload/AssetCompiler 'C
+        /ctrl/Err
+    ].
+        (@self.kit_host).pollAssetReloads events_out
