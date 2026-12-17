@@ -48,7 +48,7 @@ public ShaderStageFlags = newtype U32 with
     compute = Self 4
     all_graphics = Self 3
 
-    union = fun self: Self, other: Self -> Self.
+    \union = fun self: Self, other: Self -> Self.
         Self (U32 self bor U32 other)
 
     has = fun self: Self, flag: Self -> Bool.
@@ -75,7 +75,7 @@ public BufferUsage = newtype U32 with
     vertex = Self 64
     default_bda = Self 6
 
-    union = fun self: Self, other: Self -> Self.
+    \union = fun self: Self, other: Self -> Self.
         Self (U32 self bor U32 other)
 
     has = fun self: Self, flag: Self -> Bool.
@@ -100,7 +100,7 @@ public MemoryFlags = newtype U32 with
     host_cached = Self 8
     host_visible_coherent = Self 6
 
-    union = fun self: Self, other: Self -> Self.
+    \union = fun self: Self, other: Self -> Self.
         Self (U32 self bor U32 other)
 
     has = fun self: Self, flag: Self -> Bool.
@@ -124,7 +124,7 @@ public ImageUsage = newtype U32 with
     depth_stencil_attachment = Self 32
     default_sampled = Self 22
 
-    union = fun self: Self, other: Self -> Self.
+    \union = fun self: Self, other: Self -> Self.
         Self (U32 self bor U32 other)
 
     has = fun self: Self, flag: Self -> Bool.
