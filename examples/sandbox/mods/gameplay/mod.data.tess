@@ -4,6 +4,6 @@
     .entry = "mods/gameplay/main.tess"
     .deps = []
     .provides = []
-    .requested_caps = ["kit.ecs", "kit.ecs.slab", "kit.events", "kit.time", "kit.input"]
+    .requested_caps = ["grout.ecs", "grout.ecs.slab", "grout.events", "grout.time", "grout.input"]
     .assets = []
 }

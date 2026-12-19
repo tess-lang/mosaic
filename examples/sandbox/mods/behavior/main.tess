@@ -1,21 +1,21 @@
 ;;; Dual-target hot-reloadable behavior mod compiled directly to both native and Wasm32
 ;;; with zero manual `*_wasm.tess` wrapper.
 ;;;
-;;; Capabilities: `[KitEcs, KitEvents]` (no `KitInput` or `Render`).
-;;; Uses Tier-2 `/kit/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
+;;; Capabilities: `[GroutEcs, GroutEvents]` (no `GroutInput` or `Render`).
+;;; Uses Tier-2 `/grout/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
 ;;; `on_reload` / `on_unload`, and Layer 1 re-entrant `HookNext` (`"tess.hook"`).
 ;;;
 ;;; Live hot-reload: press `1` in the sandbox to enable PhaseShift (cyan aura), then
 ;;; change `registerV1 ()` in `mod_wire` below to `registerV2 ()` and save — the hero's
 ;;; aura turns violet-gold immediately while keeping the entire dungeon world intact!
 
-Ecs = /kit/ecs
+Ecs = /grout/ecs
 EntityId = Ecs/EntityId
 Component = Ecs/Component
 ComponentId = Ecs/ComponentId
 EventResult = Ecs/EventResult
-KitEcs = Ecs/KitEcs
-KitEvents = Ecs/KitEvents
+GroutEcs = Ecs/GroutEcs
+GroutEvents = Ecs/GroutEvents
 priority_early = Ecs/priority_early
 priority_normal = Ecs/priority_normal
 priority_late = Ecs/priority_late
@@ -113,7 +113,7 @@ public tileTint : Ecs/SdkHandlerFn ST/Tile ST/GetDisplayTint = fun _entity, tile
     .continue
 
 public registerV1 = fun () -> ST/SandboxHandles
-    with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
         h = ST/registerHandles ()
         syncIds h
         Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorDamageV1
@@ -125,7 +125,7 @@ public registerV1 = fun () -> ST/SandboxHandles
         h
 
 public registerV2 = fun () -> ST/SandboxHandles
-    with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+    with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
         h = ST/registerHandles ()
         syncIds h
         Ecs/sdkOnEvent h.armor_c h.dmg_ev priority_early armorDamageV2
@@ -136,13 +136,13 @@ public registerV2 = fun () -> ST/SandboxHandles
         Ecs/sdkOnEvent h.tile_c h.tint_ev priority_late tileTint
         h
 
-;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle entry points
+;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     h = ST/registerHandles ()
     syncIds h
 
-public mod_wire = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     Ecs/resetSdkHandlers ()
     _ = registerV1 ()
 
@@ -160,4 +160,4 @@ public hook_damage_scale = fun tok: U32, base_dmg: I32 -> I32 with [/ext/HookNex
     inner + 1
 
 ;;; Standard single-line Wasm32 ECS event callback export.
-public kit_dispatch_event = Ecs/dispatchEvent
+public grout_dispatch_event = Ecs/dispatchEvent

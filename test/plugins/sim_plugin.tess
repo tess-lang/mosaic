@@ -1,8 +1,8 @@
 ;;; Dual-target simulation plugin compiled directly to both native and Wasm32
-;;; against Layer 2 `/kit/ecs` and `/kit/app` SDK effects.
+;;; against Layer 2 `/grout/ecs` and `/grout/app` SDK effects.
 
-Ecs = /kit/ecs
-App = /kit/app
+Ecs = /grout/ecs
+App = /grout/app
 
 EntityId = Ecs/EntityId
 Component = Ecs/Component
@@ -11,9 +11,9 @@ EventId = Ecs/EventId
 Relation = Ecs/Relation
 EventResult = Ecs/EventResult
 Propagation = Ecs/Propagation
-KitEcs = Ecs/KitEcs
-KitEcsSlab = Ecs/KitEcsSlab
-KitEvents = Ecs/KitEvents
+GroutEcs = Ecs/GroutEcs
+GroutEcsSlab = Ecs/GroutEcsSlab
+GroutEvents = Ecs/GroutEvents
 EcsMem = Ecs/EcsMem
 priority_early = Ecs/priority_early
 priority_normal = Ecs/priority_normal
@@ -39,7 +39,7 @@ public SimHandles = struct {
     .effect_of: Relation
 }
 
-public registerHandles = fun () -> SimHandles with [KitEcs, /ctrl/Err].
+public registerHandles = fun () -> SimHandles with [GroutEcs, /ctrl/Err].
     SimHandles{
         .pos_c = Ecs/sdkRegisterComponent Position "sim.Position"
         .vel_c = Ecs/sdkRegisterComponent Velocity "sim.Velocity"
@@ -91,7 +91,7 @@ public counterHandler : Ecs/SdkHandlerFn Health CounterEvent = fun _entity, hp, 
     .continue
 
 public registerHandlersV1 = fun h: SimHandles -> () with [
-    KitEvents
+    GroutEvents
     /mem/ReadWrite 'Shared
     /ctrl/Err
 ].
@@ -101,7 +101,7 @@ public registerHandlersV1 = fun h: SimHandles -> () with [
     Ecs/sdkOnEvent h.hp_c h.counter_ev priority_normal counterHandler
 
 public registerHandlersV2 = fun h: SimHandles -> () with [
-    KitEvents
+    GroutEvents
     /mem/ReadWrite 'Shared
     /ctrl/Err
 ].
@@ -112,8 +112,8 @@ public registerHandlersV2 = fun h: SimHandles -> () with [
 
 ;;; Initial world population: spawns hero, attacker, and equipped iron plate armor.
 public onInit = fun () -> SimHandles with [
-    KitEcs
-    KitEvents
+    GroutEcs
+    GroutEvents
     /mem/ReadWrite 'Shared
     /ctrl/Err
 ].
@@ -138,8 +138,8 @@ public onInit = fun () -> SimHandles with [
 
 ;;; Hot-reload lifecycle: re-bind existing handles and register v2 handlers without duplicating entities.
 public onReloadV2 = fun () -> SimHandles with [
-    KitEcs
-    KitEvents
+    GroutEcs
+    GroutEvents
     /mem/ReadWrite 'Shared
     /ctrl/Err
 ].
@@ -149,7 +149,7 @@ public onReloadV2 = fun () -> SimHandles with [
 
 ;;; v1 tick: `sdkQuery2` integration (`pos += vel * dt`) and `DamageEvent` cascade.
 public onTickV1 = fun h: SimHandles -> ()
-    with [KitEcs, KitEcsSlab, KitEvents, App/KitTime, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, GroutEcsSlab, GroutEvents, App/GroutTime, /mem/ReadWrite EcsMem, /ctrl/Err].
         dt = App/deltaSeconds ()
         Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
             i = local USize 0
@@ -184,7 +184,7 @@ public onTickV1 = fun h: SimHandles -> ()
 
 ;;; v2 hot-reloaded tick: 2x velocity boost and updated `DamageEvent` cascade.
 public onTickV2 = fun h: SimHandles -> ()
-    with [KitEcs, KitEcsSlab, KitEvents, App/KitTime, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, GroutEcsSlab, GroutEvents, App/GroutTime, /mem/ReadWrite EcsMem, /ctrl/Err].
         dt = App/deltaSeconds ()
         Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
             i = local USize 0
@@ -210,16 +210,16 @@ public onTickV2 = fun h: SimHandles -> ()
             when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
                 hp_ptr.hp <- hp_ptr.hp - dmg.amount
 
-;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle exports (v1)
+;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle exports (v1)
 
-public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     syncHandlerIds (registerHandles ())
 
-public mod_wire = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     Ecs/resetSdkHandlers ()
     registerHandlersV1 (registerHandles ())
 
-public mod_ready = fun () -> () with [KitEcs, KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_ready = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     when Ecs/sdkEntityCount () == 0.
         h = g_handles
         hero = Ecs/sdkSpawn ()
@@ -242,10 +242,10 @@ public on_unload = fun () -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [
-        KitEcs
-        KitEcsSlab
-        KitEvents
-        App/KitTime
+        GroutEcs
+        GroutEcsSlab
+        GroutEvents
+        App/GroutTime
         /mem/Read 'Shared
         /mem/ReadWrite EcsMem
         /ctrl/Err
@@ -256,4 +256,4 @@ public get_gen = fun () -> I32. 101
 
 public probe_health = fun h: Health -> I32. h.hp
 
-public kit_dispatch_event = Ecs/dispatchEvent
+public grout_dispatch_event = Ecs/dispatchEvent

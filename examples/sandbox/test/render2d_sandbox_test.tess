@@ -10,9 +10,9 @@ Atlas = /mosaic/render2d/atlas
 Cam = /mosaic/render2d/camera
 R2D = /mosaic/render2d/batch
 R2DShader = /mosaic/render2d/shader
-Asset = /kit/asset
-Ecs = /kit/ecs
-Win = /kit/window
+Asset = /grout/asset
+Ecs = /grout/ecs
+Win = /grout/window
 PH = /mosaic/plugin/host
 Ren = /mosaic/sdk/render
 GP = ~/mods/gameplay/main
@@ -20,7 +20,7 @@ BM = ~/mods/behavior/main
 RP = ~/mods/render/main
 ST = ~/types
 AtlasGen = ~/atlas_gen
-Reload = /kit/reload
+Reload = /grout/reload
 
 private resolveOut = fun rel_from_mosaic: ptr 'Constant slice U8 -> /mem/ArrayList 'C U8
     with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
@@ -285,7 +285,7 @@ private driveScriptedInput = fun inp: ptr 'C Win/InputState, step: U32 -> () wit
     ;; step 3: fire arcane bolt projectile right
     inp.setKey Win/key_space (step == 3)
 
-private inspectSandboxWorld = fun w: ptr 'C (/kit/ecs/World 'C 'C) -> struct {
+private inspectSandboxWorld = fun w: ptr 'C (/grout/ecs/World 'C 'C) -> struct {
     .entities: U32
     .hero_x: I32
     .hero_y: I32
@@ -351,7 +351,7 @@ test sandbox_wasm_vs_native_parity = fun () -> ()
                     rp_wb = /fs/readFile 'C (rp_w.slice ())
                     defer /mem/free rp_wb
 
-                    ;; Run A: 3 capability-isolated Wasm32 mods orchestrated via `/kit/mod` + `EnvBuilder`
+                    ;; Run A: 3 capability-isolated Wasm32 mods orchestrated via `/grout/mod` + `EnvBuilder`
                     ;; Register behavior & render BEFORE gameplay to verify Tier-1 DAG topo sort!
                     whost = local PH/PluginHost.init ()
                     defer (whost.deinit () catch ())

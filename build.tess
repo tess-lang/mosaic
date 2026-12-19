@@ -46,21 +46,21 @@ private buildVma = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Native
     ctx.runChecked @car "failed to archive libvma.a"
 
 private buildGlfw = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
-    kit_lib = local ctx.path "../kit/tess-out/lib/libglfw.a"
-    defer kit_lib.deinit ()
-    when /fs/exists R (kit_lib.slice ()). return
+    grout_lib = local ctx.path "../grout/tess-out/lib/libglfw.a"
+    defer grout_lib.deinit ()
+    when /fs/exists R (grout_lib.slice ()). return
 
-    ctx.log "Building vendored GLFW 3.4 via kit/build.tess -> kit/tess-out/lib/libglfw.a"
-    kit_man = local ctx.path "../kit/package.tess"
-    defer kit_man.deinit ()
+    ctx.log "Building vendored GLFW 3.4 via grout/build.tess -> grout/tess-out/lib/libglfw.a"
+    grout_man = local ctx.path "../grout/package.tess"
+    defer grout_man.deinit ()
     cmd = local ctx.tessCmd ()
     defer cmd.deinit ()
     cmd.arg "build"
     cmd.arg "--manifest"
-    cmd.arg (kit_man.slice ())
+    cmd.arg (grout_man.slice ())
     ctx.addStdlibFlag @cmd
     cmd.arg "glfw"
-    ctx.runChecked @cmd "failed to build vendored GLFW 3.4 from kit"
+    ctx.runChecked @cmd "failed to build vendored GLFW 3.4 from grout"
 
 private buildWasmtime = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     wt_manifest = local ctx.path "../tess/deps/wasmtime/Cargo.toml"
@@ -156,13 +156,13 @@ private buildPlugins = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Na
     defer d_st.deinit ()
     d_sbt = local ctx.path "examples/sandbox/types.tess"
     defer d_sbt.deinit ()
-    d_ev = local ctx.path "../kit/src/ecs/sdk_events.tess"
+    d_ev = local ctx.path "../grout/src/ecs/sdk_events.tess"
     defer d_ev.deinit ()
-    d_wd = local ctx.path "../kit/src/ecs/sdk.tess"
+    d_wd = local ctx.path "../grout/src/ecs/sdk.tess"
     defer d_wd.deinit ()
     d_rn = local ctx.path "src/sdk/render.tess"
     defer d_rn.deinit ()
-    d_tm = local ctx.path "../kit/src/app/time.tess"
+    d_tm = local ctx.path "../grout/src/app/time.tess"
     defer d_tm.deinit ()
 
     i = local USize 0
@@ -280,7 +280,7 @@ private regenBindings = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/N
     c2.arg (vma_out.slice ())
     ctx.runChecked @c2 "failed to generate vma.tess"
 
-    ;; Vulkan & VMA bindings (GLFW lives in `/kit/window` and Wasmtime in `/tess/driver/wasmtime_ffi`)
+    ;; Vulkan & VMA bindings (GLFW lives in `/grout/window` and Wasmtime in `/tess/driver/wasmtime_ffi`)
 
 private runTests = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     ;; Run engine test suite (`mosaic/test/`)

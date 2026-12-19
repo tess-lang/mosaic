@@ -41,23 +41,23 @@ public render2d_shader = shader [/attr/target .spirv64].
         vi = vertex_index
         cx: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else 0.0
         cy: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else 0.0
-        corner = /gpu/vec2 cx cy
+        corner = /math/vec2 cx cy
 
-        origin = /gpu/vec2 inst.pos_size[0] inst.pos_size[1]
-        size = /gpu/vec2 inst.pos_size[2] inst.pos_size[3]
+        origin = /math/vec2 inst.pos_size[0] inst.pos_size[1]
+        size = /math/vec2 inst.pos_size[2] inst.pos_size[3]
         local_p = (corner - 0.5) * size
 
         c = /math/cos inst.rot
         s = /math/sin inst.rot
-        rot_p = /gpu/vec2 (local_p[0] * c - local_p[1] * s) (local_p[0] * s + local_p[1] * c)
+        rot_p = /math/vec2 (local_p[0] * c - local_p[1] * s) (local_p[0] * s + local_p[1] * c)
         world_p = origin + size * 0.5 + rot_p
         ndc = (world_p - cam.center) / cam.half_extent
 
-        uv0 = /gpu/vec2 inst.uv_rect[0] inst.uv_rect[1]
-        uv1 = /gpu/vec2 inst.uv_rect[2] inst.uv_rect[3]
+        uv0 = /math/vec2 inst.uv_rect[0] inst.uv_rect[1]
+        uv1 = /math/vec2 inst.uv_rect[2] inst.uv_rect[3]
         uv = uv0 + (uv1 - uv0) * corner
 
-        position <- /gpu/vec4 ndc[0] ndc[1] 0.0 1.0
+        position <- /math/vec4 ndc[0] ndc[1] 0.0 1.0
         vs_color <- inst.color
         vs_uv <- uv
         vs_img <- inst.img.index ()
@@ -74,4 +74,4 @@ public render2d_shader = shader [/attr/target .spirv64].
         samp: /gpu/Sampler = global_samplers[fs_samp]
         tex = /gpu/sample2d img samp fs_uv
         a = tex[3] * fs_color[3]
-        out_color <- /gpu/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
+        out_color <- /math/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a

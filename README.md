@@ -1,18 +1,18 @@
 # Mosaic
 
-Mosaic is a Vulkan 1.3 + Wasmtime + ECS 2D/3D engine written in Tess (Layer 3 on top of `tess/` and `kit/`).
+Mosaic is a Vulkan 1.3 + Wasmtime + ECS 2D/3D engine written in Tess (Layer 3 on top of `tess/` and `grout/`).
 
 ## Highlights
 
-- **Bindless Vulkan 1.3 + VMA** (`src/gpu/`, `src/render2d/`): dynamic rendering, buffer device address (BDA), single descriptor set for images/samplers, inline `shader [/attr/target .spirv64].` shaders, and a `/kit/gfx` backend with atomic shader hot-swap & rollback.
-- **Multi-World Archetypal ECS** (`/kit/ecs`): zero-copy shared `'Ecs` linear memory across the native host and sandboxed Wasm32 mods, relational event cascades, singleton `Resource`s, and `/refl` live schema migration.
-- **Capability-Isolated Wasm32 & Native Mods** (`src/plugin/host.tess`, `src/sdk/render.tess`): Layer 3 `PluginHost` wraps Layer 2 `/kit/host/WasmHost` and attaches Mosaic's `"mosaic.render"` 2D quad capability, while mods import portable `/kit/ecs`, `/kit/app`, and `/kit/window` effects compiled directly to both Wasm32 and native with zero manual wrapper boilerplate, orchestrated via `/kit/mod` and live-recompiled in-process via `/kit/host/EmbedCompiler` + `/kit/reload/GuestReloader`.
-- **Declarative `.asset.tess` / `.tesspack`** (`/kit/asset`, `/kit/reload/AssetReloader`): zero-copy typed config and sprite-atlas assets with live in-process hot-reload.
-- **Hot-Reloadable Native `.so` Render Passes** (`src/render2d/hot_pass.tess`): `--emit=sharedlib` passes loaded via `/kit/reload/NativeReloader` with `export_state` → `on_reload` state handoff and compile-error rollback.
+- **Bindless Vulkan 1.3 + VMA** (`src/gpu/`, `src/render2d/`): dynamic rendering, buffer device address (BDA), single descriptor set for images/samplers, inline `shader [/attr/target .spirv64].` shaders, and a `/grout/gfx` backend with atomic shader hot-swap & rollback.
+- **Multi-World Archetypal ECS** (`/grout/ecs`): zero-copy shared `'Ecs` linear memory across the native host and sandboxed Wasm32 mods, relational event cascades, singleton `Resource`s, and `/refl` live schema migration.
+- **Capability-Isolated Wasm32 & Native Mods** (`src/plugin/host.tess`, `src/sdk/render.tess`): Layer 3 `PluginHost` wraps Layer 2 `/grout/host/WasmHost` and attaches Mosaic's `"mosaic.render"` 2D quad capability, while mods import portable `/grout/ecs`, `/grout/app`, and `/grout/window` effects compiled directly to both Wasm32 and native with zero manual wrapper boilerplate, orchestrated via `/grout/mod` and live-recompiled in-process via `/grout/host/EmbedCompiler` + `/grout/reload/GuestReloader`.
+- **Declarative `.asset.tess` / `.tesspack`** (`/grout/asset`, `/grout/reload/AssetReloader`): zero-copy typed config and sprite-atlas assets with live in-process hot-reload.
+- **Hot-Reloadable Native `.so` Render Passes** (`src/render2d/hot_pass.tess`): `--emit=sharedlib` passes loaded via `/grout/reload/NativeReloader` with `export_state` → `on_reload` state handoff and compile-error rollback.
 
 ## Quick Start
 
-All commands below assume you are inside `mosaic/` with sibling `../tess` and `../kit` checkouts and `tess` installed via `tessup`:
+All commands below assume you are inside `mosaic/` with sibling `../tess` and `../grout` checkouts and `tess` installed via `tessup`:
 
 ```sh
 # List all build steps
@@ -49,15 +49,15 @@ mosaic/
 ├── build.tess                    # Build DAG (deps, shaders, assets, plugins, test, demo, sandbox)
 ├── src/                          # Engine modules (no game-specific code)
 │   ├── api.tess, client.tess, frame.tess, window.tess, lib.tess
-│   ├── gpu/                      # Vulkan 1.3 + VMA bindless layer & /kit/gfx backend
-│   ├── plugin/                   # PluginHost wrapping /kit/host/WasmHost with "mosaic.render"
+│   ├── gpu/                      # Vulkan 1.3 + VMA bindless layer & /grout/gfx backend
+│   ├── plugin/                   # PluginHost wrapping /grout/host/WasmHost with "mosaic.render"
 │   ├── render2d/                 # Renderer2D, Camera2D, SpriteAtlas, HotRenderPass, inline shader
 │   └── sdk/                      # Mosaic 2D Render ABI effect ("mosaic.render") + RenderQueue
 ├── test/                         # Engine unit & integration tests + test fixtures (suite.tess)
 └── examples/
     ├── demo.tess                 # Minimal single-file Vulkan 1.3 bindless + inline SPIR-V demo
     └── sandbox/                  # Self-contained 2D dungeon sandbox package
-        ├── package.tess          # Depends on mosaic, kit, tess
+        ├── package.tess          # Depends on mosaic, grout, tess
         ├── main.tess             # Host binary (no Vulkan/GLFW/Wasmtime FFI imports)
         ├── types.tess            # Shared portable ECS components, events, relations, config schema
         ├── atlas_gen.tess        # Procedural 128x128 roguelike pixel-art tileset generator

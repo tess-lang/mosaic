@@ -1,6 +1,6 @@
 ;;; Standalone `--emit=sharedlib` hot-reloadable native `.so` HUD overlay pass for Mosaic.
 ;;;
-;;; Loaded automatically by `examples/sandbox/main.tess` via `/kit/reload/NativeReloader`
+;;; Loaded automatically by `examples/sandbox/main.tess` via `/grout/reload/NativeReloader`
 ;;; (press `O` at runtime to toggle, or pass `--no-overlay` to disable).
 ;;;
 ;;; Live hot-reload: try editing `accent_r`/`accent_g`/`accent_b` below and saving while

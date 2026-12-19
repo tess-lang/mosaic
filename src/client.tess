@@ -1,8 +1,8 @@
-;;; Main entry point for realtime Mosaic clients: manages `/kit/window/GlfwRuntime` (vendored GLFW 3.4),
+;;; Main entry point for realtime Mosaic clients: manages `/grout/window/GlfwRuntime` (vendored GLFW 3.4),
 ;;; Vulkan Instance, Device, Gpu, primary Window/SwapChain, and per-frame CommandBuffers in strict
 ;;; dependency order.
 
-KW = /kit/window
+KW = /grout/window
 
 public Client = newtype struct {
     .inst: opt ptr 'C ~/gpu/inst/Instance = null

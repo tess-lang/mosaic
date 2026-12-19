@@ -7,6 +7,6 @@
     .mod = "mod.data.tess"
     .deps = {
         .mosaic = "../../../.."
-        .kit = "../../../../../kit"
+        .grout = "../../../../../grout"
     }
 }

@@ -2,8 +2,8 @@
 ;;; acquire/present loop (via `mw.withFrame` / `cmd.withRendering` / `cmd.withPipeline`),
 ;;; and mid-session `SwapChain` recreation on both X11 and Wayland with 0 validation errors.
 
-KW = /kit/window
-GF = /kit/window/glfw_ffi
+KW = /grout/window
+GF = /grout/window/glfw_ffi
 Vertex = ~/shaders/min_types/Vertex
 DynamicData = ~/shaders/min_types/DynamicData
 PushConstants = ~/shaders/min_types/PushConstants

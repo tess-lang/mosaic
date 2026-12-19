@@ -2,13 +2,13 @@
 ;;;
 ;;; - No Vulkan, VMA, GLFW, or Wasmtime FFI imports.
 ;;; - Loads declarative assets (`assets/sandbox_config.asset.tess`, `assets/sandbox_atlas.asset.tess`)
-;;;   from `sandbox.tesspack` via `/kit/asset/AssetServer` and hot-reloads edits in-process via
-;;;   `/kit/reload/AssetReloader` + `/kit/host/EmbedCompiler`.
+;;;   from `sandbox.tesspack` via `/grout/asset/AssetServer` and hot-reloads edits in-process via
+;;;   `/grout/reload/AssetReloader` + `/grout/host/EmbedCompiler`.
 ;;; - Defaults to hot-reloadable Wasm32 mod mode: 3 capability-isolated `effect [/attr/abi]` mods
-;;;   (`mods/gameplay`, `mods/behavior`, `mods/render`) orchestrated via `/kit/mod` and live-recompiled
-;;;   in-process via `/kit/host/EmbedCompiler` + `/kit/reload/GuestReloader`.
+;;;   (`mods/gameplay`, `mods/behavior`, `mods/render`) orchestrated via `/grout/mod` and live-recompiled
+;;;   in-process via `/grout/host/EmbedCompiler` + `/grout/reload/GuestReloader`.
 ;;; - Loads the standalone `--emit=sharedlib` native `.so` HUD overlay pass (`overlay_pass.tess`)
-;;;   by default via `/kit/reload/NativeReloader`.
+;;;   by default via `/grout/reload/NativeReloader`.
 ;;;
 ;;; CLI flags:
 ;;;   --native      Run the exact same 3 mod files compiled natively via `PluginHost.runAllNative`
@@ -32,11 +32,11 @@ PH = /mosaic/plugin/host
 R2D = /mosaic/render2d/batch
 R2DShader = /mosaic/render2d/shader
 HotPass = /mosaic/render2d/hot_pass
-Ecs = /kit/ecs
-Win = /kit/window
-KH = /kit/host
-Reload = /kit/reload
-Asset = /kit/asset
+Ecs = /grout/ecs
+Win = /grout/window
+KH = /grout/host
+Reload = /grout/reload
+Asset = /grout/asset
 GP = ~/mods/gameplay/main
 BM = ~/mods/behavior/main
 RP = ~/mods/render/main
@@ -154,7 +154,7 @@ private runSandbox = fun () -> () with [
     else
         "../"
 
-    std_root = local joinPrefix repo_prefix "tess/std"
+    std_root = local joinPrefix repo_prefix "base"
     defer std_root.deinit ()
     tess_bin = local joinPrefix repo_prefix "tess/tess-out/bin/tess"
     defer tess_bin.deinit ()
@@ -304,7 +304,7 @@ private runSandbox = fun () -> () with [
             rel.watchMod "mosaic.sandbox.behavior" (bm_src.slice ()) deps_arr[0 ..< 1]
             rel.watchMod "mosaic.sandbox.render" (rp_src.slice ()) deps_arr[0 ..< 1]
 
-        /io/println "[sandbox] booted 3 isolated Wasm32 mods via /kit/mod + EnvBuilder"
+        /io/println "[sandbox] booted 3 isolated Wasm32 mods via /grout/mod + EnvBuilder"
 
     overlay_pass = local HotPass/HotRenderPass.init "overlay_pass" (tess_bin.slice ()) (std_root.slice ()) Reload/NativeReloaderConfig{
         .poll_interval = /time/Duration.fromMs 400
@@ -377,7 +377,7 @@ private runSandbox = fun () -> () with [
 
         now_t = /time/now ()
 
-        ;; Poll watched `.asset.tess` files via Layer 2 `/kit/reload/AssetReloader`.
+        ;; Poll watched `.asset.tess` files via Layer 2 `/grout/reload/AssetReloader`.
         unless no_watch.
             _ = inproc.runAssetCompiler. fun ().
                 host.pollAssetReloads @asset_evs

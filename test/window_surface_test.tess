@@ -1,7 +1,7 @@
 ;;; Two-phase `Window` creation, live `VkSurfaceKHR`, present-capable `Device`,
 ;;; `SwapChain` initialization, window state helpers, and teardown with 0 validation errors.
 
-KW = /kit/window
+KW = /grout/window
 
 test window_two_phase_init_and_swapchain = fun () -> () with [
     /mem/ReadWrite 'C
@@ -30,7 +30,7 @@ test window_two_phase_init_and_swapchain = fun () -> () with [
             win_finalized = local false
             defer (when not win_finalized. win.destroyPreinit @inst)
 
-            /ctrl/assert 'AssertionFailed (win.kit_win.handle != null and win.surface != null). "Window.beginPreinit returned null handle or surface"
+            /ctrl/assert 'AssertionFailed (win.grout_win.handle != null and win.surface != null). "Window.beginPreinit returned null handle or surface"
             /ctrl/assert 'AssertionFailed (not win.shouldClose ()). "fresh window should not report shouldClose"
             win.setShouldClose true
             /ctrl/assert 'AssertionFailed (win.shouldClose ()). "setShouldClose(true) did not take effect"

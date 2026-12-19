@@ -6,7 +6,7 @@
     .target = "native"
     .deps = {
         .mosaic = ".."
-        .kit = "../../kit"
+        .grout = "../../grout"
         .tess = "../../tess"
     }
     .c_headers = [
@@ -24,7 +24,7 @@
     ]
     .lib_dirs = [
         "../tess-out"
-        "../../kit/tess-out/lib"
+        "../../grout/tess-out/lib"
     ]
     .libs = [
         "vma"

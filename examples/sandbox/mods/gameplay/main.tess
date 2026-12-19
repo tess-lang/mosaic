@@ -1,21 +1,21 @@
 ;;; Dual-target gameplay & archetypal batch systems mod compiled directly to both
 ;;; native and Wasm32 with zero manual `*_wasm.tess` wrapper.
 ;;;
-;;; Capabilities: `[KitEcs, KitEcsSlab, KitEvents, KitTime, KitInput]` (no `Render`).
-;;; Implements Tier-2 `/kit/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
+;;; Capabilities: `[GroutEcs, GroutEcsSlab, GroutEvents, GroutTime, GroutInput]` (no `Render`).
+;;; Implements Tier-2 `/grout/mod` lifecycle (`mod_declare` -> `mod_wire` -> `mod_ready`),
 ;;; portable `SandboxStats` `Resource` singleton, and zero-copy `EcsMem` batch queries.
 ;;;
 ;;; Live hot-reload: edit and save this file while `mosaic_sandbox` is running
 ;;; (e.g., tweak projectile speed/color or enemy AI timer) and watch the Wasm32 mod swap live!
 
-Ecs = /kit/ecs
-App = /kit/app
-Win = /kit/window
+Ecs = /grout/ecs
+App = /grout/app
+Win = /grout/window
 EntityId = Ecs/EntityId
 Propagation = Ecs/Propagation
-KitEcs = Ecs/KitEcs
-KitEcsSlab = Ecs/KitEcsSlab
-KitEvents = Ecs/KitEvents
+GroutEcs = Ecs/GroutEcs
+GroutEcsSlab = Ecs/GroutEcsSlab
+GroutEvents = Ecs/GroutEvents
 EcsMem = Ecs/EcsMem
 Vec2 = /math/Vec2
 Vec2i = /math/IVec2
@@ -31,7 +31,7 @@ private spawnSpark = fun
     vel: Vec2
     rgb: /math/Vec3
     life: F32
--> () with [KitEcs, /ctrl/Err].
+-> () with [GroutEcs, /ctrl/Err].
     p = Ecs/sdkSpawn ()
     Ecs/sdkAdd p h.pos_c pos
     Ecs/sdkAdd p h.vel_c vel
@@ -53,7 +53,7 @@ private spawnBurst = fun
     h: ST/SandboxHandles
     pos: Vec2
     rgb: /math/Vec3
--> () with [KitEcs, /ctrl/Err].
+-> () with [GroutEcs, /ctrl/Err].
     spawnSpark h pos [2.2, -1.4] rgb 0.45
     spawnSpark h pos [-2.1, -1.6] rgb 0.45
     spawnSpark h pos [1.8, 1.9] rgb 0.40
@@ -78,7 +78,7 @@ private tileKindAt = fun g: Vec2i -> U32.
 private findTileEntity = fun
     h: ST/SandboxHandles
     g: Vec2i
--> struct { .ent: EntityId, .kind: U32 } with [KitEcs, KitEcsSlab, /mem/Read EcsMem].
+-> struct { .ent: EntityId, .kind: U32 } with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem].
     found = local EntityId.null_entity
     fkind = local ST/tile_wall
     Ecs/sdkQuery1 h.tile_c. fun ents, tiles.
@@ -95,7 +95,7 @@ private findActorAt = fun
     h: ST/SandboxHandles
     g: Vec2i
     ignore: EntityId
--> EntityId with [KitEcs, KitEcsSlab, /mem/Read EcsMem].
+-> EntityId with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem].
     found = local EntityId.null_entity
     Ecs/sdkQuery2 h.grid_c h.actor_c. fun ents, gpos, _acts.
         i = local USize 0
@@ -108,8 +108,8 @@ private findActorAt = fun
     found
 
 private findHero = fun h: ST/SandboxHandles -> EntityId with [
-    KitEcs
-    KitEcsSlab
+    GroutEcs
+    GroutEcsSlab
     /mem/Read EcsMem
 ].
     found = local EntityId.null_entity
@@ -130,7 +130,7 @@ private spawnActor = fun
     hp: I32
     atk: I32
     tile_ent: EntityId
--> EntityId with [KitEcs, /ctrl/Err].
+-> EntityId with [GroutEcs, /ctrl/Err].
     e = Ecs/sdkSpawn ()
     Ecs/sdkAdd e h.grid_c g
     Ecs/sdkAdd e h.pos_c [/refl/convert g[0], /refl/convert g[1]]
@@ -158,7 +158,7 @@ private applyDamageCascade = fun
     attacker: EntityId
     defender: EntityId
     base_amount: I32
--> () with [KitEcs, KitEcsSlab, KitEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+-> () with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
     ev = local ST/BeforeApplyDamage{
         .attacker_raw = attacker.raw ()
         .amount = base_amount
@@ -192,7 +192,7 @@ private tryStepActor = fun
     h: ST/SandboxHandles
     actor: EntityId
     delta: Vec2i
--> Bool with [KitEcs, KitEcsSlab, KitEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+-> Bool with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
     gp_ptr = Ecs/sdkGet actor h.grid_c orelse return false
     act_ptr = Ecs/sdkGet actor h.actor_c orelse return false
     act_ptr.facing <- delta
@@ -242,7 +242,7 @@ private toggleHeroStatus = fun
     hero: EntityId
     status_kind: U32
     power: I32
--> () with [KitEcs, KitEcsSlab, /mem/Read EcsMem, /ctrl/Err].
+-> () with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem, /ctrl/Err].
     existing = local EntityId.null_entity
     Ecs/sdkQuery1 h.status_c. fun ents, stats.
         i = local USize 0
@@ -265,7 +265,7 @@ private toggleHeroStatus = fun
 
 ;;; Populate the initial 20x14 dungeon world, hero + iron plate armor, monsters, and `SandboxStats` resource.
 public onInit = fun () -> ST/SandboxHandles
-    with [KitEcs, KitEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
         h = ST/registerHandles ()
         g_handles <- h
 
@@ -324,11 +324,11 @@ public onInit = fun () -> ST/SandboxHandles
 ;;; Per-frame gameplay update: input handling, movement/combat cascades, and batch ECS simulation.
 public onTickWith = fun h: ST/SandboxHandles -> ()
     with [
-        KitEcs
-        KitEcsSlab
-        KitEvents
-        App/KitTime
-        Win/KitInput
+        GroutEcs
+        GroutEcsSlab
+        GroutEvents
+        App/GroutTime
+        Win/GroutInput
         /mem/ReadWrite EcsMem
         /ctrl/Err
     ].
@@ -499,30 +499,30 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
             .enemy_count = enemies
         }
 
-;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle entry points
+;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
 public mod_wire = fun () -> () with [/mem/Read 'Shared].
     ()
 
 public mod_ready = fun () -> ()
-    with [KitEcs, KitEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
         _ = onInit ()
 
-public on_reload = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public on_reload = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
 public on_unload = fun () -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [
-        KitEcs
-        KitEcsSlab
-        KitEvents
-        App/KitTime
-        Win/KitInput
+        GroutEcs
+        GroutEcsSlab
+        GroutEvents
+        App/GroutTime
+        Win/GroutInput
         /mem/Read 'Shared
         /mem/ReadWrite EcsMem
         /ctrl/Err

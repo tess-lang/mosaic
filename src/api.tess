@@ -1,6 +1,6 @@
-;;; Engine versioning and top-level configuration types bridged directly to Layer 2 `/kit`.
+;;; Engine versioning and top-level configuration types bridged directly to Layer 2 `/grout`.
 
-public SemVer = /kit/mod/SemVer
+public SemVer = /grout/mod/SemVer
 
 public semver_none = SemVer{}
 
@@ -12,18 +12,18 @@ public engine_name = "mosaic_vk"
 public vkSemanticVersion = fun v: SemVer -> U32.
     ~/ffi/vk/makeApiVersion 0 (U32 v.major) (U32 v.minor) (U32 v.patch)
 
-public WindowFlags = /kit/window/WindowFlags
+public WindowFlags = /grout/window/WindowFlags
 
 public default_window_flags = WindowFlags{
     .focused = false
     .visible = false
 }
 
-public WindowStrings = /kit/window/WindowStrings
+public WindowStrings = /grout/window/WindowStrings
 
 public default_window_strings = WindowStrings{}
 
-public WindowConfig = /kit/window/WindowConfig
+public WindowConfig = /grout/window/WindowConfig
 
 public default_window_config = WindowConfig{
     .title = "untitled window"

@@ -1,15 +1,20 @@
 ;;; Hot-reloaded v2 variant of `sim_plugin.tess` (2x velocity + 2x armor defense).
 
-Ecs = /kit/ecs
-App = /kit/app
+Ecs = /grout/ecs
+App = /grout/app
 Sim = ~/plugins/sim_plugin
 
 private g_handles : Sim/SimHandles = shared undefined
 
-public mod_declare = fun () -> () with [Ecs/KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [Ecs/GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- Sim/registerHandles ()
 
-public mod_wire = fun () -> () with [Ecs/KitEcs, Ecs/KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun () -> () with [
+    Ecs/GroutEcs
+    Ecs/GroutEvents
+    /mem/ReadWrite 'Shared
+    /ctrl/Err
+].
     Ecs/resetSdkHandlers ()
     g_handles <- Sim/onReloadV2 ()
 
@@ -23,10 +28,10 @@ public on_unload = fun () -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [
-        Ecs/KitEcs
-        Ecs/KitEcsSlab
-        Ecs/KitEvents
-        App/KitTime
+        Ecs/GroutEcs
+        Ecs/GroutEcsSlab
+        Ecs/GroutEvents
+        App/GroutTime
         /mem/Read 'Shared
         /mem/ReadWrite Ecs/EcsMem
         /ctrl/Err
@@ -35,4 +40,4 @@ public on_tick = fun _dt: F32 -> ()
 
 public get_gen = fun () -> I32. 202
 
-public kit_dispatch_event = Ecs/dispatchEvent
+public grout_dispatch_event = Ecs/dispatchEvent

@@ -149,11 +149,11 @@ public SpriteAtlas = fun RM: Region -> Type.
                 self.by_hash.put h idx
                 i <- i + 1
 
-        ;;; Load sprite atlas metadata zero-copy from `/kit/asset/AssetServer` and upload raw RGBA pixels to Vulkan.
+        ;;; Load sprite atlas metadata zero-copy from `/grout/asset/AssetServer` and upload raw RGBA pixels to Vulkan.
         loadFromAssetServerRgba = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             cmd: ptr $RC ~/gpu/cmd/CommandBuffer
-            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            assets: ptr $RS (/grout/asset/AssetServer $RA)
             manifest_path: ptr $RP slice U8
             width: U32
             height: U32
@@ -188,11 +188,11 @@ public SpriteAtlas = fun RM: Region -> Type.
                 .owned op => out.loadManifestFromAssetPtr width height op
             out
 
-        ;;; Load sprite atlas metadata zero-copy from `/kit/asset/AssetServer` and decode TGA bytes onto Vulkan.
+        ;;; Load sprite atlas metadata zero-copy from `/grout/asset/AssetServer` and decode TGA bytes onto Vulkan.
         loadFromAssetServerTga = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             cmd: ptr $RC ~/gpu/cmd/CommandBuffer
-            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            assets: ptr $RS (/grout/asset/AssetServer $RA)
             manifest_path: ptr $RP slice U8
             tga_bytes: ptr $RT slice U8
         -> Self with [

@@ -1,19 +1,19 @@
 ;;; Dual-target 2D render plugin compiled directly to both native and Wasm32
 ;;; with zero manual `*_wasm.tess` wrapper.
 ;;;
-;;; Capabilities: `[KitEcs, KitEcsSlab, KitEvents, KitTime, Render]`.
+;;; Capabilities: `[GroutEcs, GroutEcsSlab, GroutEvents, GroutTime, Render]`.
 ;;; Queries `EcsMem` zero-copy across tiles, sprites, health bars, and particles,
 ;;; fires `GetDisplayTint` cascades, smoothly tracks the hero, and submits `QuadCmd`s.
 ;;;
 ;;; Live hot-reload: edit and save this file while `mosaic_sandbox` is running
 ;;; (e.g., tweak `R/setClearColor` or health-bar colors) to hot-swap the renderer mod live!
 
-Ecs = /kit/ecs
-App = /kit/app
+Ecs = /grout/ecs
+App = /grout/app
 Propagation = Ecs/Propagation
-KitEcs = Ecs/KitEcs
-KitEcsSlab = Ecs/KitEcsSlab
-KitEvents = Ecs/KitEvents
+GroutEcs = Ecs/GroutEcs
+GroutEcsSlab = Ecs/GroutEcsSlab
+GroutEvents = Ecs/GroutEvents
 EcsMem = Ecs/EcsMem
 Vec2 = /math/Vec2
 
@@ -24,17 +24,17 @@ private g_handles : ST/SandboxHandles = shared undefined
 private g_cam : Vec2 = shared [10.0, 7.0]
 private g_cam_init : Bool = shared false
 
-public onInit = fun () -> ST/SandboxHandles with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public onInit = fun () -> ST/SandboxHandles with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     h = ST/registerHandles ()
     g_handles <- h
     h
 
 public onTickWith = fun h: ST/SandboxHandles -> ()
     with [
-        KitEcs
-        KitEcsSlab
-        KitEvents
-        App/KitTime
+        GroutEcs
+        GroutEcsSlab
+        GroutEvents
+        App/GroutTime
         R/Render
         /mem/ReadWrite 'Shared
         /mem/Read EcsMem
@@ -153,9 +153,9 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                         R/submitRect (bpos + 0.02) [(bw - 0.04) * ratio, bh - 0.04] 2.1 [hr, hg, 0.28, 0.95]
                 i <- i + 1
 
-;; Direct Tier-2 `/kit/mod` Wasm32 + native lifecycle entry points
+;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
 
 public mod_wire = fun () -> () with [/mem/Read 'Shared].
@@ -164,17 +164,17 @@ public mod_wire = fun () -> () with [/mem/Read 'Shared].
 public mod_ready = fun () -> () with [/mem/Read 'Shared].
     ()
 
-public on_reload = fun () -> () with [KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public on_reload = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
 
 public on_unload = fun () -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [
-        KitEcs
-        KitEcsSlab
-        KitEvents
-        App/KitTime
+        GroutEcs
+        GroutEcsSlab
+        GroutEvents
+        App/GroutTime
         R/Render
         /mem/ReadWrite 'Shared
         /mem/Read EcsMem

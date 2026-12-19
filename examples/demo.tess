@@ -55,7 +55,7 @@ min_shader = shader [/attr/target .spirv64].
         dyn: DynamicData = p.dyn_data.*
         scale = 1.0 + /math/sin dyn.time * 0.2
         pos = v.pos * scale + dyn.offset
-        position <- /gpu/vec4 pos[0] pos[1] 0.0 1.0
+        position <- /math/vec4 pos[0] pos[1] 0.0 1.0
         vs_color <- v.color
         vs_uv <- v.uv
         vs_img <- v.img.index ()
@@ -72,7 +72,7 @@ min_shader = shader [/attr/target .spirv64].
         samp: /gpu/Sampler = global_samplers[fs_samp]
         tex = /gpu/sample2d img samp fs_uv
         a = tex[3]
-        out_color <- /gpu/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
+        out_color <- /math/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
 
 runDemo = fun () -> () with [
     /mem/ReadWrite 'C
@@ -174,14 +174,14 @@ runDemo = fun () -> () with [
 
     clear_col: /math/Vec4 = [0.1, 0.1, 0.12, 1.0]
     vbo_ptr = gpu.bufferPtr vbo
-    inp = local /kit/window/InputState{}
+    inp = local /grout/window/InputState{}
     start_time = /time/now ()
     frame_index = local U64 0
 
     while not mw.shouldClose ().
         client.pollEvents ()
         mw.pollInput @inp
-        when inp.isKeyPressed /kit/window/key_escape.
+        when inp.isKeyPressed /grout/window/key_escape.
             mw.setShouldClose true
 
         fid = ~/frame/idFromIndex frame_index

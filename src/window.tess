@@ -1,6 +1,6 @@
-;;; Primary desktop window, Vulkan surface, and SwapChain abstraction built on Layer 2 `/kit/window`.
+;;; Primary desktop window, Vulkan surface, and SwapChain abstraction built on Layer 2 `/grout/window`.
 
-KW = /kit/window
+KW = /grout/window
 
 ;;; Render target returned by `Window.beginFrame` / `Window.withFrame` when a swapchain image is acquired.
 public FrameTarget = struct {
@@ -10,13 +10,13 @@ public FrameTarget = struct {
 
 public Window = newtype struct {
     .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
-    .kit_win: KW/GlfwWindow = KW/GlfwWindow{}
+    .grout_win: KW/GlfwWindow = KW/GlfwWindow{}
     .state: KW/WindowState = KW/WindowState{}
     .surface: ~/ffi/vk/VkSurfaceKHR = null
     .vsync: Bool = true
     .swap_chain: ~/gpu/swap_chain/SwapChain = ~/gpu/swap_chain/SwapChain{ .../refl/defaults }
 } with
-    ;;; Pre-device initialization: creates the vendored GLFW 3.4 window via `/kit/window/GlfwWindow`
+    ;;; Pre-device initialization: creates the vendored GLFW 3.4 window via `/grout/window/GlfwWindow`
     ;;; and its `VkSurfaceKHR` before logical device creation.
     beginPreinit = fun
         inst: ptr $RI ~/gpu/inst/Instance
@@ -44,7 +44,7 @@ public Window = newtype struct {
         kwin.syncState @st
 
         Self{
-            .kit_win = kwin
+            .grout_win = kwin
             .state = st
             .surface = surf
             .vsync = config.vsync
@@ -75,7 +75,7 @@ public Window = newtype struct {
         when self.surface != null, inst.handle != null.
             ~/ffi/vk/vkDestroySurfaceKHR inst.handle self.surface null
             self.surface <- null
-        (@self.kit_win).destroy ()
+        (@self.grout_win).destroy ()
 
     ;;; Convenience one-shot initialization for windows created after `Gpu` already exists.
     init = fun
@@ -107,24 +107,24 @@ public Window = newtype struct {
         self.swap_chain.deinit ()
         when self.gpu is val gpu, gpu.device is val dev, dev.inst is val inst.
             self.destroyPreinit inst
-        (@self.kit_win).destroy ()
+        (@self.grout_win).destroy ()
         self.gpu <- null
 
     show = fun self: ptr $R Self -> () with [/mem/Read R, /thread/Affinity 'Main, /host/Interop].
-        (@self.kit_win).show ()
+        (@self.grout_win).show ()
 
     hide = fun self: ptr $R Self -> () with [/mem/Read R, /thread/Affinity 'Main, /host/Interop].
-        (@self.kit_win).hide ()
+        (@self.grout_win).hide ()
 
     shouldClose = fun self: ptr $R Self -> Bool with [/mem/Read R, /host/Interop].
-        (@self.kit_win).shouldClose ()
+        (@self.grout_win).shouldClose ()
 
     setShouldClose = fun self: ptr $R Self, close: Bool -> () with [
         /mem/Read R
         /thread/Affinity 'Main
         /host/Interop
     ].
-        (@self.kit_win).setShouldClose close
+        (@self.grout_win).setShouldClose close
 
     setTitle = fun self: ptr $R Self, title: ptr $Rt slice U8 -> () with [
         /mem/Read R
@@ -132,34 +132,34 @@ public Window = newtype struct {
         /thread/Affinity 'Main
         /host/Interop
     ].
-        (@self.kit_win).setTitle title
+        (@self.grout_win).setTitle title
 
     setSize = fun self: ptr $R Self, size: /math/UVec2 -> () with [
         /mem/Read R
         /thread/Affinity 'Main
         /host/Interop
     ].
-        (@self.kit_win).setSize size[0] size[1]
+        (@self.grout_win).setSize size[0] size[1]
 
     extent = fun self: ptr $R Self -> /math/UVec2 with [/mem/Read R, /host/Interop].
-        (@self.kit_win).framebufferSize ()
+        (@self.grout_win).framebufferSize ()
 
     surfaceFormat = fun self: ptr $R Self -> ~/gpu/types/Format with [/mem/Read R, /ctrl/Err].
         ~/gpu/types/formatFromVk self.swap_chain.surface_format.format
 
-    ;;; Sample keyboard and mouse state into a portable `/kit/window/InputState` and refresh `WindowState`.
+    ;;; Sample keyboard and mouse state into a portable `/grout/window/InputState` and refresh `WindowState`.
     pollInput = fun
         self: ptr $R Self
         dst: ptr $RI KW/InputState
     -> () with [/mem/ReadWrite R, /mem/ReadWrite RI, /thread/Affinity 'Main, /host/Interop].
-        (@self.kit_win).pollInput dst
-        (@self.kit_win).syncState @self.state
+        (@self.grout_win).pollInput dst
+        (@self.grout_win).syncState @self.state
 
     ;;; Mirror live window state into Host `MetaWorld`'s `WindowHandle` component on `entity`.
     syncMetaWorld = fun
         self: ptr $R Self
-        meta: ptr $Rm (/kit/ecs/MetaWorld $RM)
-        entity: /kit/ecs/EntityId
+        meta: ptr $Rm (/grout/ecs/MetaWorld $RM)
+        entity: /grout/ecs/EntityId
     -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite Rm
@@ -168,7 +168,7 @@ public Window = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        (@self.kit_win).syncMetaWorld @self.state meta entity
+        (@self.grout_win).syncMetaWorld @self.state meta entity
 
     beginFrame = fun
         self: ptr $R Self

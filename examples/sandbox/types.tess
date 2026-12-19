@@ -3,12 +3,12 @@
 ;;; Fixed-width target-invariant layouts (`[/refl/isPortableLayout]`) shared across
 ;;; native host, Wasm32 plugins, and automated parity tests.
 
-Ecs = /kit/ecs
+Ecs = /grout/ecs
 Component = Ecs/Component
 Resource = Ecs/Resource
 Event = Ecs/Event
 Relation = Ecs/Relation
-KitEcs = Ecs/KitEcs
+GroutEcs = Ecs/GroutEcs
 Vec2 = /math/Vec2
 Vec2i = /math/IVec2
 Color = /mosaic/sdk/render/Color
@@ -173,7 +173,7 @@ public SandboxHandles = struct {
 }
 
 ;;; Idempotently register or re-bind all sandbox ECS components, resources, events, and relations.
-public registerHandles = fun () -> SandboxHandles with [KitEcs, /ctrl/Err].
+public registerHandles = fun () -> SandboxHandles with [GroutEcs, /ctrl/Err].
     SandboxHandles{
         .tile_c = Ecs/sdkRegisterComponent Tile "sandbox.Tile"
         .grid_c = Ecs/sdkRegisterComponent GridPos "sandbox.GridPos"

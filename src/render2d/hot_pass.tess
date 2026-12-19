@@ -1,11 +1,11 @@
-;;; Hot-reloadable native `.so` custom render pass host built on Layer 2 `/kit/reload/NativeReloader`.
+;;; Hot-reloadable native `.so` custom render pass host built on Layer 2 `/grout/reload/NativeReloader`.
 ;;;
 ;;; Compiles standalone `--emit=sharedlib` render pass modules (e.g. `overlay_pass.tess`),
 ;;; swaps versioned OS shared libraries via `dlopen`/`dlclose` with automatic state handoff
 ;;; (`export_state` -> `on_reload`) and rollback on compile or ABI failures, and invokes
 ;;; each pass with a fixed C-ABI `RenderPassCtx` callback struct.
 
-Reload = /kit/reload
+Reload = /grout/reload
 Ren = ~/sdk/render
 
 public SubmitQuadCallback = ptr 'C (fun

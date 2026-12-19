@@ -1,17 +1,17 @@
-;;; Mosaic Layer 3 `PluginHost` wrapping Layer 2 `/kit/host/WasmHost` with Mosaic's
+;;; Mosaic Layer 3 `PluginHost` wrapping Layer 2 `/grout/host/WasmHost` with Mosaic's
 ;;; 2D `"mosaic.render"` Wasm capability callbacks, native `Render` discharge, and policy presets.
 
 WT = /tess/driver/wasmtime_ffi
 WRT = /tess/driver/wasm_rt
 EvB = /tess/driver/env_builder
 
-KH = /kit/host
-Ecs = /kit/ecs
-AppMod = /kit/app
-Mod = /kit/mod
-Reload = /kit/reload
-Asset = /kit/asset
-Win = /kit/window
+KH = /grout/host
+Ecs = /grout/ecs
+AppMod = /grout/app
+Mod = /grout/mod
+Reload = /grout/reload
+Asset = /grout/asset
+Win = /grout/window
 
 Ren = ~/sdk/render
 RenderQueue = Ren/RenderQueue 'C
@@ -34,7 +34,7 @@ public gameplayModPolicy = fun () -> /ext/PolicySpec 'C with [
     p.denyCap "mosaic.render" "gameplay mod lacks render capability"
     p
 
-;;; Build a `/ext/PolicySpec 'C` for gameplay plugins (ECS/events/time + `"kit.input"`, denies `"mosaic.render"`).
+;;; Build a `/ext/PolicySpec 'C` for gameplay plugins (ECS/events/time + `"grout.input"`, denies `"mosaic.render"`).
 public gameplayPluginPolicy = fun () -> /ext/PolicySpec 'C with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
@@ -149,12 +149,12 @@ private registerMosaicRenderEnv : KH/ExtraEnvConfigFn = fun env, policy, user_da
         env.provideFunc "mosaic.render" "whiteImage" ek r_i32[0 ..< 1] cbRenderWhiteImg user_data
         env.provideFunc "mosaic.render" "defaultSampler" ek r_i32[0 ..< 1] cbRenderDefaultSamp user_data
 
-;;; Mosaic Layer 3 plugin host combining `/kit/host/WasmHost` with a 2D `RenderQueue 'C`.
+;;; Mosaic Layer 3 plugin host combining `/grout/host/WasmHost` with a 2D `RenderQueue 'C`.
 public PluginHost = newtype struct {
-    .kit_host: KH/WasmHost = KH/WasmHost{}
+    .grout_host: KH/WasmHost = KH/WasmHost{}
     .render: opt ptr 'C RenderQueue = null
 } with
-    ;;; Initialize a `PluginHost` with default 16..1024 Wasm pages for the shared `("kit", "ecs")` memory.
+    ;;; Initialize a `PluginHost` with default 16..1024 Wasm pages for the shared `("grout", "ecs")` memory.
     init = fun () -> Self with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -163,7 +163,7 @@ public PluginHost = newtype struct {
     ].
         initWithPages default_ecs_initial_pages default_ecs_max_pages
 
-    ;;; Initialize a `PluginHost` with explicit initial and max Wasm 64 KiB page counts for `("kit", "ecs")`.
+    ;;; Initialize a `PluginHost` with explicit initial and max Wasm 64 KiB page counts for `("grout", "ecs")`.
     initWithPages = fun initial_pages: U32, max_pages: U32 -> Self with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -179,11 +179,11 @@ public PluginHost = newtype struct {
         rq.* <- RenderQueue.empty
         rq_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) rq
         kh.setExtraEnvHook registerMosaicRenderEnv rq_opaque
-        Self{ .kit_host = kh, .render = rq }
+        Self{ .grout_host = kh, .render = rq }
 
     deinit = fun self: ptr $R Self -> ()
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
-            (@self.kit_host).deinit ()
+            (@self.grout_host).deinit ()
             when self.render is val rq.
                 rq.deinit ()
                 /mem/destroy rq
@@ -191,82 +191,82 @@ public PluginHost = newtype struct {
 
     initReloader = fun self: ptr $R Self, cfg: Reload/GuestReloaderConfig -> ptr 'C (Reload/GuestReloader 'C)
         with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /time/Clock, /ctrl/Err].
-            (@self.kit_host).initReloader cfg
+            (@self.grout_host).initReloader cfg
 
     initAssetReloader = fun self: ptr $R Self, cfg: Reload/AssetReloaderConfig -> ptr 'C (Reload/AssetReloader 'C)
         with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /time/Clock, /ctrl/Err].
-            (@self.kit_host).initAssetReloader cfg
+            (@self.grout_host).initAssetReloader cfg
 
     world = fun self: ptr $R Self -> ptr 'C (Ecs/World 'C 'C) with [/mem/Read R, /ctrl/Err].
-        (@self.kit_host).world ()
+        (@self.grout_host).world ()
 
     app = fun self: ptr $R Self -> ptr 'C (AppMod/App 'C 'C) with [/mem/Read R, /ctrl/Err].
-        (@self.kit_host).app ()
+        (@self.grout_host).app ()
 
     metaWorld = fun self: ptr $R Self -> ptr 'C Ecs/HostMetaWorld with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).metaWorld ()
+        (@self.grout_host).metaWorld ()
 
     hooks = fun self: ptr $R Self -> ptr 'C (/ext/HookRegistry 'C) with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).hooks ()
+        (@self.grout_host).hooks ()
 
     assets = fun self: ptr $R Self -> ptr 'C (Asset/AssetServer 'C) with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).assets ()
+        (@self.grout_host).assets ()
 
     orchestrator = fun self: ptr $R Self -> ptr 'C (Mod/ModOrchestrator 'C) with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).orchestrator ()
+        (@self.grout_host).orchestrator ()
 
     reloader = fun self: ptr $R Self -> ptr 'C (Reload/GuestReloader 'C) with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).reloader ()
+        (@self.grout_host).reloader ()
 
     assetReloader = fun self: ptr $R Self -> ptr 'C (Reload/AssetReloader 'C) with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).assetReloader ()
+        (@self.grout_host).assetReloader ()
 
     runtime = fun self: ptr $R Self -> ptr 'C WRT/WasmRuntime with [/mem/Read R, /ctrl/Err].
-        (@self.kit_host).runtime ()
+        (@self.grout_host).runtime ()
 
     hookBridge = fun self: ptr $R Self -> ptr 'C EvB/HookHostBridge with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).hookBridge ()
+        (@self.grout_host).hookBridge ()
 
     hostContext = fun self: ptr $R Self -> ptr 'C KH/WasmHostContext with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).hostContext ()
+        (@self.grout_host).hostContext ()
 
     time = fun self: ptr $R Self -> ptr 'C AppMod/FrameTime with [/mem/Read R, /ctrl/Err].
-        (@self.kit_host).time ()
+        (@self.grout_host).time ()
 
     input = fun self: ptr $R Self -> ptr 'C Win/InputState with [/mem/Read R, /ctrl/Err].
-        (@self.kit_host).input ()
+        (@self.grout_host).input ()
 
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"
@@ -276,7 +276,7 @@ public PluginHost = newtype struct {
         /mem/Read 'C
         /ctrl/Err
     ].
-        (@self.kit_host).nativeRunner ()
+        (@self.grout_host).nativeRunner ()
 
     ;;; Discharge Mosaic's `Render` effect natively against this host's `RenderQueue 'C`.
     runNativeRender = fun
@@ -289,11 +289,11 @@ public PluginHost = newtype struct {
     runAllNative = fun
         self: ptr $R Self
         body: fun () -> $O with [
-            Ecs/KitEcs
-            Ecs/KitEcsSlab
-            Ecs/KitEvents
-            AppMod/KitTime
-            Win/KitInput
+            Ecs/GroutEcs
+            Ecs/GroutEcsSlab
+            Ecs/GroutEvents
+            AppMod/GroutTime
+            Win/GroutInput
             Ren/Render
             ...$Rest
         ]
@@ -311,11 +311,11 @@ public PluginHost = newtype struct {
 
     ensureEcsHeadroom = fun self: ptr $R Self, min_free_bytes: U32 -> ()
         with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
-            (@self.kit_host).ensureEcsHeadroom min_free_bytes
+            (@self.grout_host).ensureEcsHeadroom min_free_bytes
 
     flush = fun self: ptr $R Self -> ()
         with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
-            (@self.kit_host).flush ()
+            (@self.grout_host).flush ()
 
     setRenderContext = fun
         self: ptr $R Self
@@ -330,7 +330,7 @@ public PluginHost = newtype struct {
 
     beginFrame = fun self: ptr $R Self, dt: F32, now_ns: I128 -> ()
         with [/mem/Read R, /mem/ReadWrite 'C, /ctrl/Err].
-            (@self.kit_host).advanceFrame dt now_ns
+            (@self.grout_host).advanceFrame dt now_ns
             (self.renderQueue ()).clearFrame ()
 
     registerWasmMod = fun
@@ -338,7 +338,7 @@ public PluginHost = newtype struct {
         wasm_bytes: ptr $Rw slice U8
         policy: /ext/PolicySpec 'C
     -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-        (@self.kit_host).registerWasmMod wasm_bytes policy
+        (@self.grout_host).registerWasmMod wasm_bytes policy
 
     registerWasmModWithManifest = fun
         self: ptr $R Self
@@ -346,11 +346,11 @@ public PluginHost = newtype struct {
         wasm_bytes: ptr $Rw slice U8
         policy: /ext/PolicySpec 'C
     -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-        (@self.kit_host).registerWasmModWithManifest manifest wasm_bytes policy
+        (@self.grout_host).registerWasmModWithManifest manifest wasm_bytes policy
 
     registerNativeMod = fun self: ptr $R Self, desc: Mod/NativeExtensionDesc 'C -> Mod/ModHandle
         with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-            (@self.kit_host).registerNativeMod desc
+            (@self.grout_host).registerNativeMod desc
 
     bootstrap = fun self: ptr $R Self -> Mod/OrchestratorReport 'C
         with [
@@ -361,7 +361,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).bootstrap ()
+            (@self.grout_host).bootstrap ()
 
     unloadMod = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, cascade: Bool -> USize
         with [
@@ -373,11 +373,11 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).unloadMod mod_id cascade
+            (@self.grout_host).unloadMod mod_id cascade
 
     findGuest = fun self: ptr $R Self, mod_id: ptr $Rm slice U8 -> opt ptr 'C (EvB/WasmGuest 'C)
         with [/mem/Read R, /mem/Read Rm, /mem/Read 'C, /ctrl/Err].
-            (@self.kit_host).findGuest mod_id
+            (@self.grout_host).findGuest mod_id
 
     callModVoid = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> ()
         with [
@@ -390,7 +390,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).callModVoid mod_id export_name
+            (@self.grout_host).callModVoid mod_id export_name
 
     callModTick = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, dt: F32 -> ()
         with [
@@ -402,7 +402,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).callModTick mod_id dt
+            (@self.grout_host).callModTick mod_id dt
 
     callModI32 = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> I32
         with [
@@ -415,7 +415,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).callModI32 mod_id export_name
+            (@self.grout_host).callModI32 mod_id export_name
 
     tickAllWasmMods = fun self: ptr $R Self, dt: F32 -> ()
         with [
@@ -426,7 +426,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).tickAllWasmMods dt
+            (@self.grout_host).tickAllWasmMods dt
 
     stepAppFrame = fun self: ptr $R Self, dt: F32 -> U32
         with [
@@ -437,7 +437,7 @@ public PluginHost = newtype struct {
             /host/Interop
             /ctrl/Err
         ].
-            (@self.kit_host).stepAppFrame dt
+            (@self.grout_host).stepAppFrame dt
 
     pollHotReloads = fun
         self: ptr $R Self
@@ -456,7 +456,7 @@ public PluginHost = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        (@self.kit_host).pollHotReloads events_out
+        (@self.grout_host).pollHotReloads events_out
 
     reloadModNow = fun
         self: ptr $R Self
@@ -475,7 +475,7 @@ public PluginHost = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        (@self.kit_host).reloadModNow mod_id
+        (@self.grout_host).reloadModNow mod_id
 
     pollAssetReloads = fun
         self: ptr $R Self
@@ -490,4 +490,4 @@ public PluginHost = newtype struct {
         Reload/AssetCompiler 'C
         /ctrl/Err
     ].
-        (@self.kit_host).pollAssetReloads events_out
+        (@self.grout_host).pollAssetReloads events_out

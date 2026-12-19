@@ -1,17 +1,17 @@
 ;;; End-to-end live hot-reload integration test verifying all 5 Mosaic Layer 3 axes
-;;; in one headless Vulkan 1.3 + Wasmtime + `/kit/reload` session with 0 validation errors:
+;;; in one headless Vulkan 1.3 + Wasmtime + `/grout/reload` session with 0 validation errors:
 ;;; - Wasm32 mod hot reload (`GuestReloader` + `ModOrchestrator` + `EnvBuilder`) preserving `'Ecs`
 ;;; - Live `/refl` ECS component & resource schema migration (`migrateComponent` + `migrateResource`)
-;;; - Inline `shader [/attr/target .spirv64].` + `/kit/gfx` Vulkan 1.3 backend + atomic shader swap & rollback
+;;; - Inline `shader [/attr/target .spirv64].` + `/grout/gfx` Vulkan 1.3 backend + atomic shader swap & rollback
 ;;; - Declarative `.asset.tess` / `.tesspack` zero-copy loading & `AssetServer.reloadPackBytes`
 ;;; - Native `--emit=sharedlib` `.so` custom render pass hot reload (`HotRenderPass` + `NativeReloader`)
 ;;;   with `export_state` -> `on_reload` state handoff and compile-error rollback.
 
-Gfx = /kit/gfx
-Asset = /kit/asset
-Reload = /kit/reload
-World = /kit/ecs/World 'C 'C
-KitGfxVk = /mosaic/gpu/kit_gfx
+Gfx = /grout/gfx
+Asset = /grout/asset
+Reload = /grout/reload
+World = /grout/ecs/World 'C 'C
+GroutGfxVk = /mosaic/gpu/grout_gfx
 HotPass = /mosaic/render2d/hot_pass
 PH = /mosaic/plugin/host
 R2DShader = /mosaic/render2d/shader
@@ -29,10 +29,10 @@ private fullscreen_v1 = shader [/attr/target .spirv64].
         vi = vertex_index
         x : F32 = if vi == 1. 3.0 else -1.0
         y : F32 = if vi == 2. 3.0 else -1.0
-        position <- /gpu/vec4 x y 0.0 1.0
+        position <- /math/vec4 x y 0.0 1.0
 
     public frag = fun () -> () with [/attr/stage .fragment, /mem/Write 'Output].
-        out_color <- /gpu/vec4 0.15 0.45 0.85 1.0
+        out_color <- /math/vec4 0.15 0.45 0.85 1.0
 
 private TintPC = struct {
     .color: vec 4 F32 = [0.90, 0.35, 0.20, 1.0]
@@ -55,7 +55,7 @@ private fullscreen_v2 = shader [/attr/target .spirv64].
         vi = vertex_index
         x : F32 = if vi == 1. 3.0 else -1.0
         y : F32 = if vi == 2. 3.0 else -1.0
-        position <- /gpu/vec4 x y 0.0 1.0
+        position <- /math/vec4 x y 0.0 1.0
         p : TintPC = pc
         vs_tint <- p.color
 
@@ -276,10 +276,10 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         ents_before = (host.world ()).entityCount ()
                         /testing/expect. ents_before > 100
 
-                        ;; Axis 3: `/kit/gfx` Vulkan 1.3 backend + inline `spirv64` render & compute + atomic shader hot reload
-                        gfx_bk = /mem/create 'C KitGfxVk/VulkanGfxBackend
+                        ;; Axis 3: `/grout/gfx` Vulkan 1.3 backend + inline `spirv64` render & compute + atomic shader hot reload
+                        gfx_bk = /mem/create 'C GroutGfxVk/VulkanGfxBackend
                         defer /mem/destroy gfx_bk
-                        gfx_bk.* <- KitGfxVk/VulkanGfxBackend.init gpu .r8g8b8a8_unorm
+                        gfx_bk.* <- GroutGfxVk/VulkanGfxBackend.init gpu .r8g8b8a8_unorm
                         defer gfx_bk.deinit ()
 
                         cmd = /mem/create 'C /mosaic/gpu/cmd/CommandBuffer
@@ -295,33 +295,33 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         rt_tex = local Gfx/TextureHandle.invalid
                         ubuf = local Gfx/BufferHandle.invalid
 
-                        KitGfxVk/runKitGfx gfx_bk. fun ().
+                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
                             sh_h <- Gfx/registerShaderBlob fullscreen_v1.blob
                             comp_sh = Gfx/registerShaderBlob noop_compute.blob
-                            rt_tex <- Gfx/KitGfx.createTexture Gfx/TextureDesc{
+                            rt_tex <- Gfx/GroutGfx.createTexture Gfx/TextureDesc{
                                 .width = 64
                                 .height = 64
                                 .format = .rgba8_unorm
                                 .usage = Gfx/tex_usage_render_attachment bor Gfx/tex_usage_sampled
                             }
-                            ubuf <- Gfx/KitGfx.createBuffer Gfx/BufferDesc{
+                            ubuf <- Gfx/GroutGfx.createBuffer Gfx/BufferDesc{
                                 .size_bytes = 64
                                 .usage = Gfx/buf_usage_uniform bor Gfx/buf_usage_copy_dst
                             }
                             Gfx/writeUniform ubuf 0 (U32 42)
-                            pipe_h <- Gfx/KitGfx.createRenderPipeline Gfx/RenderPipelineDesc{
+                            pipe_h <- Gfx/GroutGfx.createRenderPipeline Gfx/RenderPipelineDesc{
                                 .shader = sh_h
                                 .color_format = .rgba8_unorm
                             }
-                            comp_pipe_h <- Gfx/KitGfx.createComputePipeline Gfx/ComputePipelineDesc{
+                            comp_pipe_h <- Gfx/GroutGfx.createComputePipeline Gfx/ComputePipelineDesc{
                                 .shader = comp_sh
                             }
                             Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex, .clear_r = 0.1, .clear_g = 0.2, .clear_b = 0.3, .clear_a = 1.0 }. fun ().
-                                Gfx/KitGfx.setPipeline pipe_h
-                                Gfx/KitGfx.draw 3 1 0 0
+                                Gfx/GroutGfx.setPipeline pipe_h
+                                Gfx/GroutGfx.draw 3 1 0 0
                             Gfx/withComputePass. fun ().
-                                Gfx/KitGfx.setPipeline comp_pipe_h
-                                Gfx/KitGfx.dispatch 1 1 1
+                                Gfx/GroutGfx.setPipeline comp_pipe_h
+                                Gfx/GroutGfx.dispatch 1 1 1
 
                         gfx_bk.endFrame ()
                         cmd.submit ()
@@ -329,14 +329,14 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         /testing/expectEqual (U32 1) gfx_bk.draw_calls
                         /testing/expectEqual (U32 1) gfx_bk.dispatch_calls
 
-                        ;; Live swap `fullscreen_v1` -> `fullscreen_v2` via `KitGfx.replaceShader` (rebuilds live Vulkan pipeline!)
+                        ;; Live swap `fullscreen_v1` -> `fullscreen_v2` via `GroutGfx.replaceShader` (rebuilds live Vulkan pipeline!)
                         v2_bytes = /unsafe/eraseAction. /mem/sliceAsBytes fullscreen_v2.blob.spirv
                         ok_swap = local false
                         bad_swap = local true
-                        KitGfxVk/runKitGfx gfx_bk. fun ().
-                            ok_swap <- Gfx/KitGfx.replaceShader sh_h fullscreen_v2.blob.spv_hash v2_bytes fullscreen_v2.blob.manifest_json
+                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
+                            ok_swap <- Gfx/GroutGfx.replaceShader sh_h fullscreen_v2.blob.spv_hash v2_bytes fullscreen_v2.blob.manifest_json
                             corrupt = local [U8 0, 1, 2, 3]
-                            bad_swap <- Gfx/KitGfx.replaceShader sh_h 999999 corrupt[0 ..< 4] "{ \"schema_version\": 999 }"
+                            bad_swap <- Gfx/GroutGfx.replaceShader sh_h 999999 corrupt[0 ..< 4] "{ \"schema_version\": 999 }"
                         /testing/expect ok_swap
                         /testing/expect. not bad_swap
                         /testing/expectEqual fullscreen_v2.blob.spv_hash (gfx_bk.shaderHash sh_h)
@@ -345,11 +345,11 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         ;; Re-render using the hot-swapped Vulkan pipeline with push constants and 0 validation errors
                         cmd.reset ()
                         gfx_bk.beginFrame cmd null
-                        KitGfxVk/runKitGfx gfx_bk. fun ().
+                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
                             Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex }. fun ().
-                                Gfx/KitGfx.setPipeline pipe_h
+                                Gfx/GroutGfx.setPipeline pipe_h
                                 Gfx/pushConstants 0 TintPC{}
-                                Gfx/KitGfx.draw 3 1 0 0
+                                Gfx/GroutGfx.draw 3 1 0 0
                         gfx_bk.endFrame ()
                         cmd.submit ()
                         gpu.waitDeviceIdle ()
@@ -358,7 +358,7 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         ;; Axis 1 continued: Live Wasm mod reload (`behavior_mod` v1 -> v2) with `runVulkanShaderSwapper`
                         ev_wasm = local do
                             Reload/runNoopMigrationHook 'C. fun ().
-                                KitGfxVk/runVulkanShaderSwapper gfx_bk. fun ().
+                                GroutGfxVk/runVulkanShaderSwapper gfx_bk. fun ().
                                     host.reloadModNow "mosaic.sandbox.behavior"
                         where
                             (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
@@ -403,7 +403,7 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
 
                         ;; Axis 5: Native `--emit=sharedlib` `.so` custom render pass hot reload + state handoff + rollback
                         tess_bin : ptr 'Constant slice U8 = if in_repo. "tess/tess-out/bin/tess" else "../tess/tess-out/bin/tess"
-                        std_root : ptr 'Constant slice U8 = if in_repo. "tess/std" else "../tess/std"
+                        std_root : ptr 'Constant slice U8 = if in_repo. "base" else "../base"
                         tmp_dir : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass" else "tess-out/e2e-hot-pass"
                         src_file : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass/pass.tess" else "tess-out/e2e-hot-pass/pass.tess"
                         /fs/mkdir 'C tmp_dir

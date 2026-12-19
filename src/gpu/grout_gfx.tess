@@ -1,12 +1,12 @@
-;;; Layer 2 `/kit/gfx/KitGfx` and `/kit/reload/ShaderPipelineSwapper` backend implemented
+;;; Layer 2 `/grout/gfx/GroutGfx` and `/grout/reload/ShaderPipelineSwapper` backend implemented
 ;;; directly over Mosaic's Vulkan 1.3 + VMA bindless renderer (`Gpu`, `CommandBuffer`, `RawPipeline`).
 ;;;
 ;;; Supports both `.spirv64` bindless BDA shaders and portable `.spirv32` inline shaders,
 ;;; atomic live shader replacement (`replaceShader` / `ShaderPipelineSwapper`) with rollback
-;;; on invalid SPIR-V, and zero-overhead `where` handler dispatch via `runKitGfx`.
+;;; on invalid SPIR-V, and zero-overhead `where` handler dispatch via `runGroutGfx`.
 
-Gfx = /kit/gfx
-Reload = /kit/reload
+Gfx = /grout/gfx
+Reload = /grout/reload
 Vk = ~/ffi/vk
 
 ByteBuf = /mem/ArrayList 'C U8
@@ -100,7 +100,7 @@ SamplerList = /mem/ArrayList 'C VkGfxSamplerSlot
 PipelineList = /mem/ArrayList 'C VkGfxPipelineSlot
 BindGroupList = /mem/ArrayList 'C VkGfxBindGroupSlot
 
-;;; Native Vulkan 1.3 + VMA backend implementing Layer 2 `/kit/gfx/KitGfx` and `ShaderPipelineSwapper`.
+;;; Native Vulkan 1.3 + VMA backend implementing Layer 2 `/grout/gfx/GroutGfx` and `ShaderPipelineSwapper`.
 public VulkanGfxBackend = newtype struct {
     .gpu: ptr 'C ~/gpu/gpu/Gpu
     .cmd: opt ptr 'C ~/gpu/cmd/CommandBuffer = null
@@ -438,7 +438,7 @@ public VulkanGfxBackend = newtype struct {
         sidx = self.findShaderIdx h orelse return 0
         (self.shaders.getPtr sidx catch unreachable).replace_count
 
-    ;;; Return the underlying Mosaic `Image` for a `KitGfx` `TextureHandle`.
+    ;;; Return the underlying Mosaic `Image` for a `GroutGfx` `TextureHandle`.
     textureImage = fun self: ptr $R Self, h: Gfx/TextureHandle -> opt ~/gpu/image/Image with [
         /mem/Read R
         /mem/Read 'C
@@ -446,17 +446,17 @@ public VulkanGfxBackend = newtype struct {
         tidx = self.findTextureIdx h orelse return null
         (self.textures.getPtr tidx catch unreachable).image
 
-    ;;; Return the underlying BDA device address for a `KitGfx` `BufferHandle`.
+    ;;; Return the underlying BDA device address for a `GroutGfx` `BufferHandle`.
     bufferDeviceAddress = fun self: ptr $R Self, h: Gfx/BufferHandle -> U64
         with [/mem/Read R, /mem/Read 'C, /host/Interop, /ctrl/Err].
-            bidx = self.findBufferIdx h orelse /ctrl/fail 'InvalidHandle "unknown KitGfx BufferHandle"
+            bidx = self.findBufferIdx h orelse /ctrl/fail 'InvalidHandle "unknown GroutGfx BufferHandle"
             bp = self.buffers.getPtr bidx catch unreachable
             self.gpu.rawBufferAddress bp.raw
 
-;;; Discharge Layer 2 `/kit/gfx/KitGfx` directly against a live Vulkan 1.3 `VulkanGfxBackend`.
-public runKitGfx = fun
+;;; Discharge Layer 2 `/grout/gfx/GroutGfx` directly against a live Vulkan 1.3 `VulkanGfxBackend`.
+public runGroutGfx = fun
     bk: ptr 'C VulkanGfxBackend
-    body: fun () -> $Out with [Gfx/KitGfx, ...$Rest]
+    body: fun () -> $Out with [Gfx/GroutGfx, ...$Rest]
 -> Out with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
@@ -465,20 +465,20 @@ public runKitGfx = fun
     ...Rest
 ].
     do body () where
-        Gfx/KitGfx.registerShader name target spv_hash spv_bytes manifest_json =>
+        Gfx/GroutGfx.registerShader name target spv_hash spv_bytes manifest_json =>
             bk.registerShader name target spv_hash spv_bytes manifest_json
 
-        Gfx/KitGfx.replaceShader handle spv_hash spv_bytes manifest_json =>
+        Gfx/GroutGfx.replaceShader handle spv_hash spv_bytes manifest_json =>
             bk.replaceShader handle spv_hash spv_bytes manifest_json
 
-        Gfx/KitGfx.destroyShader handle => do
+        Gfx/GroutGfx.destroyShader handle => do
             when bk.findShaderIdx handle is val sidx.
                 sp = bk.shaders.getPtr sidx catch unreachable
                 dev = bk.gpu.deviceHandle ()
                 when dev != null. sp.module.deinit dev
                 sp.alive <- false
 
-        Gfx/KitGfx.createBuffer desc => do
+        Gfx/GroutGfx.createBuffer desc => do
             sz = if desc.size_bytes == 0. U32 16 else desc.size_bytes
             usage = mapBufferUsage desc.usage
             mem_flags : Vk/VkMemoryPropertyFlags =
@@ -495,7 +495,7 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.writeBuffer handle offset data => do
+        Gfx/GroutGfx.writeBuffer handle offset data => do
             when data.len > 0, bk.findBufferIdx handle is val bidx.
                 bp = bk.buffers.getPtr bidx catch unreachable
                 ainfo = bk.gpu.buffers.getAllocationInfo bp.raw
@@ -507,13 +507,13 @@ public runKitGfx = fun
                             raw_b[off ..< off + data.len]
                         /mem/move dst data
 
-        Gfx/KitGfx.destroyBuffer handle => do
+        Gfx/GroutGfx.destroyBuffer handle => do
             when bk.findBufferIdx handle is val bidx.
                 bp = bk.buffers.getPtr bidx catch unreachable
                 bk.gpu.destroyRawBuffer bp.raw catch ()
                 bp.alive <- false
 
-        Gfx/KitGfx.createTexture desc => do
+        Gfx/GroutGfx.createTexture desc => do
             w = if desc.width == 0. U32 1 else desc.width
             h = if desc.height == 0. U32 1 else desc.height
             img = bk.gpu.createImage w h
@@ -529,18 +529,18 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.writeTexture handle _w _h pixels => do
+        Gfx/GroutGfx.writeTexture handle _w _h pixels => do
             when bk.findTextureIdx handle is val tidx, bk.cmd is val cmd.
                 tp = bk.textures.getPtr tidx catch unreachable
                 cmd.syncImage tp.image pixels
 
-        Gfx/KitGfx.destroyTexture handle => do
+        Gfx/GroutGfx.destroyTexture handle => do
             when bk.findTextureIdx handle is val tidx.
                 tp = bk.textures.getPtr tidx catch unreachable
                 bk.gpu.destroyImage tp.image catch ()
                 tp.alive <- false
 
-        Gfx/KitGfx.createSampler desc => do
+        Gfx/GroutGfx.createSampler desc => do
             samp = if desc.min_filter == .nearest. bk.gpu.nearestSampler () else bk.gpu.linearSampler ()
             hid = Gfx/SamplerHandle bk.next_sampler_id
             bk.next_sampler_id <- bk.next_sampler_id + 1
@@ -551,7 +551,7 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.destroySampler handle => do
+        Gfx/GroutGfx.destroySampler handle => do
             i = local USize 0
             while i < bk.samplers.len ().
                 sp = bk.samplers.getPtr i catch unreachable
@@ -560,7 +560,7 @@ public runKitGfx = fun
                     break
                 i <- i + 1
 
-        Gfx/KitGfx.createRenderPipeline desc => do
+        Gfx/GroutGfx.createRenderPipeline desc => do
             sidx = bk.findShaderIdx desc.shader orelse /ctrl/fail 'InvalidHandle "createRenderPipeline: unknown ShaderHandle"
             sp = bk.shaders.getPtr sidx catch unreachable
             raw = bk.buildPipelineForShader sp.module @sp.meta false desc
@@ -576,7 +576,7 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.createComputePipeline desc => do
+        Gfx/GroutGfx.createComputePipeline desc => do
             sidx = bk.findShaderIdx desc.shader orelse /ctrl/fail 'InvalidHandle "createComputePipeline: unknown ShaderHandle"
             sp = bk.shaders.getPtr sidx catch unreachable
             raw = bk.buildPipelineForShader sp.module @sp.meta true Gfx/RenderPipelineDesc{}
@@ -592,13 +592,13 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.destroyPipeline handle => do
+        Gfx/GroutGfx.destroyPipeline handle => do
             when bk.findPipelineIdx handle is val pidx.
                 pp = bk.pipelines.getPtr pidx catch unreachable
                 pp.raw.deinit bk.gpu
                 pp.alive <- false
 
-        Gfx/KitGfx.createBindGroup set_index entries => do
+        Gfx/GroutGfx.createBindGroup set_index entries => do
             hid = Gfx/BindGroupHandle bk.next_bind_group_id
             bk.next_bind_group_id <- bk.next_bind_group_id + 1
             bk.bind_groups.append VkGfxBindGroupSlot{
@@ -609,7 +609,7 @@ public runKitGfx = fun
             }
             hid
 
-        Gfx/KitGfx.destroyBindGroup handle => do
+        Gfx/GroutGfx.destroyBindGroup handle => do
             i = local USize 0
             while i < bk.bind_groups.len ().
                 bp = bk.bind_groups.getPtr i catch unreachable
@@ -618,20 +618,20 @@ public runKitGfx = fun
                     break
                 i <- i + 1
 
-        Gfx/KitGfx.surfaceWidth () => match bk.surface_target.
+        Gfx/GroutGfx.surfaceWidth () => match bk.surface_target.
             val st => st.extent[0]
             null => U32 0
 
-        Gfx/KitGfx.surfaceHeight () => match bk.surface_target.
+        Gfx/GroutGfx.surfaceHeight () => match bk.surface_target.
             val st => st.extent[1]
             null => U32 0
 
-        Gfx/KitGfx.beginRenderPass desc => do
-            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "KitGfx.beginRenderPass requires active beginFrame CommandBuffer"
+        Gfx/GroutGfx.beginRenderPass desc => do
+            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.beginRenderPass requires active beginFrame CommandBuffer"
             tgt = if desc.target == Gfx/TextureHandle.swapchain.
-                bk.surface_target orelse /ctrl/fail 'InvalidState "KitGfx.beginRenderPass(.swapchain) missing surface_target"
+                bk.surface_target orelse /ctrl/fail 'InvalidState "GroutGfx.beginRenderPass(.swapchain) missing surface_target"
             else do
-                tidx = bk.findTextureIdx desc.target orelse /ctrl/fail 'InvalidHandle "KitGfx.beginRenderPass unknown target texture"
+                tidx = bk.findTextureIdx desc.target orelse /ctrl/fail 'InvalidHandle "GroutGfx.beginRenderPass unknown target texture"
                 tp = bk.textures.getPtr tidx catch unreachable
                 cmd.transitionImageForRender tp.image
                 bk.gpu.imageRenderTarget tp.image
@@ -645,9 +645,9 @@ public runKitGfx = fun
             bk.in_render_pass <- true
             bk.bound_pipeline <- null
 
-        Gfx/KitGfx.setPipeline handle => do
-            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "KitGfx.setPipeline requires active CommandBuffer"
-            pidx = bk.findPipelineIdx handle orelse /ctrl/fail 'InvalidHandle "KitGfx.setPipeline unknown PipelineHandle"
+        Gfx/GroutGfx.setPipeline handle => do
+            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.setPipeline requires active CommandBuffer"
+            pidx = bk.findPipelineIdx handle orelse /ctrl/fail 'InvalidHandle "GroutGfx.setPipeline unknown PipelineHandle"
             when bk.bound_pipeline is val prev_idx.
                 prev_pp = bk.pipelines.getPtr prev_idx catch unreachable
                 cmd.unbindRawPipeline @prev_pp.raw
@@ -656,9 +656,9 @@ public runKitGfx = fun
             cmd.bindRawPipeline @pp.raw
             bk.bound_pipeline <- pidx
 
-        Gfx/KitGfx.setBindGroup _set_index _group => ()
+        Gfx/GroutGfx.setBindGroup _set_index _group => ()
 
-        Gfx/KitGfx.setPushConstants offset data => do
+        Gfx/GroutGfx.setPushConstants offset data => do
             when data.len > 0, bk.cmd is val cmd, bk.bound_pipeline is val pidx.
                 pp = bk.pipelines.getPtr pidx catch unreachable
                 when pp.raw.push_constants.len () > 0.
@@ -671,15 +671,15 @@ public runKitGfx = fun
                         (/instr/castWrap U32 data.len)
                         (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C Opaque) data.ptr)
 
-        Gfx/KitGfx.setVertexBuffer _slot _buffer _offset => ()
+        Gfx/GroutGfx.setVertexBuffer _slot _buffer _offset => ()
 
-        Gfx/KitGfx.draw vertex_count instance_count first_vertex first_instance => do
-            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "KitGfx.draw requires active CommandBuffer"
+        Gfx/GroutGfx.draw vertex_count instance_count first_vertex first_instance => do
+            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.draw requires active CommandBuffer"
             Vk/vkCmdDraw cmd.handle vertex_count instance_count first_vertex first_instance
             bk.draw_calls <- bk.draw_calls + 1
 
-        Gfx/KitGfx.endRenderPass () => do
-            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "KitGfx.endRenderPass requires active CommandBuffer"
+        Gfx/GroutGfx.endRenderPass () => do
+            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.endRenderPass requires active CommandBuffer"
             when bk.bound_pipeline is val prev_idx.
                 prev_pp = bk.pipelines.getPtr prev_idx catch unreachable
                 cmd.unbindRawPipeline @prev_pp.raw
@@ -687,23 +687,23 @@ public runKitGfx = fun
             cmd.endRendering ()
             bk.in_render_pass <- false
 
-        Gfx/KitGfx.beginComputePass () => do
+        Gfx/GroutGfx.beginComputePass () => do
             bk.in_compute_pass <- true
             bk.bound_pipeline <- null
 
-        Gfx/KitGfx.dispatch wx wy wz => do
-            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "KitGfx.dispatch requires active CommandBuffer"
+        Gfx/GroutGfx.dispatch wx wy wz => do
+            cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.dispatch requires active CommandBuffer"
             cmd.dispatch wx wy wz
             bk.dispatch_calls <- bk.dispatch_calls + 1
 
-        Gfx/KitGfx.endComputePass () => do
+        Gfx/GroutGfx.endComputePass () => do
             when bk.cmd is val cmd, bk.bound_pipeline is val prev_idx.
                 prev_pp = bk.pipelines.getPtr prev_idx catch unreachable
                 cmd.unbindRawPipeline @prev_pp.raw
                 bk.bound_pipeline <- null
             bk.in_compute_pass <- false
 
-;;; Discharge Layer 2 `/kit/reload/ShaderPipelineSwapper 'C` against `VulkanGfxBackend`
+;;; Discharge Layer 2 `/grout/reload/ShaderPipelineSwapper 'C` against `VulkanGfxBackend`
 ;;; so Wasm `GuestReloader` inline shader changes hot-swap real Vulkan 1.3 pipelines atomically.
 public runVulkanShaderSwapper = fun
     bk: ptr 'C VulkanGfxBackend

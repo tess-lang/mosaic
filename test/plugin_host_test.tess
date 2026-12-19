@@ -1,22 +1,22 @@
 ;;; Plugin host integration tests verifying Layer 1 (`EnvBuilder`, Hook Chains, `WasmRuntime`)
-;;; and Layer 2 (`/kit/ecs`, `/kit/mod`, `/kit/reload`):
+;;; and Layer 2 (`/grout/ecs`, `/grout/mod`, `/grout/reload`):
 ;;; - Dual-target parity: `sim_plugin.tess` running natively (`NativeRunner`) and directly as Wasm32
-;;; - `/kit/mod` Tier-1 DAG + Tier-2 `declare`->`wire`->`ready` + relational `OwnedBy` unload
-;;; - `/kit/reload/GuestReloader` live hot reload (`MemoryFs` + `StepClock`) preserving `'Ecs` state
+;;; - `/grout/mod` Tier-1 DAG + Tier-2 `declare`->`wire`->`ready` + relational `OwnedBy` unload
+;;; - `/grout/reload/GuestReloader` live hot reload (`MemoryFs` + `StepClock`) preserving `'Ecs` state
 ;;; - Safety & isolation: ABI-break reload rollback (`validateReload`) & `EnvBuilder` capability gating
 ;;; - Re-entrant Hook Chains (`before`/`around`/`after` + `tess.hook/next`) + mixed native/Wasm priority + `'Ecs` growth
 ;;; - `tess bindgen --lang=tess` generated host glue round-trip via `/tess/driver/wasm_rt/WasmRuntime`
 
 WRT = /tess/driver/wasm_rt
-EntityId = /kit/ecs/EntityId
-Component = /kit/ecs/Component
-Event = /kit/ecs/Event
-EventResult = /kit/ecs/EventResult
-Propagation = /kit/ecs/Propagation
-World = /kit/ecs/World 'C 'C
+EntityId = /grout/ecs/EntityId
+Component = /grout/ecs/Component
+Event = /grout/ecs/Event
+EventResult = /grout/ecs/EventResult
+Propagation = /grout/ecs/Propagation
+World = /grout/ecs/World 'C 'C
 EventContext = World.EventCtx
-Mod = /kit/mod
-Reload = /kit/reload
+Mod = /grout/mod
+Reload = /grout/reload
 
 Sim = ~/plugins/sim_plugin
 Position = ~/plugins/sim_types/Position
@@ -27,12 +27,12 @@ Armor = ~/plugins/sim_types/Armor
 PhaseShifted = ~/plugins/sim_types/PhaseShifted
 DamageEvent = ~/plugins/sim_types/DamageEvent
 
-Ecs = /kit/ecs
-KH = /kit/host
+Ecs = /grout/ecs
+KH = /grout/host
 PH = /mosaic/plugin/host
 PluginHost = PH/PluginHost
 NativeRunner = KH/NativeHostRunner
-FrameTime = /kit/app/FrameTime
+FrameTime = /grout/app/FrameTime
 GenBind = ~/plugins/bindgen_abi_bindings
 
 private readPluginAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mosaic: ptr 'Constant slice U8 -> ptr 'C slice U8
@@ -48,10 +48,10 @@ private makeSimManifest = fun id: ptr $Ri slice U8 -> Mod/ModManifest 'C
     with [/mem/Read Ri, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         m = local (Mod/ModManifest 'C).init id (Mod/SemVer.make 0 1 0)
         unwind defer m.deinit ()
-        m.addRequestedCap "kit.ecs"
-        m.addRequestedCap "kit.ecs.slab"
-        m.addRequestedCap "kit.events"
-        m.addRequestedCap "kit.time"
+        m.addRequestedCap "grout.ecs"
+        m.addRequestedCap "grout.ecs.slab"
+        m.addRequestedCap "grout.events"
+        m.addRequestedCap "grout.time"
         m
 
 ;;; Native handler with priority `-200` (runs before Wasm's `-100` armor handler) to test mixed-boundary priority.
@@ -105,7 +105,7 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                                 Sim/onTickV1 nat_handles
                     ti <- ti + 1
 
-                ;; Run the exact same `sim_plugin.tess` compiled directly to Wasm32 via `PluginHost` + `/kit/mod`
+                ;; Run the exact same `sim_plugin.tess` compiled directly to Wasm32 via `PluginHost` + `/grout/mod`
                 v1_wasm = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
                 defer /mem/free v1_wasm
 
@@ -525,7 +525,7 @@ test tess_bindgen_generated_glue_roundtrip = fun () -> ()
                 ecs_mem_id = rt.createMemory 1 true 16 @err_b orelse /ctrl/fail 'WasmMemoryError "createMemory failed"
                 lid = rt.createLinker @err_b orelse /ctrl/fail 'WasmLinkError "createLinker failed"
                 defer rt.destroyLinker lid
-                _ = rt.linkerRegisterMemory lid "kit" "ecs" ecs_mem_id @err_b
+                _ = rt.linkerRegisterMemory lid "grout" "ecs" ecs_mem_id @err_b
 
                 mod_id = rt.compile guest_wasm @err_b orelse /ctrl/fail 'WasmCompileError "compile failed"
                 is_trap = local false

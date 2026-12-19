@@ -1,12 +1,12 @@
 {
     .name = "mosaic"
-    .version = "0.1.0"
+    .version = "0.3.0"
     .src = "src"
     .entry = "src/lib.tess"
     .build = "build.tess"
     .target = "native"
     .deps = {
-        .kit = "../kit"
+        .grout = "../grout"
         .tess = "../tess"
     }
     .c_headers = [
@@ -24,7 +24,7 @@
     ]
     .lib_dirs = [
         "tess-out"
-        "../kit/tess-out/lib"
+        "../grout/tess-out/lib"
     ]
     .libs = [
         "vma"

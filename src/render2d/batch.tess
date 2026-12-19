@@ -33,12 +33,12 @@ public Renderer2D = fun R: Region -> Type.
         .last_drawn_count: U32 = 0
     } with
         ;;; Initialize `Renderer2D` directly from an inline `/gpu/ShaderBlob` (e.g. `~/render2d/shader/render2d_shader`)
-        ;;; and a `/kit/asset/AssetServer` `.tesspack` sprite atlas manifest with RGBA pixel data.
+        ;;; and a `/grout/asset/AssetServer` `.tesspack` sprite atlas manifest with RGBA pixel data.
         initFromInlineShader = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             init_cmd: ptr $RC ~/gpu/cmd/CommandBuffer
             shader_blob: /gpu/ShaderBlob
-            assets: ptr $RS (/kit/asset/AssetServer $RA)
+            assets: ptr $RS (/grout/asset/AssetServer $RA)
             atlas_asset_path: ptr $RP slice U8
             atlas_width: U32
             atlas_height: U32

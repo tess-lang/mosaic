@@ -1,13 +1,13 @@
 ;;; Hot-reloaded v2 variant of `mods/behavior/main.tess` (doubled armor defense + violet PhaseShift tint).
 
-Ecs = /kit/ecs
+Ecs = /grout/ecs
 BM = ~/mods/behavior/main
 ST = ~/types
 
-public mod_declare = fun () -> () with [Ecs/KitEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun () -> () with [Ecs/GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = ST/registerHandles ()
 
-public mod_wire = fun () -> () with [Ecs/KitEcs, Ecs/KitEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun () -> () with [Ecs/GroutEcs, Ecs/GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     Ecs/resetSdkHandlers ()
     _ = BM/registerV2 ()
 
@@ -23,4 +23,4 @@ public hook_damage_scale = fun tok: U32, base_dmg: I32 -> I32 with [/ext/HookNex
     inner = /ext/callNext I32 tok (base_dmg + 10)
     inner * 2
 
-public kit_dispatch_event = Ecs/dispatchEvent
+public grout_dispatch_event = Ecs/dispatchEvent

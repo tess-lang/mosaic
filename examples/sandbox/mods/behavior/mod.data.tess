@@ -6,6 +6,6 @@
         { .id = "mosaic.sandbox.gameplay", .version_req = "^0.1.0", .optional = false }
     ]
     .provides = []
-    .requested_caps = ["kit.ecs", "kit.events"]
+    .requested_caps = ["grout.ecs", "grout.events"]
     .assets = []
 }

@@ -5,7 +5,7 @@
 ;;; - Imported `'Ecs` zero-copy `slice<ecs, Pair>`
 ;;; - Wasm EH `Unwind` error tag (`__tag_BadInput`)
 
-Ecs = external "kit"/"ecs" [/attr/minPages 1, /attr/maxPages 1024] Region
+Ecs = external "grout"/"ecs" [/attr/minPages 1, /attr/maxPages 1024] Region
 
 public BadInput = /ctrl/Unwind I32
 

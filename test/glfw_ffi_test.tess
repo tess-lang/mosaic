@@ -1,7 +1,7 @@
-;;; Vendored GLFW 3.4 via `/kit/window`, required Vulkan extensions,
+;;; Vendored GLFW 3.4 via `/grout/window`, required Vulkan extensions,
 ;;; `api.Config`/`WindowConfig` defaults, and `SwapChain` composite alpha helper.
 
-KW = /kit/window
+KW = /grout/window
 
 test glfw_init_and_vulkan_extensions = fun () -> () with [
     /mem/ReadWrite 'C
