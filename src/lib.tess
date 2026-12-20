@@ -1,5 +1,5 @@
-;;; `mosaic` — Layer 3 native Vulkan 1.3 + VMA bindless engine, 2D instanced renderer,
-;;; and hot-reloadable plugin host built directly on Layer 2 `/grout`.
+;;; `mosaic` — Layer 3 native Vulkan 1.3 bindless engine, pure-Tess GPU sub-allocator,
+;;; 2D instanced renderer, and hot-reloadable plugin host built directly on Layer 2 `/grout`.
 
 public SemVer = ~/api/SemVer
 public semver_none = ~/api/semver_none
@@ -50,6 +50,13 @@ public QueueAllocation = ~/gpu/inst/QueueAllocation
 public Device = ~/gpu/device/Device
 public Queue = ~/gpu/device/Queue
 public PresentContext = ~/gpu/device/PresentContext
+public TlsfBlock = ~/gpu/alloc/TlsfBlock
+public TlsfAllocator = ~/gpu/alloc/TlsfAllocator
+public ResourceKind = ~/gpu/alloc/ResourceKind
+public Allocation = ~/gpu/alloc/Allocation
+public AllocationInfo = ~/gpu/alloc/AllocationInfo
+public AllocatorStats = ~/gpu/alloc/AllocatorStats
+public VulkanAllocator = ~/gpu/alloc/VulkanAllocator
 public RawBuffer = ~/gpu/buf/RawBuffer
 public Buffer = ~/gpu/buf/Buffer
 public BufferStore = ~/gpu/buf/BufferStore
@@ -111,6 +118,18 @@ public RelationStore = /grout/ecs/RelationStore
 public ResourceStore = /grout/ecs/ResourceStore
 public EventContext = /grout/ecs/EventContext
 public EventBus = /grout/ecs/EventBus
+public EventCursor = /grout/ecs/EventCursor
+public EventReader = ~/events/EventReader
+public FrameBeginEvent = ~/events/FrameBeginEvent
+public FrameEndEvent = ~/events/FrameEndEvent
+public WindowResizeEvent = ~/events/WindowResizeEvent
+public KeyEvent = ~/events/KeyEvent
+public MouseButtonEvent = ~/events/MouseButtonEvent
+public MouseScrollEvent = ~/events/MouseScrollEvent
+public ModReloadedEvent = ~/events/ModReloadedEvent
+public AssetReloadedEvent = ~/events/AssetReloadedEvent
+public EngineEvents = ~/events/EngineEvents
+public registerEngineEvents = ~/events/register
 public QueryFilter = /grout/ecs/QueryFilter
 public World = /grout/ecs/World
 public MetaWorld = /grout/ecs/MetaWorld

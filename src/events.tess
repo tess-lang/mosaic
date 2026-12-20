@@ -1,0 +1,270 @@
+;;; Unified Mosaic event facade (`/mosaic/events`) and portable engine/lifecycle event types.
+;;;
+;;; Freestanding dual-target module shared identically across the native host and sandboxed
+;;; Wasm32 mods. Combines:
+;;; - Synchronous hierarchical component cascades (`on`, `onWith`, `onTag`, `fire`, `fireDown`, `fireUp`)
+;;; - Synchronous world-level global handlers (`onGlobal`, `onGlobalWith`, `fireGlobal`)
+;;; - Double-buffered cursor-tracked queued event channels (`send`, `read`, `EventReader`)
+;;; - Built-in portable `EngineEvents` automatically dispatched by `PluginHost`.
+
+Ecs = /grout/ecs
+
+;;; Re-exported core event handle and control-flow types.
+public EntityId = Ecs/EntityId
+public Component = Ecs/Component
+public Event = Ecs/Event
+public EventId = Ecs/EventId
+public Relation = Ecs/Relation
+public EventResult = Ecs/EventResult
+public EventCursor = Ecs/EventCursor
+public Priority = Ecs/Priority
+public Propagation = Ecs/Propagation
+public GroutEcs = Ecs/GroutEcs
+public GroutEvents = Ecs/GroutEvents
+
+;;; Standard event handler priorities (lower runs earlier; ties break by registration order).
+public priority_first = Ecs/priority_first
+public priority_early = Ecs/priority_early
+public priority_normal = Ecs/priority_normal
+public priority_late = Ecs/priority_late
+public priority_last = Ecs/priority_last
+
+;;; Dual-target callback function pointer types.
+public HandlerFn = Ecs/SdkHandlerFn
+public StatefulHandlerFn = Ecs/SdkStatefulHandlerFn
+public TagHandlerFn = Ecs/SdkTagHandlerFn
+public GlobalHandlerFn = Ecs/SdkGlobalHandlerFn
+public StatefulGlobalHandlerFn = Ecs/SdkStatefulGlobalHandlerFn
+
+;;; Ergonomic per-reader cursor wrapper for consuming a typed queued event channel.
+public EventReader = Ecs/SdkEventReader
+
+;;; Single-line Wasm32 guest dispatch export alias (`public grout_dispatch_event = /mosaic/events/dispatch`).
+public dispatch = Ecs/dispatchEvent
+
+;;; Clear all local SDK event dispatch slots (used in native tests or manual re-registration).
+public resetHandlers = Ecs/resetSdkHandlers
+
+;;; Portable event emitted at the beginning of each rendered frame by `PluginHost.beginFrame`.
+public FrameBeginEvent = struct {
+    ;;; Monotonic frame counter.
+    .frame: U64 = 0
+    ;;; Frame delta time in seconds.
+    .dt: F32 = 0.0
+    ;;; Total elapsed time in seconds.
+    .elapsed: F64 = 0.0
+    ;;; Monotonic timestamp in nanoseconds.
+    .now_ns: I64 = 0
+    ;;; Active viewport width in pixels.
+    .viewport_w: U32 = 0
+    ;;; Active viewport height in pixels.
+    .viewport_h: U32 = 0
+}
+
+;;; Portable event emitted at the end of each rendered frame by `PluginHost.endFrame`.
+public FrameEndEvent = struct {
+    ;;; Monotonic frame counter matching `FrameBeginEvent.frame`.
+    .frame: U64 = 0
+    ;;; Frame delta time in seconds.
+    .dt: F32 = 0.0
+    ;;; Number of instanced quads rendered during this frame.
+    .drawn_quads: U32 = 0
+    ;;; Current GPU allocator used bytes from `VulkanAllocator.stats`.
+    .alloc_used_bytes: U64 = 0
+}
+
+;;; Portable event emitted when the primary render viewport changes dimensions.
+public WindowResizeEvent = struct {
+    ;;; New viewport width in pixels.
+    .width: U32 = 0
+    ;;; New viewport height in pixels.
+    .height: U32 = 0
+    ;;; Previous viewport width in pixels.
+    .prev_width: U32 = 0
+    ;;; Previous viewport height in pixels.
+    .prev_height: U32 = 0
+}
+
+;;; Portable event emitted on keyboard press or release transitions.
+public KeyEvent = struct {
+    ;;; Portable `/grout/window/KeyCode` key identifier.
+    .key: U16 = 0
+    ;;; `true` on the frame the key transitioned from up to down.
+    .pressed: Bool = false
+    ;;; `true` while the key is currently held down.
+    .down: Bool = false
+    ;;; `true` on the frame the key transitioned from down to up.
+    .released: Bool = false
+}
+
+;;; Portable event emitted on mouse button press or release transitions.
+public MouseButtonEvent = struct {
+    ;;; Portable `/grout/window/MouseButton` identifier (`0` = left, `1` = right, `2` = middle).
+    .button: U8 = 0
+    ;;; `true` on press transition.
+    .pressed: Bool = false
+    ;;; `true` on release transition.
+    .released: Bool = false
+    ;;; Pointer horizontal coordinate in logical window space.
+    .x: F32 = 0.0
+    ;;; Pointer vertical coordinate in logical window space.
+    .y: F32 = 0.0
+}
+
+;;; Portable event emitted when a non-zero mouse scroll wheel delta occurs.
+public MouseScrollEvent = struct {
+    ;;; Horizontal scroll delta.
+    .scroll_x: F32 = 0.0
+    ;;; Vertical scroll delta.
+    .scroll_y: F32 = 0.0
+    ;;; Pointer horizontal coordinate in logical window space.
+    .x: F32 = 0.0
+    ;;; Pointer vertical coordinate in logical window space.
+    .y: F32 = 0.0
+}
+
+;;; Portable event emitted whenever a watched Wasm32 mod completes or fails a live reload.
+public ModReloadedEvent = struct {
+    ;;; 64-bit FNV-1a hash of the reloaded mod identifier string (`modIdHash`).
+    .mod_id_hash: U64 = 0
+    ;;; Active mod generation after the reload attempt.
+    .generation: U32 = 0
+    ;;; Encoded `GuestReloadOutcome` discriminant (`2` = reloaded).
+    .outcome: U32 = 0
+    ;;; Number of inline SPIR-V shaders swapped during the reload.
+    .shaders_swapped: U32 = 0
+}
+
+;;; Portable event emitted whenever a watched `.tesspack` asset mount completes or fails a live reload.
+public AssetReloadedEvent = struct {
+    ;;; Raw `MountId` of the affected `.tesspack` mount.
+    .mount_id: U32 = 0
+    ;;; Active mount generation after the reload attempt.
+    .generation: U32 = 0
+    ;;; Encoded `AssetReloadOutcome` discriminant (`2` = reloaded).
+    .outcome: U32 = 0
+}
+
+;;; Compute the canonical 64-bit FNV-1a hash matching `ModReloadedEvent.mod_id_hash`.
+public modIdHash = fun mod_id: ptr $Rm slice U8 -> U64 with [/mem/Read Rm].
+    /hash/fnv1aBytes mod_id
+
+;;; Bundle of typed `Event` handles for all built-in Mosaic engine and lifecycle events.
+public EngineEvents = struct {
+    ;;; Frame begin lifecycle event (`"mosaic.event.FrameBegin"`).
+    .frame_begin: Event FrameBeginEvent = (Event FrameBeginEvent).fromId (EventId 0)
+    ;;; Frame end telemetry event (`"mosaic.event.FrameEnd"`).
+    .frame_end: Event FrameEndEvent = (Event FrameEndEvent).fromId (EventId 0)
+    ;;; Viewport resize notification (`"mosaic.event.WindowResize"`).
+    .window_resize: Event WindowResizeEvent = (Event WindowResizeEvent).fromId (EventId 0)
+    ;;; Keyboard edge transition event (`"mosaic.event.Key"`).
+    .key: Event KeyEvent = (Event KeyEvent).fromId (EventId 0)
+    ;;; Mouse button edge transition event (`"mosaic.event.MouseButton"`).
+    .mouse_button: Event MouseButtonEvent = (Event MouseButtonEvent).fromId (EventId 0)
+    ;;; Mouse wheel scroll delta event (`"mosaic.event.MouseScroll"`).
+    .mouse_scroll: Event MouseScrollEvent = (Event MouseScrollEvent).fromId (EventId 0)
+    ;;; Wasm32 mod hot-reload lifecycle event (`"mosaic.event.ModReloaded"`).
+    .mod_reloaded: Event ModReloadedEvent = (Event ModReloadedEvent).fromId (EventId 0)
+    ;;; `.tesspack` asset pack hot-reload event (`"mosaic.event.AssetReloaded"`).
+    .asset_reloaded: Event AssetReloadedEvent = (Event AssetReloadedEvent).fromId (EventId 0)
+}
+
+;;; Idempotently register or look up all built-in Mosaic `EngineEvents` through `GroutEcs`.
+public register = fun () -> EngineEvents with [GroutEcs, /ctrl/Err].
+    EngineEvents{
+        .frame_begin = Ecs/sdkRegisterEvent FrameBeginEvent "mosaic.event.FrameBegin"
+        .frame_end = Ecs/sdkRegisterEvent FrameEndEvent "mosaic.event.FrameEnd"
+        .window_resize = Ecs/sdkRegisterEvent WindowResizeEvent "mosaic.event.WindowResize"
+        .key = Ecs/sdkRegisterEvent KeyEvent "mosaic.event.Key"
+        .mouse_button = Ecs/sdkRegisterEvent MouseButtonEvent "mosaic.event.MouseButton"
+        .mouse_scroll = Ecs/sdkRegisterEvent MouseScrollEvent "mosaic.event.MouseScroll"
+        .mod_reloaded = Ecs/sdkRegisterEvent ModReloadedEvent "mosaic.event.ModReloaded"
+        .asset_reloaded = Ecs/sdkRegisterEvent AssetReloadedEvent "mosaic.event.AssetReloaded"
+    }
+
+;;; Idempotently register all built-in Mosaic `EngineEvents` directly on a concrete host `World`.
+public registerOnWorld = fun world: ptr $Rw (Ecs/World $RM $RSlab) -> EngineEvents
+    with [/mem/Read Rw, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
+        EngineEvents{
+            .frame_begin = world.registerEvent FrameBeginEvent "mosaic.event.FrameBegin"
+            .frame_end = world.registerEvent FrameEndEvent "mosaic.event.FrameEnd"
+            .window_resize = world.registerEvent WindowResizeEvent "mosaic.event.WindowResize"
+            .key = world.registerEvent KeyEvent "mosaic.event.Key"
+            .mouse_button = world.registerEvent MouseButtonEvent "mosaic.event.MouseButton"
+            .mouse_scroll = world.registerEvent MouseScrollEvent "mosaic.event.MouseScroll"
+            .mod_reloaded = world.registerEvent ModReloadedEvent "mosaic.event.ModReloaded"
+            .asset_reloaded = world.registerEvent AssetReloadedEvent "mosaic.event.AssetReloaded"
+        }
+
+;;; Register a typed component event handler.
+public on = Ecs/sdkOnEvent
+
+;;; Register a stateful typed component event handler passing `state_ptr` on every invocation.
+public onWith = Ecs/sdkOnEventWith
+
+;;; Register a typed zero-sized tag component event handler.
+public onTag = Ecs/sdkOnTagEvent
+
+;;; Register a typed world-level (global) event handler.
+public onGlobal = Ecs/sdkOnGlobal
+
+;;; Register a stateful world-level (global) event handler passing `state_ptr` on every invocation.
+public onGlobalWith = Ecs/sdkOnGlobalWith
+
+;;; Synchronously fire `ev` on `target` with explicit propagation `prop`, mutating `payload` in place.
+public fire = Ecs/sdkFire
+
+;;; Synchronously fire `ev` on `target` only (`Propagation.selfOnly ()`).
+public fireSelf = Ecs/sdkFireSelf
+
+;;; Synchronously fire `ev` cascading down one relationship `r0`.
+public fireDown = fun
+    ev: Event $E
+    target: EntityId
+    payload: ptr $RP E
+    r0: Relation
+-> EventResult with [GroutEvents, /mem/ReadWrite RP].
+    Ecs/sdkFire ev target payload (Propagation.cascadeDown1 r0)
+
+;;; Synchronously fire `ev` cascading down two relationships `r0` and `r1`.
+public fireDown2 = fun
+    ev: Event $E
+    target: EntityId
+    payload: ptr $RP E
+    r0: Relation
+    r1: Relation
+-> EventResult with [GroutEvents, /mem/ReadWrite RP].
+    Ecs/sdkFire ev target payload (Propagation.cascadeDown2 r0 r1)
+
+;;; Synchronously fire `ev` bubbling up one relationship `r0` (including `target`).
+public fireUp = fun
+    ev: Event $E
+    target: EntityId
+    payload: ptr $RP E
+    r0: Relation
+-> EventResult with [GroutEvents, /mem/ReadWrite RP].
+    Ecs/sdkFire ev target payload (Propagation.bubbleUp1 r0)
+
+;;; Synchronously fire `ev` bubbling up one relationship `r0`, excluding `target` itself.
+public fireUpExcludeSelf = fun
+    ev: Event $E
+    target: EntityId
+    payload: ptr $RP E
+    r0: Relation
+-> EventResult with [GroutEvents, /mem/ReadWrite RP].
+    Ecs/sdkFire ev target payload ((Propagation.bubbleUp1 r0).excludeSelf ())
+
+;;; Synchronously fire a world-level (global) event, mutating `payload` in place.
+public fireGlobal = Ecs/sdkFireGlobal
+
+;;; Enqueue a typed event onto the double-buffered per-frame event channel for `ev`.
+public send = Ecs/sdkSend
+
+;;; Return the number of unread queued events for `ev` starting at `cursor`.
+public queuedCount = Ecs/sdkQueuedCount
+
+;;; Iterate all unread queued events for `ev`, advancing `cursor` automatically.
+public read = Ecs/sdkReadEvents
+
+;;; Clear both buffers of the queued event channel for `ev`.
+public clearQueue = Ecs/sdkClearQueue

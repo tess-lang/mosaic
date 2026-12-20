@@ -14,11 +14,9 @@
         "<stdlib.h>"
         "<math.h>"
         "<vulkan/vulkan.h>"
-        "\"vk_mem_alloc.h\""
         "\"tess_wasmtime.h\""
     ]
     .include_dirs = [
-        "../../deps"
         "../../bindgen"
         "../../../tess/deps/wasmtime"
     ]
@@ -27,7 +25,6 @@
         "../../../grout/tess-out/lib"
     ]
     .libs = [
-        "vma"
         "glfw"
         "tess_wasmtime"
         "vulkan"
@@ -35,5 +32,4 @@
         "dl"
         "pthread"
     ]
-    .link_cpp = true
 }

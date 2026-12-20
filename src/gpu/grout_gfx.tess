@@ -1,5 +1,5 @@
 ;;; Layer 2 `/grout/gfx/GroutGfx` and `/grout/reload/ShaderPipelineSwapper` backend implemented
-;;; directly over Mosaic's Vulkan 1.3 + VMA bindless renderer (`Gpu`, `CommandBuffer`, `RawPipeline`).
+;;; directly over Mosaic's pure-Tess Vulkan 1.3 bindless renderer (`Gpu`, `CommandBuffer`, `RawPipeline`).
 ;;;
 ;;; Supports both `.spirv64` bindless BDA shaders and portable `.spirv32` inline shaders,
 ;;; atomic live shader replacement (`replaceShader` / `ShaderPipelineSwapper`) with rollback
@@ -100,7 +100,7 @@ SamplerList = /mem/ArrayList 'C VkGfxSamplerSlot
 PipelineList = /mem/ArrayList 'C VkGfxPipelineSlot
 BindGroupList = /mem/ArrayList 'C VkGfxBindGroupSlot
 
-;;; Native Vulkan 1.3 + VMA backend implementing Layer 2 `/grout/gfx/GroutGfx` and `ShaderPipelineSwapper`.
+;;; Native Vulkan 1.3 backend implementing Layer 2 `/grout/gfx/GroutGfx` and `ShaderPipelineSwapper`.
 public VulkanGfxBackend = newtype struct {
     .gpu: ptr 'C ~/gpu/gpu/Gpu
     .cmd: opt ptr 'C ~/gpu/cmd/CommandBuffer = null
@@ -498,8 +498,7 @@ public runGroutGfx = fun
         Gfx/GroutGfx.writeBuffer handle offset data => do
             when data.len > 0, bk.findBufferIdx handle is val bidx.
                 bp = bk.buffers.getPtr bidx catch unreachable
-                ainfo = bk.gpu.buffers.getAllocationInfo bp.raw
-                when ainfo.pMappedData is val mp.
+                when bk.gpu.buffers.getMappedPtr bp.raw is val mp.
                     off = /instr/castWrap USize offset
                     when off + data.len <= USize bp.size_bytes.
                         dst : ptr 'C slice U8 = /unsafe/eraseAction do

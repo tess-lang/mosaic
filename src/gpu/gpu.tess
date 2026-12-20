@@ -1,4 +1,4 @@
-;;; Core `Gpu` context: bindless descriptor pool/layout/set, VMA allocator, command pool,
+;;; Core `Gpu` context: bindless descriptor pool/layout/set, pure-Tess `VulkanAllocator`, command pool,
 ;;; resource stores, `ShaderModule`, and generic `RingBuffer` / `SliceRingBuffer`.
 
 public ShaderModule = newtype struct {
@@ -49,7 +49,7 @@ public ShaderModule = newtype struct {
 
 public Gpu = newtype struct {
     .device: opt ptr 'C ~/gpu/device/Device = null
-    .allocator: ~/ffi/vma/VmaAllocator = null
+    .allocator: opt ptr 'C ~/gpu/alloc/VulkanAllocator = null
     .max_images: U32 = 0
     .max_samplers: U32 = 0
     .descriptor_pool: ~/ffi/vk/VkDescriptorPool = null
@@ -175,42 +175,27 @@ public Gpu = newtype struct {
         rc_cp = ~/ffi/vk/vkCreateCommandPool device.handle (~/util/asCPtr @cpci) null (~/util/asCPtr @cmd_pool)
         ~/gpu/util/checkVk rc_cp "vkCreateCommandPool failed"
 
-        ip = device.inst orelse /ctrl/fail 'InvalidState "device missing instance pointer"
+        _ = device.inst orelse /ctrl/fail 'InvalidState "device missing instance pointer"
 
-        vma_fns = local /mem/zeroes ~/ffi/vma/VmaVulkanFunctions
-        vma_fns.vkGetInstanceProcAddr <- ~/ffi/vk/vkGetInstanceProcAddr
-        vma_fns.vkGetDeviceProcAddr <- ~/ffi/vk/vkGetDeviceProcAddr
-
-        vma_ci = local ~/ffi/vma/VmaAllocatorCreateInfo{
-            .flags = ~/ffi/vma/VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT
-            .physicalDevice = device.pdev
-            .device = device.handle
-            .preferredLargeHeapBlockSize = 0
-            .pAllocationCallbacks = null
-            .pDeviceMemoryCallbacks = null
-            .pHeapSizeLimit = null
-            .pVulkanFunctions = ~/util/asCPtr @vma_fns
-            .instance = ip.handle
-            .vulkanApiVersion = ~/ffi/vk/VK_API_VERSION_1_3
-            .pTypeExternalMemoryHandleTypes = null
-        }
-
-        vma_alloc = local ~/ffi/vma/VmaAllocator null
-        rc_vma = ~/ffi/vma/vmaCreateAllocator (~/util/asCPtr @vma_ci) (~/util/asCPtr @vma_alloc)
-        ~/gpu/util/checkVk rc_vma "vmaCreateAllocator failed"
+        alloc_ptr = /mem/create 'C ~/gpu/alloc/VulkanAllocator
+        alloc_ptr.* <- ~/gpu/alloc/VulkanAllocator.init
+            device.handle
+            device.mem_props
+            device.props.limits.bufferImageGranularity
+            device.props.limits.nonCoherentAtomSize
 
         Self{
             .device = ~/util/asCPtr device
-            .allocator = vma_alloc
+            .allocator = alloc_ptr
             .max_images = max_images
             .max_samplers = max_samplers
             .descriptor_pool = desc_pool
             .descriptor_layout = desc_layout
             .descriptor_set = desc_set
             .command_pool = cmd_pool
-            .buffers = ~/gpu/buf/BufferStore.init device.handle vma_alloc
+            .buffers = ~/gpu/buf/BufferStore.init device.handle alloc_ptr
             .samplers = ~/gpu/sampler/SamplerStore.init device.handle desc_set max_samplers
-            .images = ~/gpu/image/ImageStore.init device.handle vma_alloc desc_set max_images
+            .images = ~/gpu/image/ImageStore.init device.handle alloc_ptr desc_set max_images
         }
 
     deinit = fun self: ptr $R Self -> () with [
@@ -223,8 +208,9 @@ public Gpu = newtype struct {
         self.samplers.deinit ()
         self.buffers.deinit ()
 
-        when self.allocator != null.
-            ~/ffi/vma/vmaDestroyAllocator self.allocator
+        when self.allocator is val alloc_ptr.
+            alloc_ptr.deinit ()
+            /mem/destroy alloc_ptr
             self.allocator <- null
 
         when self.device is val dev.
@@ -242,6 +228,15 @@ public Gpu = newtype struct {
         when self.device is val dev.
             return dev.handle
         null
+
+    ;;; Return live memory usage and block statistics from the pure-Tess `VulkanAllocator`.
+    allocatorStats = fun self: ptr $R Self -> ~/gpu/alloc/AllocatorStats with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        when self.allocator is val alloc_ptr.
+            return alloc_ptr.stats ()
+        ~/gpu/alloc/AllocatorStats{}
 
     waitDeviceIdle = fun self: ptr $R Self -> () with [
         /mem/Read R
@@ -491,8 +486,8 @@ public RingBuffer = fun T: Type -> Type.
             usage = ~/gpu/types/BufferUsage.shader_device_address
             mem_flags = ~/gpu/types/MemoryFlags.host_visible_coherent
             mb = gpu.createRawBufferAdvanced (/instr/castWrap U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
-            info = gpu.buffers.getAllocationInfo mb
-            bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) info.pMappedData
+            mapped = gpu.buffers.getMappedPtr mb
+            bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) mapped
             when bptr == null.
                 gpu.destroyRawBuffer mb
                 /ctrl/fail 'MemoryMapFailed "ring buffer allocation was not persistently mapped"
@@ -554,8 +549,8 @@ public SliceRingBuffer = fun T: Type -> Type.
                 usage = ~/gpu/types/BufferUsage.shader_device_address
                 mem_flags = ~/gpu/types/MemoryFlags.host_visible_coherent
                 mb = gpu.createRawBufferAdvanced (/refl/convert U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
-                info = gpu.buffers.getAllocationInfo mb
-                bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) info.pMappedData
+                mapped = gpu.buffers.getMappedPtr mb
+                bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) mapped
                 when bptr == null.
                     gpu.destroyRawBuffer mb
                     /ctrl/fail 'MemoryMapFailed "SliceRingBuffer allocation was not persistently mapped"

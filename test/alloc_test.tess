@@ -1,0 +1,187 @@
+;;; Pure-Tess TLSF sub-allocator and Vulkan 1.3 `VulkanAllocator` verification tests:
+;;; - O(1) TLSF splitting, bidirectional coalescing, high-alignment front-padding, OOM, and stress invariants
+;;; - Real Vulkan 1.3 pooled linear/optimal separation, BDA addresses, persistent mapping, dedicated fallback,
+;;;   block reclamation, and zero validation errors.
+
+Alloc = /mosaic/gpu/alloc
+Vk = /mosaic/ffi/vk
+
+private xorshift64 = fun state: ptr $R U64 -> U64 with [/mem/ReadWrite R].
+    x = local state.*
+    x <- x bxor (x bshl 13)
+    x <- x bxor (x bshr 7)
+    x <- x bxor (x bshl 17)
+    state.* <- x
+    x
+
+test tlsf_split_coalesce_and_alignment = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        tlsf = local Alloc/TlsfAllocator.init 65536
+        defer tlsf.deinit ()
+        tlsf.validateInvariants ()
+        /testing/expect. tlsf.isEmpty ()
+
+        ;; Basic sequential allocation and alignment.
+        b0 = tlsf.alloc 300 256 orelse /ctrl/fail 'AllocFailed "b0 alloc failed"
+        /testing/expectEqual (U64 0) b0.offset
+        /testing/expectEqual (U64 512) b0.size
+
+        ;; High alignment (4096) splits front padding cleanly and returns aligned offset.
+        b1 = tlsf.alloc 1024 4096 orelse /ctrl/fail 'AllocFailed "b1 aligned alloc failed"
+        /testing/expectEqual (U64 0) (b1.offset % 4096)
+        /testing/expect. b1.offset >= b0.offset + b0.size
+        /testing/expectEqual (U64 1024) b1.size
+
+        ;; Front padding [512, 4096) should be reusable for smaller allocations.
+        b2 = tlsf.alloc 512 256 orelse /ctrl/fail 'AllocFailed "b2 pad reuse failed"
+        /testing/expect. b2.offset < b1.offset
+        tlsf.validateInvariants ()
+
+        ;; Free in out-of-order sequence to exercise both left and right coalescing.
+        tlsf.free b0.node_idx
+        tlsf.validateInvariants ()
+        tlsf.free b2.node_idx
+        tlsf.validateInvariants ()
+        tlsf.free b1.node_idx
+        tlsf.validateInvariants ()
+
+        /testing/expect. tlsf.isEmpty ()
+        /testing/expectEqual (U64 0) tlsf.used_bytes
+
+        ;; Full-capacity allocation after full coalescing must succeed at offset 0.
+        full = tlsf.alloc 65536 256 orelse /ctrl/fail 'AllocFailed "full-block alloc after coalesce failed"
+        /testing/expectEqual (U64 0) full.offset
+        /testing/expectEqual (U64 65536) full.size
+        oom = match tlsf.alloc 256 256.
+            null => true
+            val _ => false
+        /testing/expect oom
+        tlsf.free full.node_idx
+        tlsf.validateInvariants ()
+        /testing/expect. tlsf.isEmpty ()
+
+test tlsf_randomized_stress_invariants = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        tlsf = local Alloc/TlsfAllocator.init 4_194_304
+        defer tlsf.deinit ()
+
+        live = local (/mem/ArrayList 'C Alloc/TlsfBlock).empty
+        defer live.deinit ()
+
+        rng = local U64 0x9e37_79b9_7f4a_7c15
+        step = local U32 0
+        while step < 500.
+            r = xorshift64 @rng
+            do_free = live.len () > 0 and (live.len () >= 64 or r band 3 == 0)
+            if do_free.
+                idx = /instr/castWrap USize ((r bshr 8) % U64 (live.len ()))
+                blk = live.swapRemove idx catch unreachable
+                tlsf.free blk.node_idx
+            else
+                sz = 256 + ((r bshr 4) % 32768)
+                align_pow = U64 (8 + ((r bshr 20) % 5))
+                al = U64 1 bshl align_pow
+                when tlsf.alloc sz al is val blk.
+                    /testing/expectEqual (U64 0) (blk.offset % al)
+                    /testing/expect. blk.size >= sz
+                    live.append blk
+            when step % 25 == 0.
+                tlsf.validateInvariants ()
+            step <- step + 1
+
+        ;; Drain all remaining live blocks and verify total reclamation.
+        while live.len () > 0.
+            blk = live.pop () orelse unreachable
+            tlsf.free blk.node_idx
+        tlsf.validateInvariants ()
+        /testing/expect. tlsf.isEmpty ()
+        /testing/expectEqual (U64 0) tlsf.used_bytes
+
+test vulkan_allocator_pools_dedicated_and_stats = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        empty_exts = local [null : /c/CStr]
+        inst = local /mosaic/gpu/inst/Instance.init true "mosaic_alloc_test" /mosaic/api/engine_version empty_exts[0 ..< 0]
+        defer inst.deinit ()
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+        gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+        defer gpu.deinit ()
+
+        ;; Allocate multiple device-local BDA buffers and verify they sub-allocate from a shared block.
+        b0 = gpu.createRawBuffer 4096
+        b1 = gpu.createRawBuffer 8192
+        b2 = gpu.createRawBuffer 16384
+        i0 = gpu.buffers.getAllocationInfo b0
+        i1 = gpu.buffers.getAllocationInfo b1
+        i2 = gpu.buffers.getAllocationInfo b2
+        /testing/expect. not i0.is_dedicated and not i1.is_dedicated and not i2.is_dedicated
+        mem0 : USize = /unsafe/eraseAction. /refl/bitCast USize i0.memory
+        mem1 : USize = /unsafe/eraseAction. /refl/bitCast USize i1.memory
+        mem2 : USize = /unsafe/eraseAction. /refl/bitCast USize i2.memory
+        /testing/expect. mem0 != 0 and mem0 == mem1 and mem1 == mem2
+        /testing/expect. i0.offset != i1.offset and i1.offset != i2.offset
+        /testing/expect. gpu.rawBufferAddress b0 != 0
+        /testing/expect. gpu.rawBufferAddress b1 != 0
+
+        ;; Allocate optimal-tiling images and verify they live in a separate pool block from linear buffers.
+        img0 = gpu.createImage 256 256
+        img1 = gpu.createImage 128 128
+        img_slot0 = gpu.images.getSlot img0
+        img_slot1 = gpu.images.getSlot img1
+        imem0 : USize = /unsafe/eraseAction. /refl/bitCast USize img_slot0.state.allocation.memory
+        imem1 : USize = /unsafe/eraseAction. /refl/bitCast USize img_slot1.state.allocation.memory
+        /testing/expect. imem0 != 0 and imem0 != mem0 and imem0 == imem1
+
+        ;; Allocate host-visible persistent-mapped buffers and verify CPU write/read round-trip.
+        hv_flags = Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT bor Vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
+        hv0 = gpu.createRawBufferAdvanced 1024 Vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT hv_flags
+        hv1 = gpu.createRawBufferAdvanced 2048 Vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT hv_flags
+        m0 = gpu.buffers.getMappedPtr hv0 orelse /ctrl/fail 'MemoryMapFailed "hv0 not mapped"
+        m1 = gpu.buffers.getMappedPtr hv1 orelse /ctrl/fail 'MemoryMapFailed "hv1 not mapped"
+        /testing/expect. m0 != m1
+        /unsafe/eraseAction. do
+            p0 : ptr 'C buffer U32 = /refl/bitCast m0
+            p1 : ptr 'C buffer U32 = /refl/bitCast m1
+            p0[0] <- 0xdead_beef
+            p1[0] <- 0xcafe_babe
+            /testing/expectEqual (U32 0xdead_beef) p0[0]
+            /testing/expectEqual (U32 0xcafe_babe) p1[0]
+
+        ;; Dedicated large allocation (>= dedicated_threshold = 32 MiB).
+        big = gpu.createRawBuffer 33_554_432
+        big_info = gpu.buffers.getAllocationInfo big
+        /testing/expect. big_info.is_dedicated
+        st_peak = gpu.allocatorStats ()
+        /testing/expectEqual (U32 1) st_peak.dedicated_count
+        /testing/expectEqual (U32 8) st_peak.live_allocations
+        /testing/expect. st_peak.used_bytes >= 33_554_432
+
+        gpu.destroyRawBuffer big
+        gpu.destroyRawBuffer hv1
+        gpu.destroyRawBuffer hv0
+        gpu.destroyImage img1
+        gpu.destroyImage img0
+        gpu.destroyRawBuffer b2
+        gpu.destroyRawBuffer b1
+        gpu.destroyRawBuffer b0
+
+        st_end = gpu.allocatorStats ()
+        /testing/expectEqual (U32 0) st_end.dedicated_count
+        /testing/expectEqual (U32 0) st_end.live_allocations
+        /testing/expectEqual (U64 0) st_end.used_bytes
+        /testing/expect. st_end.peak_used_bytes >= 33_554_432
+
+        gpu.waitDeviceIdle ()
+        /testing/expectEqual (U32 0) (inst.validationErrors ())

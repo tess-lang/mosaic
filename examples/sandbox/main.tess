@@ -469,9 +469,11 @@ private runSandbox = fun () -> () with [
         rq.camera_zoom <- rq.camera_zoom * cur_zoom
         when overlay_enabled and overlay_pass.loaded.
             _ = overlay_pass.execute rq dt_sec
+        drawn_quads = local U32 0
         _ = mw.withFrame fid cmd. fun tgt.
-            _ = renderer.renderQueue fid cmd tgt.target rq elapsed_sec
+            drawn_quads <- renderer.renderQueue fid cmd tgt.target rq elapsed_sec
             ()
+        host.endFrame drawn_quads (gpu.allocatorStats ()).used_bytes
 
         frame_index <- frame_index + 1
 

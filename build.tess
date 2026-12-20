@@ -7,44 +7,6 @@
 
 private OwnedStr = fun R: Region -> Type. /mem/ArrayList R U8
 
-private buildVma = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
-    lib_file = local ctx.outPath "libvma.a"
-    defer lib_file.deinit ()
-    src_file = local ctx.path "deps/vma_impl.cpp"
-    defer src_file.deinit ()
-    hdr_file = local ctx.path "deps/vk_mem_alloc.h"
-    defer hdr_file.deinit ()
-    ins = local [src_file.slice (), hdr_file.slice ()]
-    unless ctx.isStaleOne (lib_file.slice ()) ins[0 ..< 2]. return
-
-    ctx.log "Building VMA static library -> mosaic/tess-out/libvma.a"
-    /fs/mkdir R (ctx.outDir ())
-    obj_file = local ctx.outPath "vma_impl.o"
-    defer do
-        (/fs/remove R (obj_file.slice ())) catch ()
-        obj_file.deinit ()
-    deps_dir = local ctx.path "deps"
-    defer deps_dir.deinit ()
-
-    cc = local (/process/Command R).init (ctx.resolveCxx ())
-    defer cc.deinit ()
-    cc.arg "-std=c++17"
-    cc.arg "-O2"
-    cc.arg "-I"
-    cc.arg (deps_dir.slice ())
-    cc.arg "-c"
-    cc.arg (src_file.slice ())
-    cc.arg "-o"
-    cc.arg (obj_file.slice ())
-    ctx.runChecked @cc "failed to compile VMA C++ implementation"
-
-    car = local (/process/Command R).init (ctx.resolveAr ())
-    defer car.deinit ()
-    car.arg "rcs"
-    car.arg (lib_file.slice ())
-    car.arg (obj_file.slice ())
-    ctx.runChecked @car "failed to archive libvma.a"
-
 private buildGlfw = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     grout_lib = local ctx.path "../grout/tess-out/lib/libglfw.a"
     defer grout_lib.deinit ()
@@ -158,6 +120,8 @@ private buildPlugins = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Na
     defer d_sbt.deinit ()
     d_ev = local ctx.path "../grout/src/ecs/sdk_events.tess"
     defer d_ev.deinit ()
+    d_mev = local ctx.path "src/events.tess"
+    defer d_mev.deinit ()
     d_wd = local ctx.path "../grout/src/ecs/sdk.tess"
     defer d_wd.deinit ()
     d_rn = local ctx.path "src/sdk/render.tess"
@@ -191,9 +155,9 @@ private buildPlugins = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Na
 
         ins = local [
             src_p.slice (), man_p.slice (), ext_p.slice (), d_sim.slice (), d_st.slice (), d_sbt.slice ()
-            d_ev.slice (), d_wd.slice (), d_rn.slice (), d_tm.slice (), ctx.compiler ()
+            d_ev.slice (), d_mev.slice (), d_wd.slice (), d_rn.slice (), d_tm.slice (), ctx.compiler ()
         ]
-        needs_build = (ps.emit_abi and not /fs/exists R (out_a.slice ())) or ctx.isStaleOne (out_w.slice ()) ins[0 ..< 11]
+        needs_build = (ps.emit_abi and not /fs/exists R (out_a.slice ())) or ctx.isStaleOne (out_w.slice ()) ins[0 ..< 12]
         when needs_build.
             cmd = local ctx.tessCmd ()
             defer cmd.deinit ()
@@ -255,32 +219,7 @@ private regenBindings = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/N
     c1.arg (vk_out.slice ())
     ctx.runChecked @c1 "failed to generate vk.tess"
 
-    ;; VMA
-    ctx.log "Generating mosaic/src/ffi/vma.tess"
-    vma_cfg = local ctx.path "bindgen/vma.bindgen.tess"
-    defer vma_cfg.deinit ()
-    vma_out = local ctx.path "src/ffi/vma.tess"
-    defer vma_out.deinit ()
-    deps_dir = local ctx.path "deps"
-    defer deps_dir.deinit ()
-    vma_h = local ctx.path "deps/vk_mem_alloc.h"
-    defer vma_h.deinit ()
-    c2 = local ctx.tessCmd ()
-    defer c2.deinit ()
-    c2.arg "bindgen"
-    c2.arg "--lang=tess"
-    c2.arg "--config"
-    c2.arg (vma_cfg.slice ())
-    c2.arg "-I"
-    c2.arg "/usr/include"
-    c2.arg "-I"
-    c2.arg (deps_dir.slice ())
-    c2.arg (vma_h.slice ())
-    c2.arg "-o"
-    c2.arg (vma_out.slice ())
-    ctx.runChecked @c2 "failed to generate vma.tess"
-
-    ;; Vulkan & VMA bindings (GLFW lives in `/grout/window` and Wasmtime in `/tess/driver/wasmtime_ffi`)
+    ;; Vulkan bindings (allocator is pure Tess in `src/gpu/alloc.tess`, GLFW lives in `/grout/window`, Wasmtime in `/tess/driver/wasmtime_ffi`)
 
 private runTests = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     ;; Run engine test suite (`mosaic/test/`)
@@ -398,12 +337,10 @@ private runSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Nati
     ctx.runChecked @cmd "mosaic_sandbox exited with error"
 
 public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEffects R).
-    s_vma = b.addTask "vma" buildVma
     s_glfw = b.addTask "glfw" buildGlfw
     s_wt = b.addTask "wasmtime" buildWasmtime
 
-    s_deps = b.step "deps" "Build native C/C++/Rust dependencies (VMA, GLFW 3.4, Wasmtime)"
-    b.dependOn s_deps s_vma
+    s_deps = b.step "deps" "Build native C/Rust dependencies (GLFW 3.4, Wasmtime)"
     b.dependOn s_deps s_glfw
     b.dependOn s_deps s_wt
 
@@ -417,7 +354,7 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
     s_abi = b.addTask "bindgen-abi" buildBindgenAbi
     b.dependOn s_abi s_plugins
 
-    s_regen = b.addNamedTask "regen-bindings" "Regenerate src/ffi/{vk,vma}.tess from .bindgen.tess configs" regenBindings
+    s_regen = b.addNamedTask "regen-bindings" "Regenerate src/ffi/vk.tess from bindgen/vk.bindgen.tess" regenBindings
     b.dependOn s_regen s_glfw
 
     s_test = b.addNamedTask "test" "Build deps, shaders, assets, plugins, and run Mosaic native test suite" runTests
@@ -429,8 +366,8 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
     b.aliasStep "default" "Default step (builds deps, shaders, assets, plugins, and runs tests)" s_test
 
     s_demo = b.addNamedTask "demo" "Build mosaic_demo executable" buildDemo
-    b.dependOn s_demo s_vma
     b.dependOn s_demo s_glfw
+    b.dependOn s_demo s_wt
 
     s_run_demo = b.addNamedTask "run-demo" "Build and run mosaic_demo" runDemo
     b.dependOn s_run_demo s_demo

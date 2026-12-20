@@ -1,4 +1,4 @@
-;;; Host-visible coherent CPU->GPU `StagingBuffer`.
+;;; Host-visible coherent CPU->GPU `StagingBuffer` and typed staging helpers.
 
 public StagingBuffer = newtype struct {
     .managed_buffer: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
@@ -6,6 +6,7 @@ public StagingBuffer = newtype struct {
     .offset: U64 = 0
     .capacity: U64 = 0
 } with
+    ;;; Allocate a persistently mapped host-visible staging buffer of `capacity` bytes.
     init = fun
         buffers: ptr $RB ~/gpu/buf/BufferStore
         capacity: U32
@@ -13,8 +14,8 @@ public StagingBuffer = newtype struct {
         usage: ~/ffi/vk/VkBufferUsageFlags = ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
         mem_flags = ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         mb = buffers.create capacity usage mem_flags
-        info = buffers.getAllocationInfo mb
-        mptr: opt ptr 'C buffer U8 = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer U8) info.pMappedData
+        mapped = buffers.getMappedPtr mb
+        mptr: opt ptr 'C buffer U8 = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer U8) mapped
         when mptr == null.
             buffers.destroy mb
             /ctrl/fail 'MemoryMapFailed "staging buffer allocation was not persistently mapped"
@@ -25,6 +26,7 @@ public StagingBuffer = newtype struct {
             .capacity = /instr/castWrap U64 capacity
         }
 
+    ;;; Destroy the backing staging buffer.
     deinit = fun
         self: ptr $R Self
         buffers: ptr $RB ~/gpu/buf/BufferStore
@@ -42,8 +44,13 @@ public StagingBuffer = newtype struct {
             self.offset <- 0
             self.capacity <- 0
 
+    ;;; Reset the linear bump cursor to offset `0` for the next frame.
     reset = fun self: ptr $R Self -> () with [/mem/Write R].
         self.offset <- 0
+
+    ;;; Return remaining free bytes in this staging buffer.
+    remaining = fun self: ptr $R Self -> U64 with [/mem/Read R].
+        if self.offset <= self.capacity. self.capacity - self.offset else 0
 
     ;;; Copy `bytes` into the staging buffer at the current offset; returns the starting offset.
     push = fun
@@ -69,3 +76,13 @@ public StagingBuffer = newtype struct {
     -> U64 with [/mem/ReadWrite R, /mem/Read RD, /mem/Write 'C, /ctrl/Err].
         self.offset <- /mem/alignForwardT self.offset alignment
         self.push bytes
+
+    ;;; Push a typed value `value` aligned to its natural alignment; returns the starting byte offset.
+    pushValue = fun self: ptr $R Self, value: $T -> U64 with [
+        /mem/ReadWrite R
+        /mem/Write 'C
+        /ctrl/Err
+    ].
+        loc = local value
+        al = U64 (USize (/refl/alignOf T))
+        self.pushAligned al (/unsafe/eraseAction (/mem/asBytes @loc))

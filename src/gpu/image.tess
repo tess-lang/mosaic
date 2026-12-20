@@ -1,23 +1,32 @@
-;;; Generational GPU image handle and bindless VMA-backed `ImageStore`.
+;;; Generational GPU image handle and bindless `VulkanAllocator`-backed `ImageStore`.
 
+Alloc = ~/gpu/alloc
+
+;;; Maximum bindless sampled-image descriptor capacity.
 public max_capacity: U32 = 65535
 
+;;; Generational handle referencing a bindless GPU image slot.
 public Image = newtype struct [/attr/bitpacked] {
     .storage_index: U32
     .generation: U32
 } with
+    ;;; Return the slot storage index.
     index = fun self: Self -> U32. self.storage_index
+    ;;; Return the slot generation counter.
     gen = fun self: Self -> U32. self.generation
+    ;;; Convert to a shader-side bindless `ImageHandle`.
     handle = fun self: Self -> ~/gpu/shader_types/ImageHandle.
         ~/gpu/shader_types/ImageHandle.fromIndex self.storage_index
 
+;;; Backing Vulkan image, view, layout, and allocation stored per `ImageStore` slot.
 public ImageState = struct {
     .handle: ~/ffi/vk/VkImage = null
     .view: ~/ffi/vk/VkImageView = null
     .layout: ~/ffi/vk/VkImageLayout = 0
-    .allocation: ~/ffi/vma/VmaAllocation = null
+    .allocation: Alloc/Allocation = Alloc/Allocation{}
 }
 
+;;; Stored image dimensions, format, and Vulkan state.
 public ImageEntry = struct {
     .width: U32 = 0
     .height: U32 = 0
@@ -25,56 +34,65 @@ public ImageEntry = struct {
     .state: ImageState = ImageState{ .../refl/defaults }
 }
 
+;;; Default image pixel format (`R8G8B8A8_UNORM`).
 public default_format: ~/ffi/vk/VkFormat =
     ~/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM
 
+;;; Default image usage flags (`TRANSFER_DST | SAMPLED | COLOR_ATTACHMENT`).
 public default_usage: ~/ffi/vk/VkImageUsageFlags =
     ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_DST_BIT
         bor ~/ffi/vk/VK_IMAGE_USAGE_SAMPLED_BIT
         bor ~/ffi/vk/VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
 
+;;; Default image memory property flags (`DEVICE_LOCAL`).
 public default_mem_flags: ~/ffi/vk/VkMemoryPropertyFlags =
     ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
 
 ImagePool = /mem/SlotMap 'C ImageEntry
 
+;;; Generational pool managing bindless GPU images backed by `VulkanAllocator`.
 public ImageStore = newtype struct {
     .device: ~/ffi/vk/VkDevice = null
-    .allocator: ~/ffi/vma/VmaAllocator = null
+    .allocator: opt ptr 'C Alloc/VulkanAllocator = null
     .descriptor_set: ~/ffi/vk/VkDescriptorSet = null
     .max_images: U32 = 0
     .pool: ImagePool = ImagePool{ .../refl/defaults }
 } with
+    ;;; Initialize an `ImageStore` bound to `dev`, `allocator`, and bindless `desc_set`.
     init = fun
         dev: ~/ffi/vk/VkDevice
-        vma_alloc: ~/ffi/vma/VmaAllocator
+        allocator: ptr 'C Alloc/VulkanAllocator
         desc_set: ~/ffi/vk/VkDescriptorSet
         max_imgs: U32
     -> Self.
         Self{
             .device = dev
-            .allocator = vma_alloc
+            .allocator = allocator
             .descriptor_set = desc_set
             .max_images = max_imgs
             .../refl/defaults
         }
 
+    ;;; Destroy all live image views, images, and allocations, then release the slot pool.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /host/Interop
     ].
-        slots = self.pool.slots.slice ()
-        i = local USize 0
-        while i < slots.len.
-            slot = slots[i]
-            when slot.alive.
-                ~/ffi/vk/vkDestroyImageView self.device slot.value.state.view null
-                ~/ffi/vma/vmaDestroyImage self.allocator slot.value.state.handle slot.value.state.allocation
-            i <- i + 1
+        when self.allocator is val alloc.
+            slots = self.pool.slots.slice ()
+            i = local USize 0
+            while i < slots.len.
+                slot = slots[i]
+                when slot.alive.
+                    ~/ffi/vk/vkDestroyImageView self.device slot.value.state.view null
+                    alloc.destroyImage slot.value.state.handle slot.value.state.allocation catch ()
+                i <- i + 1
         self.pool.deinit ()
+        self.allocator <- null
 
+    ;;; Create an optimal-tiling 2D image, image view, and bindless descriptor entry.
     create = fun
         self: ptr $R Self
         width: U32
@@ -84,6 +102,7 @@ public ImageStore = newtype struct {
         mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
     -> Image with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "image dimensions must be > 0"
+        alloc = self.allocator orelse /ctrl/fail 'InvalidState "ImageStore missing VulkanAllocator"
 
         storage_index = self.pool.reserveSlot self.max_images
         unwind defer (self.pool.releaseUnusedSlot storage_index catch ())
@@ -106,39 +125,15 @@ public ImageStore = newtype struct {
             .initialLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
         }
 
-        aci = local ~/ffi/vma/VmaAllocationCreateInfo{
-            .flags = 0
-            .usage = ~/ffi/vma/VMA_MEMORY_USAGE_AUTO
-            .requiredFlags = mem_flags
-            .preferredFlags = 0
-            .memoryTypeBits = 0
-            .pool = null
-            .pUserData = null
-            .priority = 0.0
-            .minAlignment = 0
-        }
-
-        vk_img = local ~/ffi/vk/VkImage null
-        vma_alloc = local ~/ffi/vma/VmaAllocation null
-        alloc_info = local /mem/zeroes ~/ffi/vma/VmaAllocationInfo
-
-        rc_img = ~/ffi/vma/vmaCreateImage
-            self.allocator
-            (~/util/asCPtr @ici)
-            (~/util/asCPtr @aci)
-            (~/util/asCPtr @vk_img)
-            (~/util/asCPtr @vma_alloc)
-            (~/util/asCPtr @alloc_info)
-
-        ~/gpu/util/checkVk rc_img "vmaCreateImage failed"
-        unwind defer ~/ffi/vma/vmaDestroyImage self.allocator vk_img vma_alloc
+        res = alloc.createImage @ici mem_flags
+        unwind defer (alloc.destroyImage res.image res.alloc catch ())
 
         ident: ~/ffi/vk/VkComponentSwizzle = ~/ffi/vk/VK_COMPONENT_SWIZZLE_IDENTITY
         vci = local ~/ffi/vk/VkImageViewCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
             .pNext = null
             .flags = 0
-            .image = vk_img
+            .image = res.image
             .viewType = ~/ffi/vk/VK_IMAGE_VIEW_TYPE_2D
             .format = format
             .components = { .r = ident, .g = ident, .b = ident, .a = ident }
@@ -155,7 +150,7 @@ public ImageStore = newtype struct {
         rc_view = ~/ffi/vk/vkCreateImageView self.device (~/util/asCPtr @vci) null (~/util/asCPtr @vk_view)
         ~/gpu/util/checkVk rc_view "vkCreateImageView failed"
 
-        ;; register in bindless descriptor set (binding 0 = sampled images)
+        ;; Register in bindless descriptor set (binding 0 = sampled images).
         img_info = local ~/ffi/vk/VkDescriptorImageInfo{
             .sampler = null
             .imageView = vk_view
@@ -181,10 +176,10 @@ public ImageStore = newtype struct {
             .height = height
             .format = format
             .state = {
-                .handle = vk_img
+                .handle = res.image
                 .view = vk_view
                 .layout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
-                .allocation = vma_alloc
+                .allocation = res.alloc
             }
         }
         Image{
@@ -192,6 +187,7 @@ public ImageStore = newtype struct {
             .generation = h.generation
         }
 
+    ;;; Look up the stored `ImageEntry` for a live `Image`.
     getSlot = fun self: ptr $R Self, img: Image -> ImageEntry with [
         /mem/Read R
         /mem/Read 'C
@@ -199,6 +195,7 @@ public ImageStore = newtype struct {
     ].
         self.pool.get img.storage_index img.generation
 
+    ;;; Return the underlying `VkImage` handle.
     getHandle = fun self: ptr $R Self, img: Image -> ~/ffi/vk/VkImage with [
         /mem/Read R
         /mem/Read 'C
@@ -206,6 +203,7 @@ public ImageStore = newtype struct {
     ].
         (self.getSlot img).state.handle
 
+    ;;; Return the underlying `VkImageView` handle.
     getView = fun self: ptr $R Self, img: Image -> ~/ffi/vk/VkImageView with [
         /mem/Read R
         /mem/Read 'C
@@ -213,6 +211,7 @@ public ImageStore = newtype struct {
     ].
         (self.getSlot img).state.view
 
+    ;;; Return the tracked `VkImageLayout`.
     getLayout = fun self: ptr $R Self, img: Image -> ~/ffi/vk/VkImageLayout with [
         /mem/Read R
         /mem/Read 'C
@@ -220,6 +219,7 @@ public ImageStore = newtype struct {
     ].
         (self.getSlot img).state.layout
 
+    ;;; Update the tracked `VkImageLayout` after a pipeline barrier.
     setLayout = fun self: ptr $R Self, img: Image, new_layout: ~/ffi/vk/VkImageLayout -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
@@ -228,9 +228,11 @@ public ImageStore = newtype struct {
         entry_ptr = self.pool.getPtr img.storage_index img.generation
         entry_ptr.state.layout <- new_layout
 
+    ;;; Return the image width in pixels.
     getWidth = fun self: ptr $R Self, img: Image -> U32 with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
         (self.getSlot img).width
 
+    ;;; Return the image height in pixels.
     getHeight = fun self: ptr $R Self, img: Image -> U32 with [
         /mem/Read R
         /mem/Read 'C
@@ -238,6 +240,7 @@ public ImageStore = newtype struct {
     ].
         (self.getSlot img).height
 
+    ;;; Build an opaque `RenderTarget` wrapping `img`'s view, extent, and format.
     getRenderTarget = fun self: ptr $R Self, img: Image -> ~/gpu/types/RenderTarget with [
         /mem/Read R
         /mem/Read 'C
@@ -247,6 +250,7 @@ public ImageStore = newtype struct {
         fmt = ~/gpu/types/formatFromVk slot.format
         ~/gpu/types/RenderTarget.fromVkView slot.state.view [slot.width, slot.height] fmt
 
+    ;;; Destroy `img`'s view, `VkImage`, and backing allocation.
     destroy = fun self: ptr $R Self, img: Image -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
@@ -254,6 +258,7 @@ public ImageStore = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
+        alloc = self.allocator orelse /ctrl/fail 'InvalidState "ImageStore missing VulkanAllocator"
         entry = self.pool.remove img.storage_index img.generation
         ~/ffi/vk/vkDestroyImageView self.device entry.state.view null
-        ~/ffi/vma/vmaDestroyImage self.allocator entry.state.handle entry.state.allocation
+        alloc.destroyImage entry.state.handle entry.state.allocation

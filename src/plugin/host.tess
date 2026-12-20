@@ -14,6 +14,7 @@ Asset = /grout/asset
 Win = /grout/window
 
 Ren = ~/sdk/render
+Ev = ~/events
 RenderQueue = Ren/RenderQueue 'C
 QuadCmd = Ren/QuadCmd
 
@@ -149,10 +150,40 @@ private registerMosaicRenderEnv : KH/ExtraEnvConfigFn = fun env, policy, user_da
         env.provideFunc "mosaic.render" "whiteImage" ek r_i32[0 ..< 1] cbRenderWhiteImg user_data
         env.provideFunc "mosaic.render" "defaultSampler" ek r_i32[0 ..< 1] cbRenderDefaultSamp user_data
 
-;;; Mosaic Layer 3 plugin host combining `/grout/host/WasmHost` with a 2D `RenderQueue 'C`.
+private EngineEventTracker = struct {
+    .events: Ev/EngineEvents = Ev/EngineEvents{}
+    .prev_viewport: /math/UVec2 = [0, 0]
+    .has_prev_viewport: Bool = false
+    .prev_keys_down: array 256 U8 = [0] ** 256
+    .prev_mouse_buttons: U8 = 0
+}
+
+private guestOutcomeCode = fun o: Reload/GuestReloadOutcome -> U32.
+    match o.
+        .unchanged => 0
+        .debouncing => 1
+        .reloaded => 2
+        .compile_failed => 3
+        .policy_denied => 4
+        .stage_failed => 5
+        .migration_failed => 6
+        .swap_failed => 7
+        .shader_swap_failed => 8
+
+private assetOutcomeCode = fun o: Reload/AssetReloadOutcome -> U32.
+    match o.
+        .unchanged => 0
+        .debouncing => 1
+        .reloaded => 2
+        .compile_failed => 3
+        .reload_failed => 4
+
+;;; Mosaic Layer 3 plugin host combining `/grout/host/WasmHost`, a 2D `RenderQueue 'C`,
+;;; and automatic `EngineEvents` lifecycle & input dispatch.
 public PluginHost = newtype struct {
     .grout_host: KH/WasmHost = KH/WasmHost{}
     .render: opt ptr 'C RenderQueue = null
+    .ev_tracker: opt ptr 'C EngineEventTracker = null
 } with
     ;;; Initialize a `PluginHost` with default 16..1024 Wasm pages for the shared `("grout", "ecs")` memory.
     init = fun () -> Self with [
@@ -179,11 +210,21 @@ public PluginHost = newtype struct {
         rq.* <- RenderQueue.empty
         rq_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) rq
         kh.setExtraEnvHook registerMosaicRenderEnv rq_opaque
-        Self{ .grout_host = kh, .render = rq }
+
+        trk = /mem/create 'C EngineEventTracker
+        unwind defer /mem/destroy trk
+        trk.* <- EngineEventTracker{
+            .events = Ev/registerOnWorld (kh.world ())
+        }
+
+        Self{ .grout_host = kh, .render = rq, .ev_tracker = trk }
 
     deinit = fun self: ptr $R Self -> ()
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
             (@self.grout_host).deinit ()
+            when self.ev_tracker is val trk.
+                /mem/destroy trk
+                self.ev_tracker <- null
             when self.render is val rq.
                 rq.deinit ()
                 /mem/destroy rq
@@ -271,6 +312,42 @@ public PluginHost = newtype struct {
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"
 
+    ;;; Return the pre-registered built-in Mosaic `EngineEvents` handle bundle.
+    engineEvents = fun self: ptr $R Self -> Ev/EngineEvents with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        trk = self.ev_tracker orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"
+        trk.events
+
+    ;;; Enqueue a typed event onto the active simulation world's double-buffered queue.
+    sendEvent = fun self: ptr $R Self, ev: Ecs/Event $E, value: E -> ()
+        with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+            (self.world ()).send ev value
+
+    ;;; Synchronously fire a typed global event on the active simulation world.
+    fireGlobalEvent = fun self: ptr $R Self, ev: Ecs/Event $E, payload: ptr $Rp E -> Ecs/EventResult
+        with [
+            /mem/Read R
+            /mem/ReadWrite Rp
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            (self.world ()).fireGlobal ev payload
+
+    ;;; Read all unread queued events for `ev` starting from `cursor`, advancing `cursor` automatically.
+    readEvents = fun
+        self: ptr $R Self
+        ev: Ecs/Event $E
+        cursor: ptr $Rc Ecs/EventCursor
+        body: fun value: E -> () with [...$Rest]
+    -> U32 with [/mem/Read R, /mem/ReadWrite Rc, /mem/Read 'C, /ctrl/Err, ...Rest].
+        (self.world ()).readEvents ev cursor body
+
     nativeRunner = fun self: ptr $R Self -> ptr 'C KH/NativeHostRunner with [
         /mem/Read R
         /mem/Read 'C
@@ -329,9 +406,118 @@ public PluginHost = newtype struct {
         (self.app ()).setViewport viewport_w viewport_h
 
     beginFrame = fun self: ptr $R Self, dt: F32, now_ns: I128 -> ()
-        with [/mem/Read R, /mem/ReadWrite 'C, /ctrl/Err].
+        with [
+            /mem/Read R
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
             (@self.grout_host).advanceFrame dt now_ns
-            (self.renderQueue ()).clearFrame ()
+            rq = self.renderQueue ()
+            rq.clearFrame ()
+
+            when self.ev_tracker is val trk.
+                w = self.world ()
+                evs = trk.events
+                vp = rq.viewport
+
+                ;; Emit `WindowResizeEvent` whenever viewport dimensions change.
+                if trk.has_prev_viewport.
+                    when vp[0] != trk.prev_viewport[0] or vp[1] != trk.prev_viewport[1].
+                        rev = local Ev/WindowResizeEvent{
+                            .width = vp[0]
+                            .height = vp[1]
+                            .prev_width = trk.prev_viewport[0]
+                            .prev_height = trk.prev_viewport[1]
+                        }
+                        w.send evs.window_resize rev
+                        _ = w.fireGlobal evs.window_resize @rev
+                        trk.prev_viewport <- vp
+                else
+                    trk.prev_viewport <- vp
+                    trk.has_prev_viewport <- true
+
+                ;; Diff `InputState` edge transitions and enqueue portable input events.
+                inp = self.input ()
+                ki = local USize 0
+                while ki < 256.
+                    cur_down = (@inp.keys_down)[ki] != 0
+                    cur_pressed = (@inp.keys_pressed)[ki] != 0
+                    was_down = (@trk.prev_keys_down)[ki] != 0
+                    released = was_down and not cur_down
+                    when cur_pressed or released.
+                        w.send evs.key Ev/KeyEvent{
+                            .key = /instr/castWrap U16 ki
+                            .pressed = cur_pressed
+                            .down = cur_down
+                            .released = released
+                        }
+                    (@trk.prev_keys_down)[ki] <- if cur_down. 1 else 0
+                    ki <- ki + 1
+
+                cur_mb = inp.mouse_buttons
+                prev_mb = trk.prev_mouse_buttons
+                when cur_mb != prev_mb.
+                    bi = local U8 0
+                    while bi < 8.
+                        bit = U8 1 bshl bi
+                        c_dn = cur_mb band bit != 0
+                        p_dn = prev_mb band bit != 0
+                        when c_dn != p_dn.
+                            w.send evs.mouse_button Ev/MouseButtonEvent{
+                                .button = bi
+                                .pressed = c_dn and not p_dn
+                                .released = p_dn and not c_dn
+                                .x = inp.mouse_x
+                                .y = inp.mouse_y
+                            }
+                        bi <- bi + 1
+                    trk.prev_mouse_buttons <- cur_mb
+
+                when inp.scroll_x != 0.0 or inp.scroll_y != 0.0.
+                    w.send evs.mouse_scroll Ev/MouseScrollEvent{
+                        .scroll_x = inp.scroll_x
+                        .scroll_y = inp.scroll_y
+                        .x = inp.mouse_x
+                        .y = inp.mouse_y
+                    }
+
+                ;; Emit `FrameBeginEvent` (queued + global synchronous).
+                tm = self.time ()
+                fb = local Ev/FrameBeginEvent{
+                    .frame = tm.frame
+                    .dt = tm.dt
+                    .elapsed = tm.elapsed
+                    .now_ns = /instr/castWrap I64 tm.now_ns
+                    .viewport_w = vp[0]
+                    .viewport_h = vp[1]
+                }
+                w.send evs.frame_begin fb
+                _ = w.fireGlobal evs.frame_begin @fb
+
+    ;;; Emit `FrameEndEvent` with render and allocator telemetry after frame submission.
+    endFrame = fun self: ptr $R Self, drawn_quads: U32, alloc_used_bytes: U64 -> ()
+        with [
+            /mem/Read R
+            /mem/ReadWrite 'Shared
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            when self.ev_tracker is val trk.
+                w = self.world ()
+                tm = self.time ()
+                fe = local Ev/FrameEndEvent{
+                    .frame = tm.frame
+                    .dt = tm.dt
+                    .drawn_quads = drawn_quads
+                    .alloc_used_bytes = alloc_used_bytes
+                }
+                w.send trk.events.frame_end fe
+                _ = w.fireGlobal trk.events.frame_end @fe
 
     registerWasmMod = fun
         self: ptr $R Self
@@ -456,7 +642,24 @@ public PluginHost = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        (@self.grout_host).pollHotReloads events_out
+        prev_len = events_out.len ()
+        n = (@self.grout_host).pollHotReloads events_out
+        when self.ev_tracker is val trk.
+            w = self.world ()
+            i = local prev_len
+            while i < events_out.len ().
+                ep = events_out.getPtr i catch unreachable
+                when ep.outcome != .unchanged, ep.outcome != .debouncing.
+                    mev = local Ev/ModReloadedEvent{
+                        .mod_id_hash = Ev/modIdHash (ep.mod_id.slice ())
+                        .generation = /instr/castWrap U32 ep.generation
+                        .outcome = guestOutcomeCode ep.outcome
+                        .shaders_swapped = ep.shaders_swapped
+                    }
+                    w.send trk.events.mod_reloaded mev
+                    _ = w.fireGlobal trk.events.mod_reloaded @mev
+                i <- i + 1
+        n
 
     reloadModNow = fun
         self: ptr $R Self
@@ -475,7 +678,18 @@ public PluginHost = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        (@self.grout_host).reloadModNow mod_id
+        ev = local (@self.grout_host).reloadModNow mod_id
+        when self.ev_tracker is val trk, ev.outcome != .unchanged, ev.outcome != .debouncing.
+            w = self.world ()
+            mev = local Ev/ModReloadedEvent{
+                .mod_id_hash = Ev/modIdHash (ev.mod_id.slice ())
+                .generation = /instr/castWrap U32 ev.generation
+                .outcome = guestOutcomeCode ev.outcome
+                .shaders_swapped = ev.shaders_swapped
+            }
+            w.send trk.events.mod_reloaded mev
+            _ = w.fireGlobal trk.events.mod_reloaded @mev
+        ev
 
     pollAssetReloads = fun
         self: ptr $R Self
@@ -483,11 +697,29 @@ public PluginHost = newtype struct {
     -> U32 with [
         /mem/Read R
         /mem/ReadWrite Re
+        /mem/ReadWrite 'Shared
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /fs/FsRead 'C
         /time/Clock
         Reload/AssetCompiler 'C
+        /host/Interop
         /ctrl/Err
     ].
-        (@self.grout_host).pollAssetReloads events_out
+        prev_len = events_out.len ()
+        n = (@self.grout_host).pollAssetReloads events_out
+        when self.ev_tracker is val trk.
+            w = self.world ()
+            i = local prev_len
+            while i < events_out.len ().
+                ap = events_out.getPtr i catch unreachable
+                when ap.outcome != .unchanged, ap.outcome != .debouncing.
+                    aev = local Ev/AssetReloadedEvent{
+                        .mount_id = ap.mount_id.raw ()
+                        .generation = ap.generation
+                        .outcome = assetOutcomeCode ap.outcome
+                    }
+                    w.send trk.events.asset_reloaded aev
+                    _ = w.fireGlobal trk.events.asset_reloaded @aev
+                i <- i + 1
+        n

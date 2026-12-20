@@ -124,6 +124,10 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                 host.beginFrame 0.5 1_000_000_000
                 host.callModTick "mosaic.sim" 0.5
 
+                ;; Verify automatic FrameBeginEvent global dispatch + queued CounterEvent reads in Wasm32 guest
+                /testing/expectEqual (I32 2) (host.callModI32 "mosaic.sim" "get_frame_begin_seen")
+                /testing/expectEqual (I32 6) (host.callModI32 "mosaic.sim" "get_queued_counter_sum")
+
                 ww = host.world ()
                 /testing/expectEqual (U32 3) (nat_w.entityCount ())
                 /testing/expectEqual (U32 3) (ww.entityCount ())
@@ -595,3 +599,94 @@ test tess_bindgen_generated_glue_roundtrip = fun () -> ()
                         when /str/eql e.msg "__tag_1" or /str/eql e.msg "uncaught Wasm exception".
                             caught_exn <- true
                 /testing/expect caught_exn
+
+test engine_events_and_queued_channels = fun () -> ()
+    with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+        /c/c_allocator.run. fun ().
+            host = local PluginHost.init ()
+            defer (host.deinit () catch ())
+
+            evs = host.engineEvents ()
+            fb_cur = local Ecs/EventCursor.zero
+            fe_cur = local Ecs/EventCursor.zero
+            rs_cur = local Ecs/EventCursor.zero
+            key_cur = local Ecs/EventCursor.zero
+            mb_cur = local Ecs/EventCursor.zero
+            sc_cur = local Ecs/EventCursor.zero
+
+            ;; Frame 1: initial viewport (800x600), key W pressed, left mouse down, scroll +2.0
+            host.setRenderContext 0 0 0 800 600
+            inp = host.input ()
+            inp.clearFrameTransitions ()
+            inp.setKey /grout/window/key_w true
+            inp.setMousePos 120.0 240.0
+            inp.setMouseButton /grout/window/mouse_left true
+            inp.addScroll 0.0 2.0
+
+            host.beginFrame 0.016 16_000_000
+            host.endFrame 42 8192
+
+            fb_cnt = local U32 0
+            fb_vp_w = local U32 0
+            _ = host.readEvents evs.frame_begin @fb_cur. fun fb.
+                fb_cnt <- fb_cnt + 1
+                fb_vp_w <- fb.viewport_w
+            /testing/expectEqual (U32 1) fb_cnt
+            /testing/expectEqual (U32 800) fb_vp_w
+
+            fe_quads = local U32 0
+            fe_bytes = local U64 0
+            _ = host.readEvents evs.frame_end @fe_cur. fun fe.
+                fe_quads <- fe.drawn_quads
+                fe_bytes <- fe.alloc_used_bytes
+            /testing/expectEqual (U32 42) fe_quads
+            /testing/expectEqual (U64 8192) fe_bytes
+
+            rs_cnt0 = local U32 0
+            _ = host.readEvents evs.window_resize @rs_cur. fun _r.
+                rs_cnt0 <- rs_cnt0 + 1
+            /testing/expectEqual (U32 0) rs_cnt0
+
+            key_pressed_seen = local false
+            _ = host.readEvents evs.key @key_cur. fun ke.
+                when ke.key == /grout/window/key_w, ke.pressed, ke.down, not ke.released.
+                    key_pressed_seen <- true
+            /testing/expect key_pressed_seen
+
+            mb_pressed_seen = local false
+            _ = host.readEvents evs.mouse_button @mb_cur. fun me.
+                when me.button == /grout/window/mouse_left, me.pressed, not me.released.
+                    mb_pressed_seen <- true
+            /testing/expect mb_pressed_seen
+
+            sc_y = local F32 0.0
+            _ = host.readEvents evs.mouse_scroll @sc_cur. fun se.
+                sc_y <- se.scroll_y
+            expectApprox 2.0 sc_y
+
+            ;; Frame 2: viewport resized to 1280x720, key W released, left mouse released
+            host.setRenderContext 0 0 0 1280 720
+            inp.clearFrameTransitions ()
+            inp.setKey /grout/window/key_w false
+            inp.setMouseButton /grout/window/mouse_left false
+            host.beginFrame 0.016 32_000_000
+
+            rs_w = local U32 0
+            rs_prev_w = local U32 0
+            _ = host.readEvents evs.window_resize @rs_cur. fun r.
+                rs_w <- r.width
+                rs_prev_w <- r.prev_width
+            /testing/expectEqual (U32 1280) rs_w
+            /testing/expectEqual (U32 800) rs_prev_w
+
+            key_rel_seen = local false
+            _ = host.readEvents evs.key @key_cur. fun ke.
+                when ke.key == /grout/window/key_w, ke.released, not ke.pressed, not ke.down.
+                    key_rel_seen <- true
+            /testing/expect key_rel_seen
+
+            mb_rel_seen = local false
+            _ = host.readEvents evs.mouse_button @mb_cur. fun me.
+                when me.button == /grout/window/mouse_left, me.released, not me.pressed.
+                    mb_rel_seen <- true
+            /testing/expect mb_rel_seen

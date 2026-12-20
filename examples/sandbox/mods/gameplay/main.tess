@@ -9,10 +9,10 @@
 ;;; (e.g., tweak projectile speed/color or enemy AI timer) and watch the Wasm32 mod swap live!
 
 Ecs = /grout/ecs
+Ev = /mosaic/events
 App = /grout/app
 Win = /grout/window
 EntityId = Ecs/EntityId
-Propagation = Ecs/Propagation
 GroutEcs = Ecs/GroutEcs
 GroutEcsSlab = Ecs/GroutEcsSlab
 GroutEvents = Ecs/GroutEvents
@@ -165,8 +165,7 @@ private applyDamageCascade = fun
         .applied_armor = 0
         .damage_kind = 1
     }
-    prop = Propagation.cascadeDown2 h.equipped_by h.effect_of
-    res = Ecs/sdkFire h.dmg_ev defender @ev prop
+    res = Ev/fireDown2 h.dmg_ev defender @ev h.equipped_by h.effect_of
 
     pos = local Vec2 [0.0, 0.0]
     when Ecs/sdkGet defender h.pos_c is val pp.
@@ -223,12 +222,12 @@ private tryStepActor = fun
         .blocked_reason = 0
     }
     tgt_f : Vec2 = [/refl/convert tgt[0], /refl/convert tgt[1]]
-    r1 = Ecs/sdkFire h.can_move_ev actor @ev (Propagation.cascadeDown2 h.equipped_by h.effect_of)
+    r1 = Ev/fireDown2 h.can_move_ev actor @ev h.equipped_by h.effect_of
     when r1 == .veto.
         spawnSpark h tgt_f [0.0, -1.2] [0.5, 0.85, 1.0] 0.35
         return false
 
-    r2 = Ecs/sdkFire h.can_move_ev tile_info.ent @ev (Propagation.selfOnly ())
+    r2 = Ev/fireSelf h.can_move_ev tile_info.ent @ev
     when r2 == .veto.
         spawnSpark h tgt_f [0.0, -1.0] [0.85, 0.85, 0.9] 0.25
         return false

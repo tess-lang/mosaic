@@ -1,11 +1,15 @@
-;;; Generational GPU buffer handle and VMA-backed `BufferStore`.
+;;; Generational GPU buffer handle and pure-Tess `VulkanAllocator`-backed `BufferStore`.
+
+Alloc = ~/gpu/alloc
 
 ;;; Low-level untyped generational GPU buffer handle (used by `BufferStore` and `StagingBuffer`).
 public RawBuffer = newtype struct [/attr/bitpacked] {
     .storage_index: U32
     .generation: U32
 } with
+    ;;; Return the slot storage index.
     index = fun self: Self -> U32. self.storage_index
+    ;;; Return the slot generation counter.
     gen = fun self: Self -> U32. self.generation
 
 ;;; Typed generational GPU buffer handle storing `len` elements of type `T`.
@@ -14,58 +18,71 @@ public Buffer = fun T: Type -> Type.
         .raw: RawBuffer = RawBuffer{ .storage_index = 0, .generation = 0 }
         .len: U32 = 0
     } with
+        ;;; Return the underlying storage index.
         index = fun self: Self -> U32. self.raw.storage_index
+        ;;; Return the underlying generation counter.
         gen = fun self: Self -> U32. self.raw.generation
+        ;;; Return the element count.
         count = fun self: Self -> U32. self.len
+        ;;; Return the total byte size of the buffer.
         byteSize = fun self: Self -> U32.
             /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize self.len)
 
+;;; Backing Vulkan handle and memory allocation stored per `BufferStore` slot.
 public BufferState = struct {
     .handle: ~/ffi/vk/VkBuffer = null
-    .allocation: ~/ffi/vma/VmaAllocation = null
-    .allocation_info: ~/ffi/vma/VmaAllocationInfo = undefined
+    .allocation: Alloc/Allocation = Alloc/Allocation{}
 }
 
+;;; Stored metadata and Vulkan state for one live buffer slot.
 public BufferEntry = struct {
     .size: U32 = 0
     .state: BufferState = BufferState{ .../refl/defaults }
 }
 
+;;; Default buffer usage flags (`TRANSFER_DST | SHADER_DEVICE_ADDRESS`).
 public default_usage: ~/ffi/vk/VkBufferUsageFlags =
     ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT bor ~/ffi/vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
 
+;;; Default buffer memory property flags (`DEVICE_LOCAL`).
 public default_mem_flags: ~/ffi/vk/VkMemoryPropertyFlags =
     ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
 
 BufferPool = /mem/SlotMap 'C BufferEntry
 
+;;; Generational pool managing GPU buffers backed by `VulkanAllocator`.
 public BufferStore = newtype struct {
     .device: ~/ffi/vk/VkDevice = null
-    .allocator: ~/ffi/vma/VmaAllocator = null
+    .allocator: opt ptr 'C Alloc/VulkanAllocator = null
     .pool: BufferPool = BufferPool{ .../refl/defaults }
 } with
-    init = fun dev: ~/ffi/vk/VkDevice, vma_alloc: ~/ffi/vma/VmaAllocator -> Self.
+    ;;; Initialize a `BufferStore` bound to `dev` and `allocator`.
+    init = fun dev: ~/ffi/vk/VkDevice, allocator: ptr 'C Alloc/VulkanAllocator -> Self.
         Self{
             .device = dev
-            .allocator = vma_alloc
+            .allocator = allocator
             .../refl/defaults
         }
 
+    ;;; Destroy all remaining live buffers and release the slot pool.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /host/Interop
     ].
-        slots = self.pool.slots.slice ()
-        i = local USize 0
-        while i < slots.len.
-            slot = slots[i]
-            when slot.alive.
-                ~/ffi/vma/vmaDestroyBuffer self.allocator slot.value.state.handle slot.value.state.allocation
-            i <- i + 1
+        when self.allocator is val alloc.
+            slots = self.pool.slots.slice ()
+            i = local USize 0
+            while i < slots.len.
+                slot = slots[i]
+                when slot.alive.
+                    alloc.destroyBuffer slot.value.state.handle slot.value.state.allocation catch ()
+                i <- i + 1
         self.pool.deinit ()
+        self.allocator <- null
 
+    ;;; Allocate and bind a GPU buffer of `size` bytes with `usage` and `mem_flags`.
     create = fun
         self: ptr $R Self
         size: U32
@@ -79,13 +96,10 @@ public BufferStore = newtype struct {
         /ctrl/Err
     ].
         /ctrl/assert 'InvalidArgument (size > 0). "buffer size must be > 0"
+        alloc = self.allocator orelse /ctrl/fail 'InvalidState "BufferStore missing VulkanAllocator"
 
         storage_index = self.pool.reserveSlot null
         unwind defer (self.pool.releaseUnusedSlot storage_index catch ())
-
-        alloc_flags: U32 = if /bits/hasFlag mem_flags ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.
-            ~/ffi/vma/VMA_ALLOCATION_CREATE_MAPPED_BIT bor ~/ffi/vma/VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT
-        else 0
 
         bci = local ~/ffi/vk/VkBufferCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO
@@ -98,38 +112,13 @@ public BufferStore = newtype struct {
             .pQueueFamilyIndices = null
         }
 
-        aci = local ~/ffi/vma/VmaAllocationCreateInfo{
-            .flags = alloc_flags
-            .usage = ~/ffi/vma/VMA_MEMORY_USAGE_AUTO
-            .requiredFlags = mem_flags
-            .preferredFlags = 0
-            .memoryTypeBits = 0
-            .pool = null
-            .pUserData = null
-            .priority = 0.0
-            .minAlignment = 0
-        }
-
-        vk_buf = local ~/ffi/vk/VkBuffer null
-        vma_alloc = local ~/ffi/vma/VmaAllocation null
-        alloc_info = local /mem/zeroes ~/ffi/vma/VmaAllocationInfo
-
-        rc = ~/ffi/vma/vmaCreateBuffer
-            self.allocator
-            (~/util/asCPtr @bci)
-            (~/util/asCPtr @aci)
-            (~/util/asCPtr @vk_buf)
-            (~/util/asCPtr @vma_alloc)
-            (~/util/asCPtr @alloc_info)
-
-        ~/gpu/util/checkVk rc "vmaCreateBuffer failed"
+        res = alloc.createBuffer @bci mem_flags
 
         h = self.pool.commitSlot storage_index {
             .size = size
             .state = {
-                .handle = vk_buf
-                .allocation = vma_alloc
-                .allocation_info = alloc_info
+                .handle = res.buffer
+                .allocation = res.alloc
             }
         }
         RawBuffer{
@@ -137,6 +126,7 @@ public BufferStore = newtype struct {
             .generation = h.generation
         }
 
+    ;;; Look up the stored `BufferEntry` for a live `RawBuffer`.
     getEntry = fun self: ptr $R Self, buf: RawBuffer -> BufferEntry with [
         /mem/Read R
         /mem/Read 'C
@@ -144,6 +134,7 @@ public BufferStore = newtype struct {
     ].
         self.pool.get buf.storage_index buf.generation
 
+    ;;; Return the requested byte size of `buf`.
     getSize = fun self: ptr $R Self, buf: RawBuffer -> U32 with [
         /mem/Read R
         /mem/Read 'C
@@ -151,6 +142,7 @@ public BufferStore = newtype struct {
     ].
         (self.getEntry buf).size
 
+    ;;; Return the underlying `VkBuffer` handle for `buf`.
     getHandle = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vk/VkBuffer with [
         /mem/Read R
         /mem/Read 'C
@@ -158,20 +150,31 @@ public BufferStore = newtype struct {
     ].
         (self.getEntry buf).state.handle
 
-    getAllocation = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vma/VmaAllocation with [
+    ;;; Return the underlying `Allocation` record for `buf`.
+    getAllocation = fun self: ptr $R Self, buf: RawBuffer -> Alloc/Allocation with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
         (self.getEntry buf).state.allocation
 
-    getAllocationInfo = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vma/VmaAllocationInfo with [
+    ;;; Return an `AllocationInfo` inspection snapshot for `buf`.
+    getAllocationInfo = fun self: ptr $R Self, buf: RawBuffer -> Alloc/AllocationInfo with [
         /mem/Read R
         /mem/Read 'C
         /ctrl/Err
     ].
-        (self.getEntry buf).state.allocation_info
+        Alloc/VulkanAllocator.allocationInfo (self.getEntry buf).state.allocation
 
+    ;;; Return the persistently mapped host pointer for `buf`, or `null` if device-local only.
+    getMappedPtr = fun self: ptr $R Self, buf: RawBuffer -> opt ptr 'C Opaque with [
+        /mem/Read R
+        /mem/Read 'C
+        /ctrl/Err
+    ].
+        (self.getEntry buf).state.allocation.mapped_ptr
+
+    ;;; Query the 64-bit Vulkan Buffer Device Address (BDA) of `buf`.
     getAddress = fun self: ptr $R Self, buf: RawBuffer -> ~/ffi/vk/VkDeviceAddress with [
         /mem/Read R
         /mem/Read 'C
@@ -186,6 +189,7 @@ public BufferStore = newtype struct {
         }
         ~/ffi/vk/vkGetBufferDeviceAddress self.device (~/util/asCPtr @info)
 
+    ;;; Destroy `buf` and return its memory to `VulkanAllocator`.
     destroy = fun self: ptr $R Self, buf: RawBuffer -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
@@ -193,5 +197,6 @@ public BufferStore = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
+        alloc = self.allocator orelse /ctrl/fail 'InvalidState "BufferStore missing VulkanAllocator"
         entry = self.pool.remove buf.storage_index buf.generation
-        ~/ffi/vma/vmaDestroyBuffer self.allocator entry.state.handle entry.state.allocation
+        alloc.destroyBuffer entry.state.handle entry.state.allocation

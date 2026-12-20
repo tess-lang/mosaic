@@ -9,8 +9,8 @@
 ;;; (e.g., tweak `R/setClearColor` or health-bar colors) to hot-swap the renderer mod live!
 
 Ecs = /grout/ecs
+Ev = /mosaic/events
 App = /grout/app
-Propagation = Ecs/Propagation
 GroutEcs = Ecs/GroutEcs
 GroutEcsSlab = Ecs/GroutEcsSlab
 GroutEvents = Ecs/GroutEvents
@@ -86,9 +86,6 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 i <- i + 1
 
         ;; batch-render sprites and actors (firing `GetDisplayTint` cascades for actors)
-        prop_down = Propagation.cascadeDown2 h.equipped_by h.effect_of
-        prop_tile = (Propagation.bubbleUp1 h.in_tile).excludeSelf ()
-
         Ecs/sdkQuery2 h.pos_c h.sprite_c. fun ents, wpos, sprs.
             i = local USize 0
             while i < ents.len.
@@ -103,8 +100,8 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                         .color = sp.color
                         .elapsed_sec = elapsed
                     }
-                    _ = Ecs/sdkFire h.tint_ev e @ev prop_down
-                    _ = Ecs/sdkFire h.tint_ev e @ev prop_tile
+                    _ = Ev/fireDown2 h.tint_ev e @ev h.equipped_by h.effect_of
+                    _ = Ev/fireUpExcludeSelf h.tint_ev e @ev h.in_tile
                     tint <- ev.color
 
                     ;; render translucent rotating phase-aura halo behind phased actors

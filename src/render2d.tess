@@ -1,0 +1,22 @@
+;;; Public `/mosaic/render2d` facade exporting the single-draw-call bindless `Renderer2D`,
+;;; `Camera2D`, declarative `SpriteAtlas`, pure-Tess TGA codec, inline SPIR-V 2D shader,
+;;; and hot-reloadable native `.so` `HotRenderPass`.
+
+public QuadInstance = ~/render2d/types/QuadInstance
+public Camera2DUniform = ~/render2d/types/Camera2DUniform
+public PushConstants2D = ~/render2d/types/PushConstants2D
+public tileUv = ~/render2d/types/tileUv
+public render2d_shader = ~/render2d/shader/render2d_shader
+public Camera2D = ~/render2d/camera/Camera2D
+public RgbaImage = ~/render2d/tga/RgbaImage
+public encodeTga = ~/render2d/tga/encodeTga
+public decodeTga = ~/render2d/tga/decodeTga
+public UvRect = ~/render2d/atlas/UvRect
+public SpriteRectAsset = ~/render2d/atlas/SpriteRectAsset
+public SpriteAtlasAsset = ~/render2d/atlas/SpriteAtlasAsset
+public SpriteAtlas = ~/render2d/atlas/SpriteAtlas
+public default_max_instances = ~/render2d/batch/default_max_instances
+public Renderer2D = ~/render2d/batch/Renderer2D
+public SubmitQuadCallback = ~/render2d/hot_pass/SubmitQuadCallback
+public RenderPassCtx = ~/render2d/hot_pass/RenderPassCtx
+public HotRenderPass = ~/render2d/hot_pass/HotRenderPass

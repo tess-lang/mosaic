@@ -1,0 +1,73 @@
+;;; Public `/mosaic/gpu` facade exporting Mosaic's pure-Tess Vulkan 1.3 sub-allocator,
+;;; bindless GPU context, typed BDA buffers, images, samplers, staging buffers, command
+;;; buffers, pipelines, inline shader reflection, swapchain, and `/grout/gfx` backend.
+
+public TlsfBlock = ~/gpu/alloc/TlsfBlock
+public TlsfAllocator = ~/gpu/alloc/TlsfAllocator
+public ResourceKind = ~/gpu/alloc/ResourceKind
+public Allocation = ~/gpu/alloc/Allocation
+public AllocationInfo = ~/gpu/alloc/AllocationInfo
+public AllocatorStats = ~/gpu/alloc/AllocatorStats
+public BufferAllocResult = ~/gpu/alloc/BufferAllocResult
+public ImageAllocResult = ~/gpu/alloc/ImageAllocResult
+public VulkanAllocator = ~/gpu/alloc/VulkanAllocator
+public tlsf_min_block_size = ~/gpu/alloc/tlsf_min_block_size
+public default_device_block_size = ~/gpu/alloc/default_device_block_size
+public default_host_block_size = ~/gpu/alloc/default_host_block_size
+public default_dedicated_threshold = ~/gpu/alloc/default_dedicated_threshold
+
+public DevicePtr = ~/gpu/shader_types/DevicePtr
+public DeviceBuf = ~/gpu/shader_types/DeviceBuf
+public ImageHandle = ~/gpu/shader_types/ImageHandle
+public SamplerHandle = ~/gpu/shader_types/SamplerHandle
+public Format = ~/gpu/types/Format
+public ShaderStageFlags = ~/gpu/types/ShaderStageFlags
+public BufferUsage = ~/gpu/types/BufferUsage
+public MemoryFlags = ~/gpu/types/MemoryFlags
+public ImageUsage = ~/gpu/types/ImageUsage
+public ImageLayout = ~/gpu/types/ImageLayout
+public Rect2D = ~/gpu/types/Rect2D
+public Viewport = ~/gpu/types/Viewport
+public ClearDepthStencil = ~/gpu/types/ClearDepthStencil
+public RenderTarget = ~/gpu/types/RenderTarget
+
+public CanonFloat = ~/gpu/util/CanonFloat
+public SampleCount = ~/gpu/util/SampleCount
+public Instance = ~/gpu/inst/Instance
+public RequiredFeatures = ~/gpu/inst/RequiredFeatures
+public DeviceCandidate = ~/gpu/inst/DeviceCandidate
+public QueueAllocation = ~/gpu/inst/QueueAllocation
+public Device = ~/gpu/device/Device
+public Queue = ~/gpu/device/Queue
+public PresentContext = ~/gpu/device/PresentContext
+
+public RawBuffer = ~/gpu/buf/RawBuffer
+public Buffer = ~/gpu/buf/Buffer
+public BufferStore = ~/gpu/buf/BufferStore
+public Image = ~/gpu/image/Image
+public ImageStore = ~/gpu/image/ImageStore
+public Sampler = ~/gpu/sampler/Sampler
+public SamplerConfig = ~/gpu/sampler/SamplerConfig
+public SamplerStore = ~/gpu/sampler/SamplerStore
+public StagingBuffer = ~/gpu/staging/StagingBuffer
+public ShaderModule = ~/gpu/gpu/ShaderModule
+public ShaderManifest = ~/gpu/shader/ShaderManifest
+public ShaderProgram = ~/gpu/shader/ShaderProgram
+public Gpu = ~/gpu/gpu/Gpu
+public RingBuffer = ~/gpu/gpu/RingBuffer
+public SliceRingBuffer = ~/gpu/gpu/SliceRingBuffer
+
+public RawPipeline = ~/gpu/pipeline/RawPipeline
+public Pipeline = ~/gpu/pipeline/Pipeline
+public HotPipeline = ~/gpu/pipeline/HotPipeline
+public ReloadStatus = ~/gpu/pipeline/ReloadStatus
+public PipelineKind = ~/gpu/pipeline/PipelineKind
+public PipelineDimensions = ~/gpu/pipeline/PipelineDimensions
+public BoundPipeline = ~/gpu/cmd/BoundPipeline
+public CommandBuffer = ~/gpu/cmd/CommandBuffer
+public SwapChain = ~/gpu/swap_chain/SwapChain
+public PresentState = ~/gpu/swap_chain/PresentState
+
+public VulkanGfxBackend = ~/gpu/grout_gfx/VulkanGfxBackend
+public runGroutGfx = ~/gpu/grout_gfx/runGroutGfx
+public runVulkanShaderSwapper = ~/gpu/grout_gfx/runVulkanShaderSwapper

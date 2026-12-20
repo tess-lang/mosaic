@@ -32,7 +32,7 @@ public on_tick = fun _dt: F32 -> ()
         Ecs/GroutEcsSlab
         Ecs/GroutEvents
         App/GroutTime
-        /mem/Read 'Shared
+        /mem/ReadWrite 'Shared
         /mem/ReadWrite Ecs/EcsMem
         /ctrl/Err
     ].
