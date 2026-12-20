@@ -8,18 +8,18 @@ public VmaDefragmentationContext_T = newtype Opaque
 public VmaVirtualAllocation_T = newtype Opaque
 public VmaVirtualBlock_T = newtype Opaque
 public VmaAllocatorCreateFlagBits = U32
-public VmaAllocatorCreateFlags = ~/ffi/vk/VkFlags
 public VmaMemoryUsage = U32
 public VmaAllocationCreateFlagBits = U32
-public VmaAllocationCreateFlags = ~/ffi/vk/VkFlags
 public VmaPoolCreateFlagBits = U32
-public VmaPoolCreateFlags = ~/ffi/vk/VkFlags
 public VmaDefragmentationFlagBits = U32
-public VmaDefragmentationFlags = ~/ffi/vk/VkFlags
 public VmaDefragmentationMoveOperation = U32
 public VmaVirtualBlockCreateFlagBits = U32
-public VmaVirtualBlockCreateFlags = ~/ffi/vk/VkFlags
 public VmaVirtualAllocationCreateFlagBits = U32
+public VmaAllocatorCreateFlags = ~/ffi/vk/VkFlags
+public VmaAllocationCreateFlags = ~/ffi/vk/VkFlags
+public VmaPoolCreateFlags = ~/ffi/vk/VkFlags
+public VmaDefragmentationFlags = ~/ffi/vk/VkFlags
+public VmaVirtualBlockCreateFlags = ~/ffi/vk/VkFlags
 public VmaVirtualAllocationCreateFlags = ~/ffi/vk/VkFlags
 public VmaAllocator = opt ptr 'C VmaAllocator_T
 public VmaPool = opt ptr 'C VmaPool_T
@@ -60,8 +60,8 @@ public VmaVulkanFunctions = struct {
     .vkBindBufferMemory2KHR: ~/ffi/vk/PFN_vkBindBufferMemory2KHR
     .vkBindImageMemory2KHR: ~/ffi/vk/PFN_vkBindImageMemory2KHR
     .vkGetPhysicalDeviceMemoryProperties2KHR: ~/ffi/vk/PFN_vkGetPhysicalDeviceMemoryProperties2KHR
-    .vkGetDeviceBufferMemoryRequirements: opt ptr 'C (fun device: ~/ffi/vk/VkDevice, pInfo: opt ptr 'C USize, pMemoryRequirements: opt ptr 'C USize -> () with [/host/Interop])
-    .vkGetDeviceImageMemoryRequirements: opt ptr 'C (fun device: ~/ffi/vk/VkDevice, pInfo: opt ptr 'C USize, pMemoryRequirements: opt ptr 'C USize -> () with [/host/Interop])
+    .vkGetDeviceBufferMemoryRequirements: opt ptr 'C (fun device: ~/ffi/vk/VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C Opaque -> () with [/host/Interop])
+    .vkGetDeviceImageMemoryRequirements: opt ptr 'C (fun device: ~/ffi/vk/VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C Opaque -> () with [/host/Interop])
     .vkGetMemoryWin32HandleKHR: opt ptr 'C Opaque
     .vkGetPhysicalDeviceProperties2KHR: ~/ffi/vk/PFN_vkGetPhysicalDeviceProperties2KHR
 }
@@ -243,6 +243,7 @@ public VMA_VIRTUAL_ALLOCATION_CREATE_STRATEGY_MIN_TIME_BIT = 131072
 public VMA_VIRTUAL_ALLOCATION_CREATE_STRATEGY_MIN_OFFSET_BIT = 262144
 public VMA_VIRTUAL_ALLOCATION_CREATE_STRATEGY_MASK = 458752
 public VMA_VIRTUAL_ALLOCATION_CREATE_FLAG_BITS_MAX_ENUM = 2147483647
+public VMA_VERSION = 12599296
 public VMA_VULKAN_VERSION = 1004000
 public VMA_DEDICATED_ALLOCATION = 1
 public VMA_BIND_MEMORY2 = 1
