@@ -1,0 +1,316 @@
+;;; Minimal bindless Vulkan 1.3 quad oscillator example in Mosaic:
+;;; - Renders the dual control-point logos: Tess `∴` (therefore) and Mosaic `∵` (because)
+;;; - Draws 3 hairline triangle edges + 3 hollow diamond control-point vertices in 1 instanced draw call
+;;; - Smoothly flips between `∴` and `∵` by mirroring vertex Y coordinates across the horizontal axis
+;;; - Controls: Space pauses/resumes oscillation, R flips target pose, Escape exits cleanly
+
+OscQuad = struct [/attr/scalar] {
+    .center: vec 2 F32
+    .half_size: vec 2 F32
+    .rot: F32
+    .kind: U32
+    .color: vec 4 F32
+    .fill: vec 4 F32
+}
+
+OscUniform = struct [/attr/scalar] {
+    .aspect: F32
+    .px_scale: F32
+    .time: F32
+    .mirror: F32
+}
+
+PushConstants = struct [/attr/scalar] {
+    .quads: ~/gpu/shader_types/DeviceBuf OscQuad
+    .uniforms: ~/gpu/shader_types/DevicePtr OscUniform
+}
+
+osc_shader = shader [/attr/target .spirv64].
+    pc = shared 'PushConstant PushConstants
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
+    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
+    vs_local = shared 'Output [/attr/location 0] (vec 2 F32)
+    vs_color = shared 'Output [/attr/location 1] (vec 4 F32)
+    vs_fill = shared 'Output [/attr/location 2] (vec 4 F32)
+    vs_kind = shared 'Output [/attr/location 3, /attr/flat] U32
+    vs_aa = shared 'Output [/attr/location 4] F32
+
+    fs_local = shared 'Input [/attr/location 0] (vec 2 F32)
+    fs_color = shared 'Input [/attr/location 1] (vec 4 F32)
+    fs_fill = shared 'Input [/attr/location 2] (vec 4 F32)
+    fs_kind = shared 'Input [/attr/location 3, /attr/flat] U32
+    fs_aa = shared 'Input [/attr/location 4] F32
+    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+
+    public vert = fun () -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        p: PushConstants = pc
+        q: OscQuad = p.quads[instance_index]
+        u: OscUniform = p.uniforms.*
+
+        vi = vertex_index
+        cx: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else -1.0
+        cy: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else -1.0
+        local_uv = /math/vec2 cx cy
+
+        scaled = /math/vec2 (cx * q.half_size[0]) (cy * q.half_size[1])
+        c = /math/cos q.rot
+        s = /math/sin q.rot
+        rot_p = /math/vec2 (scaled[0] * c - scaled[1] * s) (scaled[0] * s + scaled[1] * c)
+        world_p = q.center + rot_p
+
+        ndc_x = world_p[0] / u.aspect
+        ndc_y = world_p[1]
+        position <- /math/vec4 ndc_x ndc_y 0.0 1.0
+        vs_local <- local_uv
+        vs_color <- q.color
+        vs_fill <- q.fill
+        vs_kind <- q.kind
+        min_half = if q.half_size[0] < q.half_size[1]. q.half_size[0] else q.half_size[1]
+        vs_aa <- if min_half > 0.0001. u.px_scale / min_half else 0.02
+
+    public frag = fun () -> () with [
+        /attr/stage .fragment
+        /mem/Read 'Input
+        /mem/Write 'Output
+    ].
+        aa = /math/clamp fs_aa 0.004 0.15
+        if fs_kind == 0.
+            ;; Hairline triangle edge with soft analytical edge anti-aliasing.
+            dy = /math/abs fs_local[1]
+            cov = 1.0 - /math/smoothstep (1.0 - aa * 2.0) 1.0 dy
+            a = fs_color[3] * cov
+            out_color <- /math/vec4 (fs_color[0] * a) (fs_color[1] * a) (fs_color[2] * a) a
+        else
+            ;; Hollow square/diamond control-point handle (rotated 45 deg in world space)
+            ;; with dark interior masking the hairline triangle and a crisp center vertex pip.
+            d = /math/max (/math/abs fs_local[0]) (/math/abs fs_local[1])
+            outer_a = 1.0 - /math/smoothstep (1.0 - aa * 2.0) 1.0 d
+            inner_t = 1.0 - /math/smoothstep (0.64 - aa * 2.0) (0.64 + aa * 0.5) d
+            pip_t = 1.0 - /math/smoothstep (0.24 - aa * 2.0) (0.24 + aa * 0.5) d
+
+            ;; Layer stroke -> dark interior fill -> crisp white center pip.
+            base_r = fs_color[0] * (1.0 - inner_t) + fs_fill[0] * inner_t
+            base_g = fs_color[1] * (1.0 - inner_t) + fs_fill[1] * inner_t
+            base_b = fs_color[2] * (1.0 - inner_t) + fs_fill[2] * inner_t
+
+            pip_r = base_r * (1.0 - pip_t) + 0.973 * pip_t
+            pip_g = base_g * (1.0 - pip_t) + 0.973 * pip_t
+            pip_b = base_b * (1.0 - pip_t) + 0.949 * pip_t
+
+            a = fs_color[3] * outer_a
+            out_color <- /math/vec4 (pip_r * a) (pip_g * a) (pip_b * a) a
+
+private lerpF32 = fun a: F32, b: F32, t: F32 -> F32.
+    a + (b - a) * t
+
+private lerpVec4 = fun a: vec 4 F32, b: vec 4 F32, t: F32 -> vec 4 F32.
+    [lerpF32 a[0] b[0] t, lerpF32 a[1] b[1] t, lerpF32 a[2] b[2] t, lerpF32 a[3] b[3] t]
+
+;;; Compute the smooth mirror factor in `[-1.0, +1.0]` (`+1` = Tess `∴`, `-1` = Mosaic `∵`)
+;;; with brief holds at both logos.
+public oscillatorMirrorFactor = fun phase: F32 -> F32.
+    raw = /math/cos (phase * 1.45) * 1.35
+    clamped = /math/clamp raw (F32 -1.0) (F32 1.0)
+    u = clamped * 0.5 + 0.5
+    sm = u * u * (3.0 - 2.0 * u)
+    sm * 2.0 - 1.0
+
+private buildEdgeQuad = fun a: vec 2 F32, b: vec 2 F32, half_thickness: F32, col: vec 4 F32 -> OscQuad.
+    dx = b[0] - a[0]
+    dy = b[1] - a[1]
+    seg_len = /math/sqrt (dx * dx + dy * dy)
+    ang = if seg_len > 0.0001. /math/atan2 dy dx else 0.0
+    OscQuad{
+        .center = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
+        .half_size = [seg_len * 0.5, half_thickness]
+        .rot = ang
+        .kind = 0
+        .color = col
+        .fill = [0.0, 0.0, 0.0, 0.0]
+    }
+
+;;; Populate the 6 quads (3 hairline triangle edges + 3 hollow diamond control points) for `mirror`.
+public populateLogoQuads = fun out: ptr $R slice OscQuad, mirror: F32 -> () with [/mem/ReadWrite R].
+    ;; Normalized coordinates matching the 32x32 logo geometry (Vulkan NDC has +Y downward):
+    ;; Tess `∴` (`mirror = +1`): top (0, -0.44), bottom-left (-0.50, +0.44), bottom-right (+0.50, +0.44).
+    ;; Mosaic `∵` (`mirror = -1`): exact vertical reflection across y = 0.
+    v0 = /math/vec2 0.0 (-0.44 * mirror)
+    v1 = /math/vec2 (-0.50) (0.44 * mirror)
+    v2 = /math/vec2 0.50 (0.44 * mirror)
+
+    ;; Blend factor `t = 0` at Tess (`mirror = +1`) -> `t = 1` at Mosaic (`mirror = -1`).
+    t = /math/clamp ((1.0 - mirror) * 0.5) 0.0 1.0
+
+    tess_stroke = /math/vec4 1.0 0.475 0.776 1.0
+    mosaic_stroke = /math/vec4 0.545 0.914 0.992 1.0
+    stroke_col = lerpVec4 tess_stroke mosaic_stroke t
+
+    tess_line = /math/vec4 0.741 0.576 0.976 0.62
+    mosaic_line = /math/vec4 1.0 0.722 0.424 0.62
+    line_col = lerpVec4 tess_line mosaic_line t
+
+    fill_col = /math/vec4 0.129 0.133 0.173 1.0
+
+    edge_half_w: F32 = 0.022
+    out[0] <- buildEdgeQuad v0 v1 edge_half_w line_col
+    out[1] <- buildEdgeQuad v1 v2 edge_half_w line_col
+    out[2] <- buildEdgeQuad v2 v0 edge_half_w line_col
+
+    ;; Base 45-degree diamond angle plus a crisp quarter-turn across the mirror flip.
+    dia_rot = F32 (/math/pi * 0.25) + t * F32 (/math/pi * 0.5)
+    dia_half: F32 = 0.175
+
+    out[3] <- OscQuad{
+        .center = v0
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+    out[4] <- OscQuad{
+        .center = v1
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+    out[5] <- OscQuad{
+        .center = v2
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+
+runOscillator = fun () -> () with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /fs/FsRead 'C
+    /time/Clock
+    /thread/Affinity 'Main
+    /host/Interop
+    /ctrl/Err
+].
+    use_validation = do
+        val_str = /host/envGet "MOSAIC_VALIDATION"
+        val_str.len > 0 and val_str[0] != '0'
+    where
+        /ctrl/Err => fun _: /ctrl/Error -> Bool. false
+
+    cfg = ~/api/Config{
+        .validation = use_validation
+        .application_name = "mosaic logo oscillator"
+        .application_version = ~/api/engine_version
+        .main_window = {
+            .title = "Tess ∴ ↔ Mosaic ∵ — Control-Point Quad Oscillator (Space: pause, R: flip, Esc: quit)"
+            .width = 760
+            .height = 640
+            .flags = ~/api/default_window_flags
+            .../refl/defaults
+        }
+        .../refl/defaults
+    }
+
+    client = local ~/client/Client.init cfg
+    defer client.deinit ()
+
+    gpu = client.gpu orelse unreachable
+    mw = client.main_window orelse unreachable
+
+    HotPipe = ~/gpu/pipeline/HotPipeline PushConstants
+    hot_pipe = local HotPipe.fromBlob gpu osc_shader.blob .d2d (mw.surfaceFormat ()) .s1
+    defer hot_pipe.deinit gpu
+
+    QuadRing = ~/gpu/gpu/SliceRingBuffer OscQuad
+    quad_ring = local QuadRing.init gpu 6
+    defer (quad_ring.deinit gpu catch ())
+
+    UniformRing = ~/gpu/gpu/RingBuffer OscUniform
+    uni_ring = local UniformRing.init gpu
+    defer (uni_ring.deinit gpu catch ())
+
+    mw.show ()
+
+    clear_col: /math/Vec4 = [0.129, 0.133, 0.173, 1.0]
+    inp = local /grout/window/InputState{}
+    last_time = local /time/now ()
+    phase = local F32 0.0
+    paused = local false
+    frame_index = local U64 0
+
+    while not mw.shouldClose ().
+        client.pollEvents ()
+        mw.pollInput @inp
+        when inp.isKeyPressed /grout/window/key_escape.
+            mw.setShouldClose true
+        when inp.isKeyPressed /grout/window/key_space.
+            paused <- not paused
+        when inp.isKeyPressed /grout/window/key_r.
+            phase <- phase + F32 (/math/pi / 1.45)
+
+        now = /time/now ()
+        dt_ms = (now.since last_time).asMs ()
+        last_time <- now
+        dt = /math/clamp (/refl/convert F32 dt_ms / 1000.0) 0.0 0.1
+        unless paused.
+            phase <- phase + dt
+
+        mirror = oscillatorMirrorFactor phase
+
+        fid = ~/frame/idFromIndex frame_index
+        cmd = client.getCommandBuffer fid
+
+        qsl = quad_ring.sliceForFrame fid
+        populateLogoQuads qsl mirror
+        q_ptr = quad_ring.deviceBuf fid
+
+        ext = mw.extent ()
+        w_f = if ext[0] > 0. /refl/convert F32 ext[0] else 760.0
+        h_f = if ext[1] > 0. /refl/convert F32 ext[1] else 640.0
+        uni_ring.write fid OscUniform{
+            .aspect = w_f / h_f
+            .px_scale = 2.0 / h_f
+            .time = phase
+            .mirror = mirror
+        }
+        u_ptr = uni_ring.devicePtr fid
+
+        mw.withFrame fid cmd. fun tgt.
+            cmd.withRendering tgt.target clear_col. fun ().
+                cmd.setViewportAndScissor tgt.extent
+                cmd.withPipeline (@hot_pipe.active). fun bound.
+                    bound.pushConstants PushConstants{
+                        .quads = q_ptr
+                        .uniforms = u_ptr
+                    }
+                    bound.draw 6 6 0 0
+
+        frame_index <- frame_index + 1
+
+    gpu.waitDeviceIdle ()
+    val_errs = client.validationErrors ()
+    /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during logo oscillator run"
+
+public main = fun () -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+    do
+        /thread/onMainThread. fun ().
+            /c/c_allocator.run. fun ().
+                /time/host_clock.run. fun ().
+                    (/fs/hostFsRead 'C).run. fun ().
+                        runOscillator ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1

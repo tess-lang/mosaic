@@ -1,7 +1,7 @@
 ;;; Mosaic engine pure-Tess build script
 ;;; Usage:
 ;;;   tess build --manifest mosaic/package.tess --list-steps
-;;;   tess build --manifest mosaic/package.tess [test|demo|run-demo|sandbox|run-sandbox|shaders|plugins|regen-bindings|deps]
+;;;   tess build --manifest mosaic/package.tess [test|demo|run-demo|logo-oscillator|run-logo-oscillator|sandbox|run-sandbox|shaders|plugins|regen-bindings|deps]
 ;;;   tess watch build --manifest mosaic/package.tess shaders
 ;;;   tess watch build --manifest mosaic/package.tess plugins
 
@@ -302,6 +302,40 @@ private runDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeB
         i <- i + 1
     ctx.runChecked @cmd "mosaic_demo exited with error"
 
+private buildLogoOscillator = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    man_p = local ctx.path "package.tess"
+    defer man_p.deinit ()
+    entry_p = local ctx.path "examples/logo_oscillator.tess"
+    defer entry_p.deinit ()
+    out_bin = local ctx.outPath "mosaic_logo_oscillator"
+    defer out_bin.deinit ()
+
+    ctx.log "Building mosaic_logo_oscillator"
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--target=native"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "-o"
+    cmd.arg (out_bin.slice ())
+    cmd.arg (entry_p.slice ())
+    ctx.runChecked @cmd "failed to build mosaic_logo_oscillator"
+
+private runLogoOscillator = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    out_bin = local ctx.outPath "mosaic_logo_oscillator"
+    defer out_bin.deinit ()
+    cmd = local (/process/Command R).init (out_bin.slice ())
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    ctx.runChecked @cmd "mosaic_logo_oscillator exited with error"
+
 private buildSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     man_p = local ctx.path "examples/sandbox/package.tess"
     defer man_p.deinit ()
@@ -371,6 +405,13 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
 
     s_run_demo = b.addNamedTask "run-demo" "Build and run mosaic_demo" runDemo
     b.dependOn s_run_demo s_demo
+
+    s_osc = b.addNamedTask "logo-oscillator" "Build mosaic_logo_oscillator control-point mirror example" buildLogoOscillator
+    b.dependOn s_osc s_glfw
+    b.dependOn s_osc s_wt
+
+    s_run_osc = b.addNamedTask "run-logo-oscillator" "Build and run mosaic_logo_oscillator" runLogoOscillator
+    b.dependOn s_run_osc s_osc
 
     s_sb = b.addNamedTask "sandbox" "Build mosaic_sandbox 2D engine executable" buildSandbox
     b.dependOn s_sb s_deps
