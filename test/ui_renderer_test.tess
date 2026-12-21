@@ -1,0 +1,175 @@
+;;; Headless Vulkan 1.3 offscreen rendering validation and `EngineEvents` input bridge tests
+;;; for `/mosaic/ui` (`MosaicUiRenderer`, `.spirv64` SDF UI quad shader, scissor batching,
+;;; and incremental `GlyphAtlas` staging uploads).
+
+KW = /grout/window
+Ecs = /grout/ecs
+Ev = /mosaic/events
+mui = /mosaic/ui
+sc = /slate/core
+sw = /slate/widgets
+
+test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        empty_exts = local [null : /c/CStr]
+        ext_sl = empty_exts[0 ..< 0]
+        inst = local /mosaic/gpu/inst/Instance.init true "mosaic_ui_renderer_test" /mosaic/api/engine_version ext_sl
+        defer inst.deinit ()
+
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+
+        gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+        defer gpu.deinit ()
+
+        cmd = local /mosaic/gpu/cmd/CommandBuffer.init @gpu
+        defer (cmd.deinit () catch ())
+
+        rt_img = gpu.createImage 640 480
+        defer (gpu.destroyImage rt_img catch ())
+        rt_tgt = gpu.imageRenderTarget rt_img
+
+        cmd.reset ()
+        ren = local (mui/MosaicUiRenderer 'C).init @gpu @cmd .r8g8b8a8_unorm 4096
+        defer ren.deinit @gpu
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        ui_ctx = local (sc/UiContext 'C).init ()
+        defer ui_ctx.deinit ()
+
+        inp = local sc/FrameInput.init 640.0 480.0
+        clear_col : /math/Vec4 = [0.06, 0.07, 0.10, 1.0]
+
+        build_ui = fun () -> () with [sc/Ui, /ctrl/Err].
+            sc/col sc/BoxDesc{
+                .class = sc/class_card
+                .sizing = sc/fixed2 420.0 320.0
+                .style = sc/StylePatch{
+                    .padding = sc/pad 14.0
+                    .gap = 10.0
+                    .shadow = sc/ShadowDesc{
+                        .color = sc/rgba 0.0 0.0 0.0 0.40
+                        .offset = [0.0, 6.0]
+                        .blur = 12.0
+                    }
+                }
+            }. fun ().
+                _ = sw/label "Mosaic Vulkan SDF UI" sw/LabelDesc{ .class = sc/class_heading }
+                _ = sw/button "Primary Button" sw/ButtonDesc{ .id = "btn_1", .class = sc/class_button_primary }
+                _ = sw/scrollView sw/ScrollViewDesc{
+                    .id = "sv_1"
+                    .sizing = sc/fixed2 360.0 120.0
+                }. fun ().
+                    _ = sw/label "Scissored Item One" sw/LabelDesc{}
+                    _ = sw/label "Scissored Item Two" sw/LabelDesc{}
+
+        ;; Frame 1: warmup rasterizes glyphs into `R8_UNORM` atlas, uploads dirty sub-rect once, draws >=2 scissor batches.
+        ren.runTextShaper. fun ().
+            ui_ctx.runFrame @inp build_ui
+        /testing/expect. sc/validateCommandStream (ui_ctx.commands ()) (ui_ctx.shapedGlyphs ()).len
+
+        cmd.reset ()
+        cmd.transitionImageForRender rt_img
+        st1 = ren.renderFrame
+            @gpu
+            @cmd
+            (/mosaic/frame/idFromIndex 0)
+            rt_tgt
+            clear_col
+            640.0
+            480.0
+            1.0
+            (ui_ctx.commands ())
+            (ui_ctx.shapedGlyphs ())
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        /testing/expect. st1.quad_count > 10
+        /testing/expect. st1.glyph_quads > 10
+        /testing/expect. st1.batch_count >= 2
+        /testing/expectEqual (U32 1) st1.atlas_uploads
+
+        ;; Frame 2: steady-state frame reuses cached glyphs with zero GPU atlas uploads.
+        ren.runTextShaper. fun ().
+            ui_ctx.runFrame @inp build_ui
+
+        cmd.reset ()
+        cmd.transitionImageForRender rt_img
+        st2 = ren.renderFrame
+            @gpu
+            @cmd
+            (/mosaic/frame/idFromIndex 1)
+            rt_tgt
+            clear_col
+            640.0
+            480.0
+            1.0
+            (ui_ctx.commands ())
+            (ui_ctx.shapedGlyphs ())
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        /testing/expect. st2.quad_count >= st1.quad_count
+        /testing/expectEqual (U32 0) st2.atlas_uploads
+        /testing/expectEqual (U32 0) (inst.validationErrors ())
+
+test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun () -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run. fun ().
+        ;; Verify direct `WindowState` + `InputState` bridging (chars, repeats, scroll, modifiers, mouse edges).
+        ws = local KW/WindowState.fromConfig KW/WindowConfig{
+            .title = "Bridge"
+            .width = 1280
+            .height = 720
+        }
+        ws.content_scale <- 2.0
+        inp = local KW/InputState{}
+        inp.setMousePos 150.0 220.0
+        inp.setMouseButton KW/mouse_left true
+        inp.setKey KW/key_ctrl true
+        inp.setKey KW/key_a true
+        inp.setKeyRepeat KW/key_backspace
+        inp.pushChar 0x4D
+        inp.addScroll 0.0 -1.0
+
+        bridge = local mui/UiInputBridge.init ()
+        out = local sc/FrameInput{}
+        bridge.feedFromInputState @ws @inp 0.016 @out
+
+        /testing/expect. out.viewport_w == 1280.0 and out.viewport_h == 720.0
+        /testing/expect. out.scale_factor == 2.0
+        /testing/expect. out.pointer_x == 150.0 and out.pointer_y == 220.0
+        /testing/expect. out.isMousePressed sc/mouse_left
+        /testing/expect. out.modifiers.ctrl ()
+        /testing/expect. out.keyPressed sc/key_a
+        /testing/expect. out.keyPressed sc/key_backspace
+        /testing/expectEqual (U8 1) out.char_count
+        /testing/expectEqual (U32 0x4D) out.chars[0]
+        /testing/expect. out.scroll_dy > 0.0
+
+        ;; Verify queued `EngineEvents` bridging (resize, mouse click, scroll, key).
+        world = local (Ecs/World 'C 'C).initWithId (Ecs/WorldId 1)
+        defer (world.deinit () catch ())
+        evs = Ev/registerOnWorld @world
+
+        world.send evs.window_resize Ev/WindowResizeEvent{ .width = 1024, .height = 768 }
+        world.send evs.mouse_button Ev/MouseButtonEvent{ .button = KW/mouse_left, .pressed = true, .x = 88.0, .y = 99.0 }
+        world.send evs.mouse_scroll Ev/MouseScrollEvent{ .scroll_x = 0.0, .scroll_y = -2.0, .x = 88.0, .y = 99.0 }
+        world.send evs.key Ev/KeyEvent{ .key = KW/key_enter, .pressed = true, .down = true }
+        world.swapEventQueues ()
+
+        ev_out = local sc/FrameInput{}
+        bridge.feedFromEngineEvents @world evs 1.5 0.016 @ev_out
+        /testing/expect. ev_out.viewport_w == 1024.0 and ev_out.viewport_h == 768.0
+        /testing/expect. ev_out.pointer_x == 88.0 and ev_out.pointer_y == 99.0
+        /testing/expect. ev_out.isMousePressed sc/mouse_left
+        /testing/expect. ev_out.keyPressed sc/key_enter
+        /testing/expect. ev_out.scroll_dy > 0.0

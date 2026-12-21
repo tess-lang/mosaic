@@ -1,0 +1,592 @@
+;;; Bindless Vulkan 1.3 Slate SDF UI renderer (`MosaicUiRenderer`).
+;;;
+;;; Lowers Slate's painter-ordered `RenderCommand` stream into a persistently mapped BDA
+;;; `SliceRingBuffer UiQuadInstance`, uploads only newly rasterized `GlyphAtlas` dirty sub-rects
+;;; via `cmd.syncImageRegion`, and executes one instanced draw call per hardware scissor batch.
+
+ut = ~/ui/types
+ush = ~/ui/shader
+sc = /slate/core
+st = /slate/text
+sf = /slate/font
+
+ImageHandle = ~/gpu/shader_types/ImageHandle
+SamplerHandle = ~/gpu/shader_types/SamplerHandle
+InstanceRing = ~/gpu/gpu/SliceRingBuffer ut/UiQuadInstance
+UniformRing = ~/gpu/gpu/RingBuffer ut/UiFrameUniform
+HotUiPipe = ~/gpu/pipeline/HotPipeline ut/UiPushConstants
+
+;;; Default per-frame capacity of the persistently mapped BDA `UiQuadInstance` ring buffer.
+public default_max_quads : U32 = 32768
+
+private ColorVec = fun c: sc/Color -> vec 4 F32.
+    [c[0], c[1], c[2], c[3]]
+
+private OwnedFontBytes = fun R: Region -> Type. /mem/ArrayList R U8
+
+;;; Bindless Vulkan 1.3 Slate UI renderer parameterized by CPU staging region `R`.
+public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
+    ;;; Hot-reloadable inline `.spirv64` SDF UI pipeline.
+    .hot_pipe: HotUiPipe = HotUiPipe{}
+    ;;; Per-frame persistently mapped BDA `UiQuadInstance` ring buffer.
+    .instances: InstanceRing = InstanceRing{}
+    ;;; Per-frame persistently mapped BDA `UiFrameUniform` ring buffer.
+    .uniforms: UniformRing = UniformRing{}
+    ;;; 1x1 opaque white RGBA8 image bound for solid, border, and shadow quads.
+    .white_img: ~/gpu/image/Image = { .storage_index = 0, .generation = 0 }
+    ;;; `true` while `white_img` is live.
+    .has_white: Bool = false
+    ;;; Bindless `VK_FORMAT_R8_UNORM` GPU texture backing `atlas`.
+    .atlas_img: ~/gpu/image/Image = { .storage_index = 0, .generation = 0 }
+    ;;; `true` while `atlas_img` is live.
+    .has_atlas_img: Bool = false
+    ;;; Last uploaded `atlas.generation` to detect atlas resizes.
+    .atlas_gpu_gen: U32 = 0
+    ;;; Clamp-to-edge linear sampler used for TTF glyphs and images.
+    .linear_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
+    ;;; Clamp-to-edge nearest sampler used for crisp pixel bitmap fonts.
+    .nearest_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
+    ;;; CPU skyline `R8` glyph atlas with dirty-rect tracking.
+    .atlas: sf/GlyphAtlas R = (sf/GlyphAtlas R){}
+    ;;; Embedded 8x8 ASCII bitmap default font storage (registered at `FontId.default`).
+    .default_font: sf/DefaultFontStorage R = (sf/DefaultFontStorage R){}
+    ;;; Owned `.ttf`/`.otf` font byte buffers kept alive for `fonts`.
+    .owned_fonts: /mem/ArrayList R (OwnedFontBytes R) = (/mem/ArrayList R (OwnedFontBytes R)).empty
+    ;;; Font registry discharging `effect TextShaper` and lazy atlas rasterization.
+    .fonts: st/FontRegistry R R = (st/FontRegistry R R).empty
+    ;;; Reusable per-frame CPU instance staging array.
+    .staging: /mem/ArrayList R ut/UiQuadInstance = (/mem/ArrayList R ut/UiQuadInstance).empty
+    ;;; Reusable per-frame scissor draw batch array.
+    .batches: /mem/ArrayList R ut/ScissorBatch = (/mem/ArrayList R ut/ScissorBatch).empty
+    ;;; Reusable logical scissor clip stack.
+    .clip_stack: /mem/ArrayList R sc/Rect = (/mem/ArrayList R sc/Rect).empty
+    ;;; Reusable contiguous scratch buffer for incremental `GlyphAtlas` sub-rect staging uploads.
+    .dirty_buf: /mem/ArrayList R U8 = (/mem/ArrayList R U8).empty
+    ;;; `true` when the target pipeline color format is sRGB (`b8g8r8a8_srgb` / `r8g8b8a8_srgb`).
+    .is_srgb: Bool = false
+    ;;; Telemetry from the most recent `uploadAndPrepare` / `renderFrame`.
+    .last_stats: ut/UiRenderStats = ut/UiRenderStats{}
+} with
+    ;;; Initialize Vulkan 1.3 SDF UI pipeline, BDA ring buffers, `R8_UNORM` glyph atlas, and default font.
+    init = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        init_cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        format: ~/gpu/types/Format
+        max_quads: U32
+    -> Self with [
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        cap = /math/max (U32 256) max_quads
+        out = local Self{}
+        unwind defer out.deinit gpu
+
+        out.atlas <- (sf/GlyphAtlas R).init 512 2048
+        out.default_font <- (sf/DefaultFontStorage R).build ()
+        _ = out.fonts.registerBaked (out.default_font.asBakedFont ())
+
+        out.hot_pipe <- HotUiPipe.fromBlob gpu ush/ui_shader.blob .d2d format .s1
+        out.is_srgb <- format == .b8g8r8a8_srgb or format == .r8g8b8a8_srgb
+        out.instances <- InstanceRing.init gpu cap
+        out.uniforms <- UniformRing.init gpu
+
+        ;; Create 1x1 opaque white image so solid/shadow quads always sample a valid bindless descriptor.
+        white = gpu.createImage 1 1
+        out.white_img <- white
+        out.has_white <- true
+        white_px = local [U8 255, 255, 255, 255]
+        init_cmd.syncImage white (@white_px)[0 ..< 4]
+
+        ;; Create initial `VK_FORMAT_R8_UNORM` glyph atlas texture and initialize it to transparent black.
+        atlas_usage = ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
+        aimg = gpu.createImageWith out.atlas.width out.atlas.height .r8_unorm atlas_usage ~/gpu/types/MemoryFlags.device_local
+        out.atlas_img <- aimg
+        out.has_atlas_img <- true
+        out.atlas_gpu_gen <- out.atlas.generation
+        init_cmd.syncImage aimg (out.atlas.pixelSlice ())
+        _ = out.atlas.takeDirtyRect ()
+
+        lin_cfg = ~/gpu/sampler/SamplerConfig{
+            .mag_filter = .linear
+            .min_filter = .linear
+            .mipmap_mode = .linear
+            .address_mode_u = .clamp_to_edge
+            .address_mode_v = .clamp_to_edge
+            .address_mode_w = .clamp_to_edge
+            .../refl/defaults
+        }
+        near_cfg = ~/gpu/sampler/SamplerConfig{
+            .mag_filter = .nearest
+            .min_filter = .nearest
+            .mipmap_mode = .nearest
+            .address_mode_u = .clamp_to_edge
+            .address_mode_v = .clamp_to_edge
+            .address_mode_w = .clamp_to_edge
+            .../refl/defaults
+        }
+        out.linear_samp <- gpu.customSampler lin_cfg
+        out.nearest_samp <- gpu.customSampler near_cfg
+        out
+
+    ;;; Destroy all GPU pipelines, ring buffers, images, and CPU pools owned by this renderer.
+    deinit = fun self: ptr $RS Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
+        /mem/ReadWrite RS
+        /mem/ReadWrite RG
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        self.staging.deinit ()
+        self.batches.deinit ()
+        self.clip_stack.deinit ()
+        self.dirty_buf.deinit ()
+        self.fonts.deinit ()
+        osl = self.owned_fonts.slice ()
+        i = local USize 0
+        while i < osl.len.
+            osl[i].deinit ()
+            i <- i + 1
+        self.owned_fonts.deinit ()
+        self.default_font.deinit ()
+        self.atlas.deinit ()
+        when self.has_atlas_img.
+            gpu.destroyImage self.atlas_img catch ()
+            self.has_atlas_img <- false
+        when self.has_white.
+            gpu.destroyImage self.white_img catch ()
+            self.has_white <- false
+        (@self.uniforms).deinit gpu catch ()
+        (@self.instances).deinit gpu catch ()
+        (@self.hot_pipe).deinit gpu
+
+    ;;; Copy `ttf_bytes` into owned storage, parse the TrueType/OpenType face, and register it.
+    loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8 -> st/FontId
+        with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            owned = local (OwnedFontBytes R).empty
+            unwind defer owned.deinit ()
+            owned.appendSlice ttf_bytes
+            self.owned_fonts.append owned
+            idx = self.owned_fonts.len () - 1
+            stored_sl = (self.owned_fonts.getPtr idx catch unreachable).slice ()
+            face = (sf/FontFace R).parse stored_sl 0 orelse /ctrl/fail 'InvalidFont "failed to parse TTF/OTF font"
+            self.fonts.registerTtf face
+
+    ;;; Read a `.ttf`/`.otf` file from disk, parse it, and register it in `FontRegistry`.
+    loadTtfFile = fun self: ptr $RS Self, path: ptr $Rp slice U8 -> st/FontId with [
+        /mem/ReadWrite RS
+        /mem/Read Rp
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /ctrl/Err
+    ].
+        raw = /fs/readFile R path
+        defer /mem/free raw
+        self.loadTtfBytes raw
+
+    ;;; Discharge `effect TextShaper` against this renderer's `FontRegistry`.
+    runTextShaper = fun
+        self: ptr $RS Self
+        body: fun () -> $O with [st/TextShaper, ...$Rest]
+    -> O with [/mem/Read RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err, ...Rest].
+        (@self.fonts).run body
+
+    ;;; Return the bindless image descriptor index for the 1x1 white texture.
+    whiteHandle = fun self: ptr $RS Self -> ImageHandle with [/mem/Read RS].
+        self.white_img.handle ()
+
+    ;;; Return the bindless image descriptor index for the `R8_UNORM` glyph atlas texture.
+    atlasHandle = fun self: ptr $RS Self -> ImageHandle with [/mem/Read RS].
+        self.atlas_img.handle ()
+
+    private physicalScissor = fun
+        r: sc/Rect
+        scale_factor: F32
+        extent: /math/UVec2
+    -> ~/gpu/types/Rect2D.
+        sf = if scale_factor > 0.0. scale_factor else 1.0
+        fb_w = /refl/convert F32 extent[0]
+        fb_h = /refl/convert F32 extent[1]
+        x0_f = /math/clamp (/math/floor (r.x * sf)) 0.0 fb_w
+        y0_f = /math/clamp (/math/floor (r.y * sf)) 0.0 fb_h
+        x1_f = /math/clamp (/math/ceil ((r.x + r.w) * sf)) x0_f fb_w
+        y1_f = /math/clamp (/math/ceil ((r.y + r.h) * sf)) y0_f fb_h
+        x0 = /instr/floatToIntSat U32 x0_f
+        y0 = /instr/floatToIntSat U32 y0_f
+        x1 = /instr/floatToIntSat U32 x1_f
+        y1 = /instr/floatToIntSat U32 y1_f
+        ~/gpu/types/Rect2D{
+            .offset = [/instr/castWrap I32 x0, /instr/castWrap I32 y0]
+            .extent = [x1 - x0, y1 - y0]
+        }
+
+    private pushQuad = fun
+        self: ptr $RS Self
+        inst: ut/UiQuadInstance
+        scissor: ~/gpu/types/Rect2D
+        cap: USize
+    -> () with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        when scissor.extent[0] == 0 or scissor.extent[1] == 0. return
+        when self.staging.len () >= cap. return
+        idx = /instr/castWrap U32 (self.staging.len ())
+        self.staging.append inst
+        blen = self.batches.len ()
+        when blen > 0.
+            bp = self.batches.getPtr (blen - 1) catch unreachable
+            same_sc = bp.scissor.offset[0] == scissor.offset[0]
+                and bp.scissor.offset[1] == scissor.offset[1]
+                and bp.scissor.extent[0] == scissor.extent[0]
+                and bp.scissor.extent[1] == scissor.extent[1]
+            when same_sc.
+                bp.instance_count <- bp.instance_count + 1
+                return
+        self.batches.append ut/ScissorBatch{
+            .scissor = scissor
+            .first_instance = idx
+            .instance_count = 1
+        }
+
+    private syncAtlasToGpu = fun
+        self: ptr $RS Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> U32 with [
+        /mem/ReadWrite RS
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when self.atlas.generation != self.atlas_gpu_gen.
+            gpu.waitDeviceIdle ()
+            when self.has_atlas_img.
+                gpu.destroyImage self.atlas_img catch ()
+            atlas_usage = ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
+            self.atlas_img <- gpu.createImageWith self.atlas.width self.atlas.height .r8_unorm atlas_usage ~/gpu/types/MemoryFlags.device_local
+            self.has_atlas_img <- true
+            self.atlas_gpu_gen <- self.atlas.generation
+            _ = self.atlas.takeDirtyRect ()
+            cmd.syncImage self.atlas_img (self.atlas.pixelSlice ())
+            return 1
+
+        dirty = self.atlas.takeDirtyRect () orelse return 0
+        when dirty.w == 0 or dirty.h == 0. return 0
+
+        ;; Pack only the dirty sub-rectangle tightly for minimal staging buffer bandwidth.
+        self.dirty_buf.clear ()
+        self.dirty_buf.ensureCapacity (USize dirty.w * USize dirty.h)
+        src = self.atlas.pixelSlice ()
+        aw = USize self.atlas.width
+        row = local USize 0
+        while row < USize dirty.h.
+            src_off = (USize dirty.y + row) * aw + USize dirty.x
+            self.dirty_buf.appendSlice src[src_off ..< src_off + USize dirty.w]
+            row <- row + 1
+
+        cmd.syncImageRegion self.atlas_img (self.dirty_buf.slice ()) [dirty.x, dirty.y] [dirty.w, dirty.h]
+        1
+
+    ;;; Lower `commands` + `shaped_glyphs`, upload newly rasterized glyphs (outside dynamic rendering),
+    ;;; and write per-frame BDA quad and uniform ring buffers.
+    uploadAndPrepare = fun
+        self: ptr $RS Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        frame_id: ~/frame/FrameId
+        target_extent: /math/UVec2
+        viewport_w: F32
+        viewport_h: F32
+        scale_factor: F32
+        commands: ptr $Rc slice sc/RenderCommand
+        shaped_glyphs: ptr $Rg slice st/ShapedGlyph
+    -> ut/UiRenderStats with [
+        /mem/ReadWrite RS
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/Read Rc
+        /mem/Read Rg
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.staging.clear ()
+        self.batches.clear ()
+        self.clip_stack.clear ()
+
+        vp_w = if viewport_w > 0.0. viewport_w else 1.0
+        vp_h = if viewport_h > 0.0. viewport_h else 1.0
+        sf_arg = if scale_factor > 0.0. scale_factor else 1.0
+        eff_sf = if target_extent[0] > 0. /refl/convert F32 target_extent[0] / vp_w else sf_arg
+        cap: USize = (@self.instances).capacity ()
+
+        white_h = self.white_img.handle ()
+        lin_samp = self.linear_samp.handle ()
+        near_samp = self.nearest_samp.handle ()
+
+        full_clip = sc/Rect{ .x = 0.0, .y = 0.0, .w = vp_w, .h = vp_h }
+        self.clip_stack.append full_clip
+        cur_sc = local physicalScissor full_clip eff_sf target_extent
+        glyph_quads = local U32 0
+
+        ;; First pass resolves all glyphs into `atlas` so any atlas resize updates `atlas_img` before
+        ;; binding its handle into `UiQuadInstance` records.
+        ci = local USize 0
+        while ci < commands.len.
+            when commands[ci] is .glyph_run gr.
+                pen_x = local gr.origin[0]
+                start = USize gr.glyph_offset
+                end_i = /math/min (start + USize gr.glyph_count) shaped_glyphs.len
+                gi = local start
+                while gi < end_i.
+                    g = shaped_glyphs[gi]
+                    phys_x = (pen_x + g.x_offset) * eff_sf
+                    q4_x = /math/round (phys_x * 4.0)
+                    int_x = /math/floor (q4_x * 0.25)
+                    sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
+                    _ = self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin
+                    pen_x <- pen_x + g.x_advance
+                    gi <- gi + 1
+            ci <- ci + 1
+
+        uploads = self.syncAtlasToGpu gpu cmd
+        atlas_h = self.atlas_img.handle ()
+
+        ci <- 0
+        while ci < commands.len.
+            match commands[ci].
+                .scissor_push clip_r => do
+                    top = (self.clip_stack.slice ())[self.clip_stack.len () - 1]
+                    inter = top.intersect clip_r
+                    self.clip_stack.append inter
+                    cur_sc <- physicalScissor inter eff_sf target_extent
+                .scissor_pop => do
+                    when self.clip_stack.len () > 1.
+                        self.clip_stack.truncate (self.clip_stack.len () - 1)
+                    top = (self.clip_stack.slice ())[self.clip_stack.len () - 1]
+                    cur_sc <- physicalScissor top eff_sf target_extent
+                .rect rc => do
+                    when rc.shadow_blur > 0.01 and rc.shadow_color[3] > 0.001.
+                        expand = rc.shadow_blur * 2.5
+                        sx = rc.bounds.x + rc.shadow_offset[0]
+                        sy = rc.bounds.y + rc.shadow_offset[1]
+                        sq = ut/UiQuadInstance{
+                            .rect = [sx - expand, sy - expand, rc.bounds.w + expand * 2.0, rc.bounds.h + expand * 2.0]
+                            .uv = [sx, sy, rc.bounds.w, rc.bounds.h]
+                            .fill = ColorVec rc.shadow_color
+                            .corner_radii = ColorVec rc.corner_radii
+                            .params = [0.0, rc.shadow_blur, 0.0, ut/kind_shadow]
+                            .img = white_h
+                            .samp = lin_samp
+                        }
+                        self.pushQuad sq cur_sc cap
+
+                    bl = rc.border_widths[0]
+                    bt = rc.border_widths[1]
+                    br = rc.border_widths[2]
+                    bb = rc.border_widths[3]
+                    has_border = (bl > 0.0 or bt > 0.0 or br > 0.0 or bb > 0.0) and rc.border_color[3] > 0.001
+                    uniform_border = bl == bt and bt == br and br == bb
+
+                    when rc.fill[3] > 0.001 or (has_border and uniform_border).
+                        bw = if has_border and uniform_border. bl else 0.0
+                        rq = ut/UiQuadInstance{
+                            .rect = [rc.bounds.x, rc.bounds.y, rc.bounds.w, rc.bounds.h]
+                            .fill = ColorVec rc.fill
+                            .border_color = if bw > 0.0. ColorVec rc.border_color else [0.0, 0.0, 0.0, 0.0]
+                            .corner_radii = ColorVec rc.corner_radii
+                            .params = [bw, 0.0, 0.0, ut/kind_rect]
+                            .img = white_h
+                            .samp = lin_samp
+                        }
+                        self.pushQuad rq cur_sc cap
+
+                    when has_border and not uniform_border.
+                        bc = ColorVec rc.border_color
+                        when bl > 0.0.
+                            self.pushQuad ut/UiQuadInstance{
+                                .rect = [rc.bounds.x, rc.bounds.y, bl, rc.bounds.h]
+                                .fill = bc
+                                .params = [0.0, 0.0, 0.0, ut/kind_rect]
+                                .img = white_h
+                                .samp = lin_samp
+                            } cur_sc cap
+                        when bt > 0.0.
+                            self.pushQuad ut/UiQuadInstance{
+                                .rect = [rc.bounds.x, rc.bounds.y, rc.bounds.w, bt]
+                                .fill = bc
+                                .params = [0.0, 0.0, 0.0, ut/kind_rect]
+                                .img = white_h
+                                .samp = lin_samp
+                            } cur_sc cap
+                        when br > 0.0.
+                            self.pushQuad ut/UiQuadInstance{
+                                .rect = [rc.bounds.x + rc.bounds.w - br, rc.bounds.y, br, rc.bounds.h]
+                                .fill = bc
+                                .params = [0.0, 0.0, 0.0, ut/kind_rect]
+                                .img = white_h
+                                .samp = lin_samp
+                            } cur_sc cap
+                        when bb > 0.0.
+                            self.pushQuad ut/UiQuadInstance{
+                                .rect = [rc.bounds.x, rc.bounds.y + rc.bounds.h - bb, rc.bounds.w, bb]
+                                .fill = bc
+                                .params = [0.0, 0.0, 0.0, ut/kind_rect]
+                                .img = white_h
+                                .samp = lin_samp
+                            } cur_sc cap
+                .image im => do
+                    im_h = if im.texture_id == 0. white_h else ImageHandle.fromIndex im.texture_id
+                    iq = ut/UiQuadInstance{
+                        .rect = [im.bounds.x, im.bounds.y, im.bounds.w, im.bounds.h]
+                        .uv = im.uv
+                        .fill = ColorVec im.tint
+                        .corner_radii = ColorVec im.corner_radii
+                        .params = [0.0, 0.0, 0.0, ut/kind_image]
+                        .img = im_h
+                        .samp = lin_samp
+                    }
+                    self.pushQuad iq cur_sc cap
+                .glyph_run gr => do
+                    pen_x = local gr.origin[0]
+                    base_y = gr.origin[1]
+                    start = USize gr.glyph_offset
+                    end_i = /math/min (start + USize gr.glyph_count) shaped_glyphs.len
+                    col_v = ColorVec gr.color
+                    is_baked_default = gr.font_id == st/FontId.default
+                    gi = local start
+                    while gi < end_i.
+                        g = shaped_glyphs[gi]
+                        phys_x = (pen_x + g.x_offset) * eff_sf
+                        q4_x = /math/round (phys_x * 4.0)
+                        int_x = /math/floor (q4_x * 0.25)
+                        sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
+                        when self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin is val rg.
+                            when rg.entry.rect.w > 0 and rg.entry.rect.h > 0.
+                                qw = /refl/convert F32 rg.entry.rect.w * rg.px_scale
+                                qh = /refl/convert F32 rg.entry.rect.h * rg.px_scale
+                                ;; Snap 1:1 pixel-rasterized TTF coverage glyphs onto exact physical pixels
+                                ;; with nearest sampling to avoid bilinear double-blurring.
+                                snap_1to1 = not rg.entry.is_sdf and not is_baked_default
+                                qx = if snap_1to1.
+                                    (int_x + /refl/convert F32 rg.entry.bearing_x) / eff_sf
+                                else
+                                    pen_x + g.x_offset + /refl/convert F32 rg.entry.bearing_x * rg.px_scale
+                                qy = if snap_1to1.
+                                    (/math/round ((base_y - g.y_offset) * eff_sf) - /refl/convert F32 rg.entry.bearing_y) / eff_sf
+                                else
+                                    base_y - g.y_offset - /refl/convert F32 rg.entry.bearing_y * rg.px_scale
+                                gk = if rg.entry.is_sdf. ut/kind_sdf_glyph else ut/kind_alpha_glyph
+                                gsamp = if rg.entry.is_sdf. lin_samp else near_samp
+                                gq = ut/UiQuadInstance{
+                                    .rect = [qx, qy, qw, qh]
+                                    .uv = rg.uv
+                                    .fill = col_v
+                                    .params = [0.0, 0.0, 0.12, gk]
+                                    .img = atlas_h
+                                    .samp = gsamp
+                                }
+                                self.pushQuad gq cur_sc cap
+                                glyph_quads <- glyph_quads + 1
+                        pen_x <- pen_x + g.x_advance
+                        gi <- gi + 1
+                .custom _ => ()
+            ci <- ci + 1
+
+        st_sl = self.staging.slice ()
+        when st_sl.len > 0.
+            dst_sl = (@self.instances).sliceForFrame frame_id
+            /mem/move dst_sl[0 ..< st_sl.len] st_sl
+
+        (@self.uniforms).write frame_id ut/UiFrameUniform{
+            .viewport_size = [vp_w, vp_h]
+            .aa_px = 0.75 / /math/max eff_sf 1.0
+            .srgb_output = if self.is_srgb. 1.0 else 0.0
+        }
+
+        stats = ut/UiRenderStats{
+            .quad_count = /instr/castWrap U32 st_sl.len
+            .batch_count = /instr/castWrap U32 (self.batches.len ())
+            .glyph_quads = glyph_quads
+            .atlas_uploads = uploads
+        }
+        self.last_stats <- stats
+        stats
+
+    ;;; Draw all prepared UI scissor batches inside an already-open dynamic rendering pass.
+    drawOverlay = fun
+        self: ptr $RS Self
+        frame_id: ~/frame/FrameId
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        target_extent: /math/UVec2
+    -> () with [
+        /mem/Read RS
+        /mem/ReadWrite RC
+        /mem/Read R
+        /mem/Read 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        bsl = self.batches.slice ()
+        when bsl.len == 0. return
+        cmd.setViewport (~/gpu/types/Viewport.fromExtent target_extent)
+        inst_buf_ptr = (@self.instances).deviceBuf frame_id
+        uni_ptr = (@self.uniforms).devicePtr frame_id
+
+        cmd.withPipeline (@self.hot_pipe.active). fun bound.
+            bound.pushConstants ut/UiPushConstants{
+                .quads = inst_buf_ptr
+                .uniforms = uni_ptr
+            }
+            bi = local USize 0
+            while bi < bsl.len.
+                b = bsl[bi]
+                when b.instance_count > 0.
+                    cmd.setScissor b.scissor
+                    bound.draw 6 b.instance_count 0 b.first_instance
+                bi <- bi + 1
+
+    ;;; Convenience all-in-one frame render: upload glyphs/quads, open dynamic rendering pass, and draw UI.
+    renderFrame = fun
+        self: ptr $RS Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        frame_id: ~/frame/FrameId
+        target: ~/gpu/types/RenderTarget
+        clear_color: opt /math/Vec4
+        viewport_w: F32
+        viewport_h: F32
+        scale_factor: F32
+        commands: ptr $Rc slice sc/RenderCommand
+        shaped_glyphs: ptr $Rg slice st/ShapedGlyph
+    -> ut/UiRenderStats with [
+        /mem/ReadWrite RS
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/Read Rc
+        /mem/Read Rg
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        stats = self.uploadAndPrepare gpu cmd frame_id target.extent viewport_w viewport_h scale_factor commands shaped_glyphs
+        cmd.withRendering target clear_color. fun ().
+            self.drawOverlay frame_id cmd target.extent
+        stats

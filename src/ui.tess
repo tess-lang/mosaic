@@ -1,0 +1,17 @@
+;;; Public `/mosaic/ui` facade exporting Mosaic's bindless Vulkan 1.3 Slate SDF UI renderer,
+;;; inline `.spirv64` SDF UI quad shader, and `Window` / `EngineEvents` input bridge.
+
+public kind_rect = ~/ui/types/kind_rect
+public kind_image = ~/ui/types/kind_image
+public kind_alpha_glyph = ~/ui/types/kind_alpha_glyph
+public kind_sdf_glyph = ~/ui/types/kind_sdf_glyph
+public kind_shadow = ~/ui/types/kind_shadow
+public UiQuadInstance = ~/ui/types/UiQuadInstance
+public UiFrameUniform = ~/ui/types/UiFrameUniform
+public UiPushConstants = ~/ui/types/UiPushConstants
+public ScissorBatch = ~/ui/types/ScissorBatch
+public UiRenderStats = ~/ui/types/UiRenderStats
+public ui_shader = ~/ui/shader/ui_shader
+public UiInputBridge = ~/ui/input_bridge/UiInputBridge
+public default_max_quads = ~/ui/renderer/default_max_quads
+public MosaicUiRenderer = ~/ui/renderer/MosaicUiRenderer

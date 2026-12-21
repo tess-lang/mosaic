@@ -7,6 +7,7 @@
     .target = "native"
     .deps = {
         .grout = "../grout"
+        .slate = "../slate"
         .tess = "../tess"
     }
     .c_headers = [

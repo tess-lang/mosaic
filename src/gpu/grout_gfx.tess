@@ -20,7 +20,7 @@ private mapTextureFormat = fun fmt: Gfx/TextureFormat, surf_fmt: ~/gpu/types/For
         .bgra8_srgb => .b8g8r8a8_srgb
         .rgba16_float => .r16g16b16a16_sfloat
         .rgba32_float => .r16g16b16a16_sfloat
-        .r8_unorm => .r8g8b8a8_unorm
+        .r8_unorm => .r8_unorm
         .depth32_float => .d32_sfloat
         .depth24_plus_stencil8 => .d24_unorm_s8_uint
         .surface_preferred => surf_fmt
@@ -515,7 +515,11 @@ public runGroutGfx = fun
         Gfx/GroutGfx.createTexture desc => do
             w = if desc.width == 0. U32 1 else desc.width
             h = if desc.height == 0. U32 1 else desc.height
-            img = bk.gpu.createImage w h
+            fmt = mapTextureFormat desc.format bk.surface_format
+            usage = local ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
+            when desc.usage band Gfx/tex_usage_render_attachment != 0.
+                usage <- usage.\union ~/gpu/types/ImageUsage.color_attachment
+            img = bk.gpu.createImageWith w h fmt usage ~/gpu/types/MemoryFlags.device_local
             hid = Gfx/TextureHandle bk.next_texture_id
             bk.next_texture_id <- bk.next_texture_id + 1
             bk.textures.append VkGfxTextureSlot{
@@ -523,7 +527,7 @@ public runGroutGfx = fun
                 .image = img
                 .width = w
                 .height = h
-                .format = mapTextureFormat desc.format bk.surface_format
+                .format = fmt
                 .alive = true
             }
             hid
@@ -532,6 +536,11 @@ public runGroutGfx = fun
             when bk.findTextureIdx handle is val tidx, bk.cmd is val cmd.
                 tp = bk.textures.getPtr tidx catch unreachable
                 cmd.syncImage tp.image pixels
+
+        Gfx/GroutGfx.writeTextureRegion handle x y w h _bpr pixels => do
+            when bk.findTextureIdx handle is val tidx, bk.cmd is val cmd.
+                tp = bk.textures.getPtr tidx catch unreachable
+                cmd.syncImageRegion tp.image pixels [x, y] [w, h]
 
         Gfx/GroutGfx.destroyTexture handle => do
             when bk.findTextureIdx handle is val tidx.
@@ -671,6 +680,13 @@ public runGroutGfx = fun
                         (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C Opaque) data.ptr)
 
         Gfx/GroutGfx.setVertexBuffer _slot _buffer _offset => ()
+
+        Gfx/GroutGfx.setScissorRect x y w h => do
+            when bk.cmd is val cmd.
+                cmd.setScissor ~/gpu/types/Rect2D{
+                    .offset = [/instr/castWrap I32 x, /instr/castWrap I32 y]
+                    .extent = [w, h]
+                }
 
         Gfx/GroutGfx.draw vertex_count instance_count first_vertex first_instance => do
             cmd = bk.cmd orelse /ctrl/fail 'InvalidState "GroutGfx.draw requires active CommandBuffer"

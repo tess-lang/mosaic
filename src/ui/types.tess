@@ -1,0 +1,74 @@
+;;; Shared host and SPIR-V 1.6 (`PhysicalStorageBuffer64`) data structures for `/mosaic/ui`.
+
+;;; Quad kind value for solid, rounded, and bordered rectangles.
+public kind_rect : F32 = 0.0
+;;; Quad kind value for rounded textured images.
+public kind_image : F32 = 1.0
+;;; Quad kind value for single-channel R8 alpha-coverage glyphs.
+public kind_alpha_glyph : F32 = 2.0
+;;; Quad kind value for single-channel R8 signed-distance-field glyphs.
+public kind_sdf_glyph : F32 = 3.0
+;;; Quad kind value for analytical Gaussian-like rounded-box drop shadows.
+public kind_shadow : F32 = 4.0
+
+;;; 112-byte scalar-layout per-instance UI quad stored in a persistently mapped BDA `SliceRingBuffer`.
+public UiQuadInstance = struct [/attr/scalar] {
+    ;;; Screen-space quad bounds `[x, y, w, h]` in logical pixels.
+    .rect: vec 4 F32 = [0.0, 0.0, 0.0, 0.0]
+    ;;; Normalized UVs `[u0, v0, u1, v1]` (or inner box `[x, y, w, h]` when `kind == kind_shadow`).
+    .uv: vec 4 F32 = [0.0, 0.0, 1.0, 1.0]
+    ;;; Fill, tint, glyph foreground, or shadow RGBA color.
+    .fill: vec 4 F32 = [0.0, 0.0, 0.0, 0.0]
+    ;;; Uniform SDF border RGBA color.
+    .border_color: vec 4 F32 = [0.0, 0.0, 0.0, 0.0]
+    ;;; Per-corner rounding radii `[top_left, top_right, bottom_right, bottom_left]` in logical pixels.
+    .corner_radii: vec 4 F32 = [0.0, 0.0, 0.0, 0.0]
+    ;;; Shader parameters `[border_width, shadow_blur, sdf_softness, kind_flags]`.
+    .params: vec 4 F32 = [0.0, 0.0, 0.0, 0.0]
+    ;;; Bindless sampled-image descriptor index (`white_img` for solid/shadow quads, `atlas_img` for glyphs).
+    .img: ~/gpu/shader_types/ImageHandle = ~/gpu/shader_types/ImageHandle.fromIndex 0
+    ;;; Bindless texture sampler descriptor index.
+    .samp: ~/gpu/shader_types/SamplerHandle = ~/gpu/shader_types/SamplerHandle.fromIndex 0
+    ;;; Explicit 16-byte tail alignment padding.
+    ._pad: vec 2 U32 = [0, 0]
+}
+
+;;; 16-byte per-frame viewport, DPI anti-aliasing, and color-space uniform stored in a BDA `RingBuffer`.
+public UiFrameUniform = struct [/attr/scalar] {
+    ;;; Logical viewport dimensions `[width, height]`.
+    .viewport_size: vec 2 F32 = [800.0, 600.0]
+    ;;; Analytical anti-aliasing half-width in logical pixels (`0.75 / max(scale_factor, 1.0)`).
+    .aa_px: F32 = 0.75
+    ;;; `1.0` when targeting an sRGB render attachment (shader converts sRGB inputs to linear), `0.0` for UNORM.
+    .srgb_output: F32 = 0.0
+}
+
+;;; 16-byte push constant block validated via `/refl/layoutHash` against `ui_shader`.
+public UiPushConstants = struct [/attr/scalar] {
+    ;;; 64-bit GPU device buffer address of the current frame's `UiQuadInstance` slice.
+    .quads: ~/gpu/shader_types/DeviceBuf UiQuadInstance
+    ;;; 64-bit GPU device pointer to the current frame's `UiFrameUniform`.
+    .uniforms: ~/gpu/shader_types/DevicePtr UiFrameUniform
+}
+
+;;; Contiguous range of `UiQuadInstance`s sharing one hardware Vulkan scissor rectangle.
+public ScissorBatch = struct {
+    ;;; Clamped physical scissor rectangle in framebuffer pixels.
+    .scissor: ~/gpu/types/Rect2D = ~/gpu/types/Rect2D{}
+    ;;; Starting `first_instance` offset in the current frame's `SliceRingBuffer`.
+    .first_instance: U32 = 0
+    ;;; Number of quad instances in this draw batch.
+    .instance_count: U32 = 0
+}
+
+;;; Per-frame UI quad, batch, glyph, and atlas upload telemetry.
+public UiRenderStats = struct {
+    ;;; Total `UiQuadInstance` records emitted this frame.
+    .quad_count: U32 = 0
+    ;;; Number of instanced Vulkan draw calls emitted (one per scissor transition).
+    .batch_count: U32 = 0
+    ;;; Number of glyph quads emitted from `GlyphRunCmd`s.
+    .glyph_quads: U32 = 0
+    ;;; Number of incremental or full `GlyphAtlas` staging uploads performed this frame.
+    .atlas_uploads: U32 = 0
+}

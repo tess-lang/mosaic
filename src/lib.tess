@@ -183,3 +183,12 @@ public SpriteAtlas = ~/render2d/atlas/SpriteAtlas
 public Renderer2D = ~/render2d/batch/Renderer2D
 public RenderPassCtx = ~/render2d/hot_pass/RenderPassCtx
 public HotRenderPass = ~/render2d/hot_pass/HotRenderPass
+
+public ui = ~/ui
+public UiQuadInstance = ~/ui/types/UiQuadInstance
+public UiFrameUniform = ~/ui/types/UiFrameUniform
+public UiPushConstants = ~/ui/types/UiPushConstants
+public UiRenderStats = ~/ui/types/UiRenderStats
+public ui_shader = ~/ui/shader/ui_shader
+public UiInputBridge = ~/ui/input_bridge/UiInputBridge
+public MosaicUiRenderer = ~/ui/renderer/MosaicUiRenderer

@@ -24,6 +24,7 @@ public Window = newtype struct {
     -> Self with [
         /mem/Read RI
         /mem/ReadWrite 'C
+        /mem/Alloc 'C
         /thread/Affinity 'Main
         /host/Interop
         /ctrl/Err
@@ -71,7 +72,14 @@ public Window = newtype struct {
     destroyPreinit = fun
         self: ptr $R Self
         inst: ptr $RI ~/gpu/inst/Instance
-    -> () with [/mem/ReadWrite R, /mem/Read RI, /thread/Affinity 'Main, /host/Interop].
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RI
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
         when self.surface != null, inst.handle != null.
             ~/ffi/vk/vkDestroySurfaceKHR inst.handle self.surface null
             self.surface <- null
@@ -147,11 +155,44 @@ public Window = newtype struct {
     surfaceFormat = fun self: ptr $R Self -> ~/gpu/types/Format with [/mem/Read R, /ctrl/Err].
         ~/gpu/types/formatFromVk self.swap_chain.surface_format.format
 
+    ;;; Apply a platform pointer cursor shape hint to this desktop window.
+    setCursorShape = fun self: ptr $R Self, shape: KW/CursorShape -> () with [
+        /mem/ReadWrite R
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.grout_win).setCursorShape shape
+
+    ;;; Copy UTF-8 `text` to the OS clipboard.
+    setClipboardText = fun self: ptr $R Self, text: ptr $Rt slice U8 -> () with [
+        /mem/Read R
+        /mem/Read Rt
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.grout_win).setClipboardText text
+
+    ;;; Read UTF-8 text from the OS clipboard into `dst`, returning the number of bytes written.
+    clipboardText = fun self: ptr $R Self, dst: ptr $Rd slice U8 -> U32 with [
+        /mem/Read R
+        /mem/Write Rd
+        /mem/Read 'C
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
+        (@self.grout_win).clipboardText dst
+
     ;;; Sample keyboard and mouse state into a portable `/grout/window/InputState` and refresh `WindowState`.
     pollInput = fun
         self: ptr $R Self
         dst: ptr $RI KW/InputState
-    -> () with [/mem/ReadWrite R, /mem/ReadWrite RI, /thread/Affinity 'Main, /host/Interop].
+    -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite RI
+        /mem/ReadWrite 'C
+        /thread/Affinity 'Main
+        /host/Interop
+    ].
         (@self.grout_win).pollInput dst
         (@self.grout_win).syncState @self.state
 

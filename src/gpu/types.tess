@@ -9,6 +9,7 @@ public SamplerHandle = ~/gpu/shader_types/SamplerHandle
 ;;; Pixel / attachment format abstraction.
 public Format = enum {
     .unknown
+    .r8_unorm
     .r8g8b8a8_unorm
     .r8g8b8a8_srgb
     .b8g8r8a8_unorm
@@ -21,6 +22,7 @@ public Format = enum {
 public formatToVk = fun fmt: Format -> ~/ffi/vk/VkFormat.
     match fmt.
         .unknown => ~/ffi/vk/VK_FORMAT_UNDEFINED
+        .r8_unorm => ~/ffi/vk/VK_FORMAT_R8_UNORM
         .r8g8b8a8_unorm => ~/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM
         .r8g8b8a8_srgb => ~/ffi/vk/VK_FORMAT_R8G8B8A8_SRGB
         .b8g8r8a8_unorm => ~/ffi/vk/VK_FORMAT_B8G8R8A8_UNORM
@@ -31,6 +33,7 @@ public formatToVk = fun fmt: Format -> ~/ffi/vk/VkFormat.
 
 public formatFromVk = fun raw: ~/ffi/vk/VkFormat -> Format with [/ctrl/Err].
     if raw == ~/ffi/vk/VK_FORMAT_UNDEFINED. .unknown
+    else if raw == ~/ffi/vk/VK_FORMAT_R8_UNORM. .r8_unorm
     else if raw == ~/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM. .r8g8b8a8_unorm
     else if raw == ~/ffi/vk/VK_FORMAT_R8G8B8A8_SRGB. .r8g8b8a8_srgb
     else if raw == ~/ffi/vk/VK_FORMAT_B8G8R8A8_UNORM. .b8g8r8a8_unorm
