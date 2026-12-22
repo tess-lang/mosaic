@@ -192,6 +192,21 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         defer /mem/free raw
         self.loadTtfBytes raw
 
+    ;;; Register Slate's bundled `IBM Plex Sans Regular` TrueType font (no host font install required).
+    loadBundledSans = fun self: ptr $RS Self -> st/FontId
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.loadTtfBytes sf/bundled/sans_regular_ttf
+
+    ;;; Register Slate's bundled `IBM Plex Sans Bold` TrueType font.
+    loadBundledBold = fun self: ptr $RS Self -> st/FontId
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.loadTtfBytes sf/bundled/sans_bold_ttf
+
+    ;;; Register Slate's bundled `IBM Plex Mono Regular` TrueType font.
+    loadBundledMono = fun self: ptr $RS Self -> st/FontId
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.loadTtfBytes sf/bundled/mono_regular_ttf
+
     ;;; Discharge `effect TextShaper` against this renderer's `FontRegistry`.
     runTextShaper = fun
         self: ptr $RS Self

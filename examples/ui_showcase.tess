@@ -347,12 +347,9 @@ private runShowcase = fun () -> () with [
     gpu.waitDeviceIdle ()
 
     state = local ShowcaseState{}
-    latin_paths = local (array 4 (ptr 'Constant slice U8)) [
-        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"
-        "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf"
-    ]
+    ;; Load Slate's bundled IBM Plex Sans font unconditionally (zero host font dependency),
+    ;; with optional system fonts for Arabic and Devanagari BiDi showcase tabs.
+    state.latin_font <- renderer.loadBundledSans ()
     arabic_paths = local (array 3 (ptr 'Constant slice U8)) [
         "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf"
@@ -363,8 +360,6 @@ private runShowcase = fun () -> () with [
         "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf"
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
     ]
-    when tryLoadFirstFont @renderer latin_paths[0 ..< 4] is val lf.
-        state.latin_font <- lf
     state.arabic_font <- tryLoadFirstFont @renderer arabic_paths[0 ..< 3] orelse state.latin_font
     state.devanagari_font <- tryLoadFirstFont @renderer dev_paths[0 ..< 3] orelse state.latin_font
 
