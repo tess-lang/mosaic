@@ -29,19 +29,19 @@ osc_shader = shader [/attr/target .spirv64].
     pc = shared 'PushConstant PushConstants
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
     instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
-    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
-    vs_local = shared 'Output [/attr/location 0] (vec 2 F32)
-    vs_color = shared 'Output [/attr/location 1] (vec 4 F32)
-    vs_fill = shared 'Output [/attr/location 2] (vec 4 F32)
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    vs_local = shared 'Output [/attr/location 0] vec 2 F32
+    vs_color = shared 'Output [/attr/location 1] vec 4 F32
+    vs_fill = shared 'Output [/attr/location 2] vec 4 F32
     vs_kind = shared 'Output [/attr/location 3, /attr/flat] U32
     vs_aa = shared 'Output [/attr/location 4] F32
 
-    fs_local = shared 'Input [/attr/location 0] (vec 2 F32)
-    fs_color = shared 'Input [/attr/location 1] (vec 4 F32)
-    fs_fill = shared 'Input [/attr/location 2] (vec 4 F32)
+    fs_local = shared 'Input [/attr/location 0] vec 2 F32
+    fs_color = shared 'Input [/attr/location 1] vec 4 F32
+    fs_fill = shared 'Input [/attr/location 2] vec 4 F32
     fs_kind = shared 'Input [/attr/location 3, /attr/flat] U32
     fs_aa = shared 'Input [/attr/location 4] F32
-    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
 
     public vert = fun -> () with [
         /attr/stage .vertex

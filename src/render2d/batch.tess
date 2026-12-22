@@ -39,10 +39,10 @@ public Renderer2D = fun R: Region -> Type.
             init_cmd: ptr $RC ~/gpu/cmd/CommandBuffer
             shader_blob: /gpu/ShaderBlob
             assets: ptr $RS (/grout/asset/AssetServer $RA)
-            atlas_asset_path: ptr $RP slice U8
+            atlas_asset_path: str $RP
             atlas_width: U32
             atlas_height: U32
-            atlas_rgba: ptr $RT slice U8
+            atlas_rgba: str $RT
             format: ~/gpu/types/Format
             max_instances: U32
         -> Self with [

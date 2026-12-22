@@ -3,16 +3,16 @@
 
 ByteBuf = /mem/ArrayList 'C U8
 
-public parseHexU64 = fun s: ptr $R slice U8 -> U64 with [/mem/Read R, /ctrl/Err].
+public parseHexU64 = fun s: str $R -> U64 with [/mem/Read R, /ctrl/Err].
     /str/parseHexU64Prefixed s catch /ctrl/fail 'InvalidHex "invalid hex string"
 
-private stageFlagFromSlice = fun s: ptr $R slice U8 -> ~/gpu/types/ShaderStageFlags with [/mem/Read R].
+private stageFlagFromSlice = fun s: str $R -> ~/gpu/types/ShaderStageFlags with [/mem/Read R].
     if /mem/eql s "vertex". ~/gpu/types/ShaderStageFlags.vertex
     else if /mem/eql s "fragment". ~/gpu/types/ShaderStageFlags.fragment
     else if /mem/eql s "compute". ~/gpu/types/ShaderStageFlags.compute
     else ~/gpu/types/ShaderStageFlags.none
 
-private storeCStr = fun dst: ptr $RD ByteBuf, src: ptr $R slice U8 -> () with [
+private storeCStr = fun dst: ptr $RD ByteBuf, src: str $R -> () with [
     /mem/Read R
     /mem/ReadWrite RD
     /mem/ReadWrite 'C
@@ -66,7 +66,7 @@ public ShaderManifest = newtype struct {
         /unsafe/eraseAction. /refl/bitCast /c/CStr sl.ptr
 
     ;;; Parse `.tess-spv.json` bytes with optional strict Mosaic bindless layout validation.
-    parseWithMode = fun json_bytes: ptr $RB slice U8, strict_bindless: Bool -> Self with [
+    parseWithMode = fun json_bytes: str $RB, strict_bindless: Bool -> Self with [
         /mem/Read RB
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -188,7 +188,7 @@ public ShaderManifest = newtype struct {
         out
 
     ;;; Parse and validate `.tess-spv.json` bytes against Mosaic's bindless descriptor layout.
-    parse = fun json_bytes: ptr $RB slice U8 -> Self with [
+    parse = fun json_bytes: str $RB -> Self with [
         /mem/Read RB
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -197,7 +197,7 @@ public ShaderManifest = newtype struct {
         parseWithMode json_bytes true
 
     ;;; Parse `.tess-spv.json` bytes leniently for portable `spirv32` and `spirv64` shaders.
-    parseLenient = fun json_bytes: ptr $RB slice U8 -> Self with [
+    parseLenient = fun json_bytes: str $RB -> Self with [
         /mem/Read RB
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -271,8 +271,8 @@ public ShaderProgram = newtype struct {
     ;;; Create a `ShaderProgram` from in-memory `.spv` bytes and `.tess-spv.json` bytes.
     fromBytes = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
-        spv_bytes: ptr $RS slice U8
-        manifest_json: ptr $RJ slice U8
+        spv_bytes: str $RS
+        manifest_json: str $RJ
     -> Self with [
         /mem/Read RG
         /mem/Read RS
@@ -328,8 +328,8 @@ public ShaderProgram = newtype struct {
     ;;; Load a `ShaderProgram` from disk (or `MemoryFs`) via ambient `/fs/FsRead 'C`.
     load = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
-        spv_path: ptr $RP1 slice U8
-        manifest_path: ptr $RP2 slice U8
+        spv_path: str $RP1
+        manifest_path: str $RP2
     -> Self with [
         /mem/Read RG
         /mem/Read RP1

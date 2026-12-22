@@ -68,7 +68,7 @@ public Instance = newtype struct {
 } with
     init = fun
         enable_validation: Bool
-        app_name: ptr 'Constant slice U8
+        app_name: str 'Constant
         app_version: ~/api/SemVer
         extra_extensions: ptr $RE slice /c/CStr
     -> Self with [/mem/Read RE, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].

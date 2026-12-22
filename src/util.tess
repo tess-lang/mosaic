@@ -3,9 +3,9 @@
 ;;; Return `path_a` when readable via ambient `/fs/FsRead R`, otherwise `path_b`.
 public resolvePath = fun
     R: Region
-    path_a: ptr $RS slice U8
-    path_b: ptr RS slice U8
--> ptr RS slice U8 with [/mem/Read RS, /fs/FsRead R].
+    path_a: str $RS
+    path_b: str RS
+-> str RS with [/mem/Read RS, /fs/FsRead R].
     if /fs/exists R path_a. path_a else path_b
 
 ;;; Internal FFI pointer marshaling helpers for verified Vulkan/Wasmtime C boundaries.
@@ -15,5 +15,5 @@ protected asCPtr = fun p: ptr $R $T -> ptr 'C T.
 protected asCOpaque = fun p: ptr $R $T -> opt ptr 'C Opaque.
     /unsafe/eraseAction. /c/asCOpaque p
 
-protected cStr = fun s: ptr 'Constant slice U8 -> /c/CStr.
+protected cStr = fun s: str 'Constant -> /c/CStr.
     /unsafe/eraseAction. /c/cStr s

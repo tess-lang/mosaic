@@ -63,7 +63,7 @@ private hostSubmitOverlayQuad = fun
                 .sampler_handle = rq.default_sampler
             } catch ()
 
-private dupC = fun s: ptr $Rs slice U8 -> /mem/ArrayList 'C U8
+private dupC = fun s: str $Rs -> /mem/ArrayList 'C U8
     with [/mem/Read Rs, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         (/mem/ArrayList 'C U8).fromSlice s
 
@@ -78,9 +78,9 @@ public HotRenderPass = newtype struct {
 } with
     ;;; Initialize a `HotRenderPass` using `tess_bin` and `stdlib_root` to compile `--emit=sharedlib` passes.
     init = fun
-        pass_name: ptr $Rn slice U8
-        tess_bin: ptr $Rt slice U8
-        stdlib_root: ptr $Rs slice U8
+        pass_name: str $Rn
+        tess_bin: str $Rt
+        stdlib_root: str $Rs
         cfg: Reload/NativeReloaderConfig
     -> Self with [
         /mem/Read Rn
@@ -97,7 +97,7 @@ public HotRenderPass = newtype struct {
             .submit_quad_fn = hostSubmitOverlayQuad
         }
         ctx_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) ctx_p
-        no_man : ptr 'Constant slice U8 = ""
+        no_man : str 'Constant = ""
         Self{
             .pass_name = dupC pass_name
             .ctx = ctx_p
@@ -110,8 +110,8 @@ public HotRenderPass = newtype struct {
     ;;; Compile and load `source_path` as a versioned shared library inside `cache_dir`.
     load = fun
         self: ptr $R Self
-        source_path: ptr $Rp slice U8
-        cache_dir: ptr $Rc slice U8
+        source_path: str $Rp
+        cache_dir: str $Rc
     -> () with [
         /mem/ReadWrite R
         /mem/Read Rp

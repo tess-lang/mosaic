@@ -37,7 +37,7 @@ private buildWasmtime = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/N
     defer out_lib.deinit ()
 
     ins = local [wt_rs.slice (), wt_manifest.slice ()]
-    no_rt : opt ptr 'Constant slice U8 = null
+    no_rt : opt str 'Constant = null
     ctx.buildCargoRelease (wt_manifest.slice ()) (wt_target.slice ()) (src_lib.slice ()) no_rt ins[0 ..< 2]
 
     cp_ins = local [src_lib.slice ()]
@@ -46,10 +46,10 @@ private buildWasmtime = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/N
 
 private buildShaderOne = fun
     ctx: ptr $R (/build/BuildCtx R)
-    src_rel: ptr 'Constant slice U8
-    types_rel: ptr 'Constant slice U8
-    out_spv_rel: ptr 'Constant slice U8
-    out_mf_rel: ptr 'Constant slice U8
+    src_rel: str 'Constant
+    types_rel: str 'Constant
+    out_spv_rel: str 'Constant
+    out_mf_rel: str 'Constant
 -> () with (/build/NativeBuildEffects R).
     src_p = local ctx.path src_rel
     defer src_p.deinit ()
@@ -88,14 +88,14 @@ private buildShaders = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Na
     buildShaderOne ctx "test/shaders/min.shader.tess" "test/shaders/min_types.tess" "min.shader.spv" "min.shader.tess-spv.json"
 
 private PluginSpec = struct {
-    .src_rel: ptr 'Constant slice U8
-    .manifest_rel: ptr 'Constant slice U8
-    .stem: ptr 'Constant slice U8
-    .extra_dep: ptr 'Constant slice U8
+    .src_rel: str 'Constant
+    .manifest_rel: str 'Constant
+    .stem: str 'Constant
+    .extra_dep: str 'Constant
     .emit_abi: Bool
 }
 
-private mosaic_plugins : array 9 PluginSpec = [
+private mosaic_plugins : array _ PluginSpec = [
     PluginSpec{ .src_rel = "test/plugins/sim_plugin.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v1", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
     PluginSpec{ .src_rel = "test/plugins/sim_plugin_v2.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v2", .extra_dep = "test/plugins/sim_plugin.tess", .emit_abi = false }
     PluginSpec{ .src_rel = "test/plugins/sim_plugin_bad_abi.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_bad_abi", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
@@ -425,8 +425,8 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
     b.dependOn s_deps s_wt
 
     s_shaders = b.addNamedTask "shaders" "Compile standalone disk-watched test shader + manifest (atomic)" buildShaders
-    asset_cfg : ptr 'Constant slice U8 = "examples/sandbox/assets/sandbox_config.asset.tess"
-    asset_atl : ptr 'Constant slice U8 = "examples/sandbox/assets/sandbox_atlas.asset.tess"
+    asset_cfg : str 'Constant = "examples/sandbox/assets/sandbox_config.asset.tess"
+    asset_atl : str 'Constant = "examples/sandbox/assets/sandbox_atlas.asset.tess"
     asset_inputs = local [asset_cfg, asset_atl]
     s_assets = b.addAssetPack "assets" "Compile sandbox .asset.tess files into mosaic/tess-out/sandbox.tesspack" "sandbox.tesspack" "examples/sandbox/assets" asset_inputs[0 ..< 2]
     b.addAssetPackWatch s_assets "examples/sandbox"

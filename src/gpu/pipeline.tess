@@ -578,8 +578,8 @@ public HotPipeline = fun PC: Type -> Type.
 
         init = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
-            spv_path: ptr $RP1 slice U8
-            manifest_path: ptr $RP2 slice U8
+            spv_path: str $RP1
+            manifest_path: str $RP2
             dimensions: PipelineDimensions
             format: ~/gpu/types/Format
             samples: ~/gpu/util/SampleCount
@@ -668,8 +668,8 @@ public HotPipeline = fun PC: Type -> Type.
         swapFromBytes = fun
             self: ptr $R Self
             gpu: ptr $RG ~/gpu/gpu/Gpu
-            spv_bytes: ptr $RS slice U8
-            manifest_json: ptr $RJ slice U8
+            spv_bytes: str $RS
+            manifest_json: str $RJ
         -> ReloadStatus with [
             /mem/ReadWrite R
             /mem/Read RG

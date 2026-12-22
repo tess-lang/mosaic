@@ -214,7 +214,7 @@ public VulkanGfxBackend = newtype struct {
             i <- i + 1
         null
 
-    private findShaderIdxByName = fun self: ptr $R Self, name: ptr $Rn slice U8 -> opt USize
+    private findShaderIdxByName = fun self: ptr $R Self, name: str $Rn -> opt USize
         with [/mem/Read R, /mem/Read Rn, /mem/Read 'C].
             i = local USize 0
             while i < self.shaders.len ().
@@ -294,11 +294,11 @@ public VulkanGfxBackend = newtype struct {
     ;;; Register a SPIR-V shader binary + manifest, creating a real Vulkan `VkShaderModule`.
     registerShader = fun
         self: ptr $R Self
-        name: ptr $Rn slice U8
+        name: str $Rn
         target: /gpu/ShaderTarget
         spv_hash: U64
-        spv_bytes: ptr $Rs slice U8
-        manifest_json: ptr $Rm slice U8
+        spv_bytes: str $Rs
+        manifest_json: str $Rm
     -> Gfx/ShaderHandle with [
         /mem/ReadWrite R
         /mem/Read Rn
@@ -339,8 +339,8 @@ public VulkanGfxBackend = newtype struct {
         self: ptr $R Self
         handle: Gfx/ShaderHandle
         spv_hash: U64
-        spv_bytes: ptr $Rs slice U8
-        manifest_json: ptr $Rm slice U8
+        spv_bytes: str $Rs
+        manifest_json: str $Rm
     -> Bool with [
         /mem/ReadWrite R
         /mem/Read Rs
@@ -501,7 +501,7 @@ public runGroutGfx = fun
                 when bk.gpu.buffers.getMappedPtr bp.raw is val mp.
                     off = /instr/castWrap USize offset
                     when off + data.len <= USize bp.size_bytes.
-                        dst : ptr 'C slice U8 = /unsafe/eraseAction do
+                        dst : str 'C = /unsafe/eraseAction do
                             raw_b : ptr 'C buffer U8 = /refl/bitCast mp
                             raw_b[off ..< off + data.len]
                         /mem/move dst data

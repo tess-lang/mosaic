@@ -134,7 +134,7 @@ public Window = newtype struct {
     ].
         (@self.grout_win).setShouldClose close
 
-    setTitle = fun self: ptr $R Self, title: ptr $Rt slice U8 -> () with [
+    setTitle = fun self: ptr $R Self, title: str $Rt -> () with [
         /mem/Read R
         /mem/Read Rt
         /thread/Affinity 'Main
@@ -164,7 +164,7 @@ public Window = newtype struct {
         (@self.grout_win).setCursorShape shape
 
     ;;; Copy UTF-8 `text` to the OS clipboard.
-    setClipboardText = fun self: ptr $R Self, text: ptr $Rt slice U8 -> () with [
+    setClipboardText = fun self: ptr $R Self, text: str $Rt -> () with [
         /mem/Read R
         /mem/Read Rt
         /thread/Affinity 'Main
@@ -173,7 +173,7 @@ public Window = newtype struct {
         (@self.grout_win).setClipboardText text
 
     ;;; Read UTF-8 text from the OS clipboard into `dst`, returning the number of bytes written.
-    clipboardText = fun self: ptr $R Self, dst: ptr $Rd slice U8 -> U32 with [
+    clipboardText = fun self: ptr $R Self, dst: str $Rd -> U32 with [
         /mem/Read R
         /mem/Write Rd
         /mem/Read 'C

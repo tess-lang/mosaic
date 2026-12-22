@@ -35,7 +35,7 @@ NativeRunner = KH/NativeHostRunner
 FrameTime = /grout/app/FrameTime
 GenBind = ~/plugins/bindgen_abi_bindings
 
-private readPluginAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mosaic: ptr 'Constant slice U8 -> ptr 'C slice U8
+private readPluginAsset = fun rel_from_repo: str 'Constant, rel_from_mosaic: str 'Constant -> str 'C
     with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
         path = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
         /fs/readFile 'C path
@@ -44,7 +44,7 @@ private expectApprox = fun expected: F32, actual: F32 -> () with [/ctrl/Err].
     diff = if actual >= expected. actual - expected else expected - actual
     /testing/expect. diff < 0.001
 
-private makeSimManifest = fun id: ptr $Ri slice U8 -> Mod/ModManifest 'C
+private makeSimManifest = fun id: str $Ri -> Mod/ModManifest 'C
     with [/mem/Read Ri, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         m = local (Mod/ModManifest 'C).init id (Mod/SemVer.make 0 1 0)
         unwind defer m.deinit ()
@@ -211,7 +211,7 @@ test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun -> ()
                     defer rep.deinit ()
                     rep.requireOk ()
 
-                    empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                    empty_deps = /mem/emptySlice 'Constant str 'Constant
                     rel.watchMod "mosaic.sim" "sim.tess" empty_deps
 
                     host.beginFrame 0.5 500_000_000
@@ -304,7 +304,7 @@ test abi_break_rollback_and_capability_gating = fun -> ()
                     defer rep.deinit ()
                     rep.requireOk ()
 
-                    empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                    empty_deps = /mem/emptySlice 'Constant str 'Constant
                     rel.watchMod "mosaic.sim" "sim.tess" empty_deps
 
                     ;; Attempt reload with layout-breaking Health struct -> denied by ABI reload check and keeps v1 alive
@@ -429,7 +429,7 @@ private bgFromCtx = fun p: ptr 'C Opaque -> ptr 'C BindgenCtx.
 
 private bgCall = fun
     ctx_p: ptr 'C Opaque
-    name: ptr 'Constant slice U8
+    name: str 'Constant
     args: ptr 'C slice GenBind/WasmVal
     results: ptr 'C slice GenBind/WasmVal
     exn_out: ptr 'C slice GenBind/WasmVal
@@ -480,27 +480,27 @@ private bgAllocScratch = fun ctx_p: ptr 'C Opaque, byte_len: U32, align: U32 -> 
         bc.scratch_cursor <- end_off
         aligned
 
-private bgWriteMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, src: ptr 'C slice U8 -> ()
+private bgWriteMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, src: str 'C -> ()
     with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
         when src.len == 0. return
         bc = bgFromCtx ctx_p
         ms = bc.rt.instanceMemory bc.inst_id "memory" orelse /ctrl/fail 'WasmMemoryError "missing memory export"
         mp = ms.ptr orelse /ctrl/fail 'WasmMemoryError "null memory ptr"
         off = /instr/castWrap USize offset
-        dst : ptr 'C slice U8 = /unsafe/eraseAction mp[off ..< off + src.len]
+        dst : str 'C = /unsafe/eraseAction mp[off ..< off + src.len]
         /mem/move dst src
 
-private bgReadMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, dst: ptr 'C slice U8 -> ()
+private bgReadMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, dst: str 'C -> ()
     with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
         when dst.len == 0. return
         bc = bgFromCtx ctx_p
         ms = bc.rt.instanceMemory bc.inst_id "memory" orelse /ctrl/fail 'WasmMemoryError "missing memory export"
         mp = ms.ptr orelse /ctrl/fail 'WasmMemoryError "null memory ptr"
         off = /instr/castWrap USize offset
-        src : ptr 'C slice U8 = /unsafe/eraseAction mp[off ..< off + dst.len]
+        src : str 'C = /unsafe/eraseAction mp[off ..< off + dst.len]
         /mem/move dst src
 
-private bgResolveTag = fun ctx_p: ptr 'C Opaque, export_name: ptr 'Constant slice U8 -> opt U32
+private bgResolveTag = fun ctx_p: ptr 'C Opaque, export_name: str 'Constant -> opt U32
     with [/mem/ReadWrite 'C, /host/Interop].
         bc = bgFromCtx ctx_p
         bc.rt.instanceTag bc.inst_id export_name

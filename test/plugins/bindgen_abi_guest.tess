@@ -36,7 +36,7 @@ public transform_big = fun r: BigRec, bias: F32 -> BigRec.
         .x5 = r.x5 + bias
     }
 
-public hash_bytes = fun s: ptr 'Constant slice U8 -> U32.
+public hash_bytes = fun s: str 'Constant -> U32.
     acc = local U32 0
     i = local USize 0
     while i < s.len.

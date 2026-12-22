@@ -45,7 +45,7 @@ AtlasGen = ~/atlas_gen
 
 private OwnedStr = /mem/ArrayList 'C U8
 
-private hasArg = fun flag: ptr 'Constant slice U8 -> Bool with [/host/Interop].
+private hasArg = fun flag: str 'Constant -> Bool with [/host/Interop].
     n = /host/argsCount ()
     i = local USize 0
     while i < n.
@@ -53,7 +53,7 @@ private hasArg = fun flag: ptr 'Constant slice U8 -> Bool with [/host/Interop].
         i <- i + 1
     false
 
-private joinPrefix = fun prefix: ptr 'Constant slice U8, rel: ptr 'Constant slice U8 -> OwnedStr
+private joinPrefix = fun prefix: str 'Constant, rel: str 'Constant -> OwnedStr
     with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         out = local OwnedStr.empty
         unwind defer out.deinit ()
@@ -61,7 +61,7 @@ private joinPrefix = fun prefix: ptr 'Constant slice U8, rel: ptr 'Constant slic
         out.appendSlice rel
         out
 
-private formatWindowTitle = fun base_title: ptr $Rt slice U8, native_mode: Bool -> OwnedStr
+private formatWindowTitle = fun base_title: str $Rt, native_mode: Bool -> OwnedStr
     with [/mem/Read Rt, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         out = local OwnedStr.empty
         unwind defer out.deinit ()
@@ -141,13 +141,13 @@ private runSandbox = fun -> () with [
         /ctrl/Err => fun _: /ctrl/Error -> Bool. false
 
     ;; Resolve relative paths whether launched from repo root, `mosaic/`, or `mosaic/examples/sandbox/`.
-    mosaic_prefix : ptr 'Constant slice U8 = if /fs/exists 'C "mosaic/package.tess".
+    mosaic_prefix : str 'Constant = if /fs/exists 'C "mosaic/package.tess".
         "mosaic/"
     else if /fs/exists 'C "../../package.tess".
         "../../"
     else
         ""
-    repo_prefix : ptr 'Constant slice U8 = if /fs/exists 'C "mosaic/package.tess".
+    repo_prefix : str 'Constant = if /fs/exists 'C "mosaic/package.tess".
         ""
     else if /fs/exists 'C "../../package.tess".
         "../../../"

@@ -37,7 +37,7 @@ public Config = struct {
     .validation: Bool = true
     ;;; Forces GLFW to use X11 on Linux for RenderDoc compatibility.
     .render_doc_compat: Bool = false
-    .application_name: ptr 'Constant slice U8 = "mosaic engine application"
+    .application_name: str 'Constant = "mosaic engine application"
     .application_version: SemVer = semver_none
     .main_window: WindowConfig = default_window_config
 }

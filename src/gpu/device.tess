@@ -43,7 +43,7 @@ public Device = newtype struct {
         candidate = inst.pickPhysicalDevice surface req_feats ext_sl
 
         priority = local F32 1.0
-        qci = local /mem/zeroes (array 2 ~/ffi/vk/VkDeviceQueueCreateInfo)
+        qci = local /mem/zeroes array 2 ~/ffi/vk/VkDeviceQueueCreateInfo
 
         qci[0] <- {
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO

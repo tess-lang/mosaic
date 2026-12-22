@@ -9,20 +9,20 @@ public render2d_shader = shader [/attr/target .spirv64].
     pc = shared 'PushConstant PushConstants2D
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
     instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
-    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
-    vs_color = shared 'Output [/attr/location 0] (vec 4 F32)
-    vs_uv = shared 'Output [/attr/location 1] (vec 2 F32)
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    vs_color = shared 'Output [/attr/location 0] vec 4 F32
+    vs_uv = shared 'Output [/attr/location 1] vec 2 F32
     vs_img = shared 'Output [/attr/location 2, /attr/flat] U32
     vs_samp = shared 'Output [/attr/location 3, /attr/flat] U32
 
-    fs_color = shared 'Input [/attr/location 0] (vec 4 F32)
-    fs_uv = shared 'Input [/attr/location 1] (vec 2 F32)
+    fs_color = shared 'Input [/attr/location 0] vec 4 F32
+    fs_uv = shared 'Input [/attr/location 1] vec 2 F32
     fs_img = shared 'Input [/attr/location 2, /attr/flat] U32
     fs_samp = shared 'Input [/attr/location 3, /attr/flat] U32
-    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
 
-    global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
-    global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
+    global_images = shared 'UniformConstant [/attr/binding 0 0] buffer /gpu/Image2D
+    global_samplers = shared 'UniformConstant [/attr/binding 0 1] buffer /gpu/Sampler
 
     public vert = fun -> () with [
         /attr/stage .vertex

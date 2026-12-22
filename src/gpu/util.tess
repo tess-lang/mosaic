@@ -1,6 +1,6 @@
 ;;; Shared error-checking, canonical float, and Vulkan MSAA helpers for `mosaic/src/gpu/*`.
 
-public checkVk = fun rc: ~/ffi/vk/VkResult, msg: ptr 'Constant slice U8 -> () with [/ctrl/Err].
+public checkVk = fun rc: ~/ffi/vk/VkResult, msg: str 'Constant -> () with [/ctrl/Err].
     when rc != ~/ffi/vk/VK_SUCCESS.
         /ctrl/fail 'VulkanError msg
 

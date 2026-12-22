@@ -189,7 +189,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         (@self.hot_pipe).deinit gpu
 
     ;;; Copy `ttf_bytes` into owned storage, parse face `face_index` (supporting `.ttc` collections), and register it.
-    loadTtfBytesFace = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8, face_index: U32 -> st/FontId
+    loadTtfBytesFace = fun self: ptr $RS Self, ttf_bytes: str $Rb, face_index: U32 -> st/FontId
         with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
             owned = local (OwnedFontBytes R).empty
             do
@@ -206,18 +206,18 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
             self.fonts.registerTtf face
 
     ;;; Copy `ttf_bytes` into owned storage, parse the TrueType/OpenType face, and register it.
-    loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8 -> st/FontId
+    loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: str $Rb -> st/FontId
         with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
             self.loadTtfBytesFace ttf_bytes 0
 
     ;;; Parse and register a zero-copy `'Constant` embedded TrueType/OpenType face (`face_index` supports `.ttc`).
-    registerStaticTtf = fun self: ptr $RS Self, ttf_bytes: ptr 'Constant slice U8, face_index: U32 -> st/FontId
+    registerStaticTtf = fun self: ptr $RS Self, ttf_bytes: str 'Constant, face_index: U32 -> st/FontId
         with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
             face = (sf/FontFace 'Constant).parse ttf_bytes face_index orelse /ctrl/fail 'InvalidFont "failed to parse static TTF/OTF font"
             self.fonts.registerStaticTtf face
 
     ;;; Read a `.ttf`/`.otf`/`.ttc` file from disk, parse `face_index`, and register it in `FontRegistry`.
-    loadTtfFileFace = fun self: ptr $RS Self, path: ptr $Rp slice U8, face_index: U32 -> st/FontId with [
+    loadTtfFileFace = fun self: ptr $RS Self, path: str $Rp, face_index: U32 -> st/FontId with [
         /mem/ReadWrite RS
         /mem/Read Rp
         /mem/ReadWrite R
@@ -230,7 +230,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         self.loadTtfBytesFace raw face_index
 
     ;;; Read a `.ttf`/`.otf` file from disk, parse it, and register it in `FontRegistry`.
-    loadTtfFile = fun self: ptr $RS Self, path: ptr $Rp slice U8 -> st/FontId with [
+    loadTtfFile = fun self: ptr $RS Self, path: str $Rp -> st/FontId with [
         /mem/ReadWrite RS
         /mem/Read Rp
         /mem/ReadWrite R

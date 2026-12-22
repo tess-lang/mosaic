@@ -373,7 +373,7 @@ public PFN_vkQueueWaitIdle = opt ptr 'C (fun queue: VkQueue -> VkResult with [/h
 public PFN_vkDeviceWaitIdle = opt ptr 'C (fun device: VkDevice -> VkResult with [/host/Interop])
 public PFN_vkAllocateMemory = opt ptr 'C (fun device: VkDevice, pAllocateInfo: opt ptr 'C VkMemoryAllocateInfo, pAllocator: opt ptr 'C VkAllocationCallbacks, pMemory: opt ptr 'C VkDeviceMemory -> VkResult with [/host/Interop])
 public PFN_vkFreeMemory = opt ptr 'C (fun device: VkDevice, memory: VkDeviceMemory, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
-public PFN_vkMapMemory = opt ptr 'C (fun device: VkDevice, memory: VkDeviceMemory, offset: VkDeviceSize, size: VkDeviceSize, flags: VkMemoryMapFlags, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkMapMemory = opt ptr 'C (fun device: VkDevice, memory: VkDeviceMemory, offset: VkDeviceSize, size: VkDeviceSize, flags: VkMemoryMapFlags, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkUnmapMemory = opt ptr 'C (fun device: VkDevice, memory: VkDeviceMemory -> () with [/host/Interop])
 public PFN_vkFlushMappedMemoryRanges = opt ptr 'C (fun device: VkDevice, memoryRangeCount: U32, pMemoryRanges: opt ptr 'C VkMappedMemoryRange -> VkResult with [/host/Interop])
 public PFN_vkInvalidateMappedMemoryRanges = opt ptr 'C (fun device: VkDevice, memoryRangeCount: U32, pMemoryRanges: opt ptr 'C VkMappedMemoryRange -> VkResult with [/host/Interop])
@@ -604,7 +604,7 @@ public VkBufferUsageFlagBits2 = VkFlags64
 public VkHostImageCopyFlags = VkFlags
 public VkPipelineCreateFlags2 = VkFlags64
 public VkPipelineCreateFlagBits2 = VkFlags64
-public PFN_vkMapMemory2 = opt ptr 'C (fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkMapMemory2 = opt ptr 'C (fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkUnmapMemory2 = opt ptr 'C (fun device: VkDevice, pMemoryUnmapInfo: opt ptr 'C VkMemoryUnmapInfo -> VkResult with [/host/Interop])
 public PFN_vkGetDeviceImageSubresourceLayout = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C VkDeviceImageSubresourceInfo, pLayout: opt ptr 'C VkSubresourceLayout2 -> () with [/host/Interop])
 public PFN_vkGetImageSubresourceLayout2 = opt ptr 'C (fun device: VkDevice, image: VkImage, pSubresource: opt ptr 'C VkImageSubresource2, pLayout: opt ptr 'C VkSubresourceLayout2 -> () with [/host/Interop])
@@ -890,7 +890,7 @@ public VkMemoryUnmapFlagBitsKHR = VkMemoryUnmapFlagBits
 public VkMemoryUnmapFlagsKHR = VkMemoryUnmapFlags
 public VkMemoryMapInfoKHR = VkMemoryMapInfo
 public VkMemoryUnmapInfoKHR = VkMemoryUnmapInfo
-public PFN_vkMapMemory2KHR = opt ptr 'C (fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkMapMemory2KHR = opt ptr 'C (fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkUnmapMemory2KHR = opt ptr 'C (fun device: VkDevice, pMemoryUnmapInfo: opt ptr 'C VkMemoryUnmapInfo -> VkResult with [/host/Interop])
 public VkPhysicalDeviceShaderIntegerDotProductFeaturesKHR = VkPhysicalDeviceShaderIntegerDotProductFeatures
 public VkPhysicalDeviceShaderIntegerDotProductPropertiesKHR = VkPhysicalDeviceShaderIntegerDotProductProperties
@@ -1026,8 +1026,8 @@ public PFN_vkCmdEndTransformFeedbackEXT = opt ptr 'C (fun commandBuffer: VkComma
 public PFN_vkCmdBeginQueryIndexedEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: U32, flags: VkQueryControlFlags, index: U32 -> () with [/host/Interop])
 public PFN_vkCmdEndQueryIndexedEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: U32, index: U32 -> () with [/host/Interop])
 public PFN_vkCmdDrawIndirectByteCountEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, instanceCount: U32, firstInstance: U32, counterBuffer: VkBuffer, counterBufferOffset: VkDeviceSize, counterOffset: U32, vertexStride: U32 -> () with [/host/Interop])
-public PFN_vkCreateCuModuleNVX = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pModule: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
-public PFN_vkCreateCuFunctionNVX = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pFunction: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateCuModuleNVX = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pModule: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
+public PFN_vkCreateCuFunctionNVX = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pFunction: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyCuModuleNVX = opt ptr 'C (fun device: VkDevice, module: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkDestroyCuFunctionNVX = opt ptr 'C (fun device: VkDevice, function: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkCmdCuLaunchKernelNVX = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pLaunchInfo: opt ptr 'C Opaque -> () with [/host/Interop])
@@ -1098,7 +1098,7 @@ public PFN_vkGetImageOpaqueCaptureDataEXT = opt ptr 'C (fun device: VkDevice, im
 public PFN_vkGetPhysicalDeviceDescriptorSizeEXT = opt ptr 'C (fun physicalDevice: VkPhysicalDevice, descriptorType: VkDescriptorType -> VkDeviceSize with [/host/Interop])
 public PFN_vkRegisterCustomBorderColorEXT = opt ptr 'C (fun device: VkDevice, pBorderColor: opt ptr 'C VkSamplerCustomBorderColorCreateInfoEXT, requestIndex: VkBool32, pIndex: opt ptr 'C U32 -> VkResult with [/host/Interop])
 public PFN_vkUnregisterCustomBorderColorEXT = opt ptr 'C (fun device: VkDevice, index: U32 -> () with [/host/Interop])
-public PFN_vkGetTensorOpaqueCaptureDataARM = opt ptr 'C (fun device: VkDevice, tensorCount: U32, pTensors: opt ptr 'C (opt ptr 'C Opaque), pDatas: opt ptr 'C VkHostAddressRangeEXT -> VkResult with [/host/Interop])
+public PFN_vkGetTensorOpaqueCaptureDataARM = opt ptr 'C (fun device: VkDevice, tensorCount: U32, pTensors: opt ptr 'C opt ptr 'C Opaque, pDatas: opt ptr 'C VkHostAddressRangeEXT -> VkResult with [/host/Interop])
 public VkPhysicalDeviceInlineUniformBlockFeaturesEXT = VkPhysicalDeviceInlineUniformBlockFeatures
 public VkPhysicalDeviceInlineUniformBlockPropertiesEXT = VkPhysicalDeviceInlineUniformBlockProperties
 public VkWriteDescriptorSetInlineUniformBlockEXT = VkWriteDescriptorSetInlineUniformBlock
@@ -1138,7 +1138,7 @@ public VkBuildAccelerationStructureFlagsNV = VkBuildAccelerationStructureFlagsKH
 public VkBuildAccelerationStructureFlagBitsNV = VkBuildAccelerationStructureFlagBitsKHR
 public VkTransformMatrixNV = VkTransformMatrixKHR
 public VkAabbPositionsNV = VkAabbPositionsKHR
-public PFN_vkCreateAccelerationStructureNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateAccelerationStructureNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyAccelerationStructureNV = opt ptr 'C (fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkGetAccelerationStructureMemoryRequirementsNV = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2KHR -> () with [/host/Interop])
 public PFN_vkBindAccelerationStructureMemoryNV = opt ptr 'C (fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindAccelerationStructureMemoryInfoNV -> VkResult with [/host/Interop])
@@ -1149,7 +1149,7 @@ public PFN_vkCreateRayTracingPipelinesNV = opt ptr 'C (fun device: VkDevice, pip
 public PFN_vkGetRayTracingShaderGroupHandlesKHR = opt ptr 'C (fun device: VkDevice, pipeline: VkPipeline, firstGroup: U32, groupCount: U32, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkGetRayTracingShaderGroupHandlesNV = opt ptr 'C (fun device: VkDevice, pipeline: VkPipeline, firstGroup: U32, groupCount: U32, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkGetAccelerationStructureHandleNV = opt ptr 'C (fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop])
-public PFN_vkCmdWriteAccelerationStructuresPropertiesNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
+public PFN_vkCmdWriteAccelerationStructuresPropertiesNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
 public PFN_vkCompileDeferredNV = opt ptr 'C (fun device: VkDevice, pipeline: VkPipeline, shader_: U32 -> VkResult with [/host/Interop])
 public VkQueueGlobalPriorityEXT = VkQueueGlobalPriority
 public VkDeviceQueueGlobalPriorityCreateInfoEXT = VkDeviceQueueGlobalPriorityCreateInfo
@@ -1191,7 +1191,7 @@ public PFN_vkUninitializePerformanceApiINTEL = opt ptr 'C (fun device: VkDevice 
 public PFN_vkCmdSetPerformanceMarkerINTEL = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pMarkerInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkCmdSetPerformanceStreamMarkerINTEL = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pMarkerInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkCmdSetPerformanceOverrideINTEL = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pOverrideInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop])
-public PFN_vkAcquirePerformanceConfigurationINTEL = opt ptr 'C (fun device: VkDevice, pAcquireInfo: opt ptr 'C Opaque, pConfiguration: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkAcquirePerformanceConfigurationINTEL = opt ptr 'C (fun device: VkDevice, pAcquireInfo: opt ptr 'C Opaque, pConfiguration: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkReleasePerformanceConfigurationINTEL = opt ptr 'C (fun device: VkDevice, configuration: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkQueueSetPerformanceConfigurationINTEL = opt ptr 'C (fun queue: VkQueue, configuration: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkGetPerformanceParameterINTEL = opt ptr 'C (fun device: VkDevice, parameter: U32, pValue: opt ptr 'C Opaque -> VkResult with [/host/Interop])
@@ -1275,7 +1275,7 @@ public PFN_vkGetGeneratedCommandsMemoryRequirementsNV = opt ptr 'C (fun device: 
 public PFN_vkCmdPreprocessGeneratedCommandsNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoNV -> () with [/host/Interop])
 public PFN_vkCmdExecuteGeneratedCommandsNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, isPreprocessed: VkBool32, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoNV -> () with [/host/Interop])
 public PFN_vkCmdBindPipelineShaderGroupNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pipelineBindPoint: VkPipelineBindPoint, pipeline: VkPipeline, groupIndex: U32 -> () with [/host/Interop])
-public PFN_vkCreateIndirectCommandsLayoutNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateIndirectCommandsLayoutNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyIndirectCommandsLayoutNV = opt ptr 'C (fun device: VkDevice, indirectCommandsLayout: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public VkPhysicalDeviceTexelBufferAlignmentPropertiesEXT = VkPhysicalDeviceTexelBufferAlignmentProperties
 public PFN_vkCmdSetDepthBias2EXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pDepthBiasInfo: opt ptr 'C VkDepthBiasInfoEXT -> () with [/host/Interop])
@@ -1343,18 +1343,18 @@ public VkQueueFamilyGlobalPriorityPropertiesEXT = VkQueueFamilyGlobalPriorityPro
 public PFN_vkCmdDrawMultiEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, drawCount: U32, pVertexInfo: opt ptr 'C VkMultiDrawInfoEXT, instanceCount: U32, firstInstance: U32, stride: U32 -> () with [/host/Interop])
 public PFN_vkCmdDrawMultiIndexedEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, drawCount: U32, pIndexInfo: opt ptr 'C VkMultiDrawIndexedInfoEXT, instanceCount: U32, firstInstance: U32, stride: U32, pVertexOffset: opt ptr 'C I32 -> () with [/host/Interop])
 public VkBuildMicromapFlagsEXT = VkFlags
-public PFN_vkCreateMicromapEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pMicromap: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateMicromapEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pMicromap: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyMicromapEXT = opt ptr 'C (fun device: VkDevice, micromap: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkCmdBuildMicromapsEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque -> () with [/host/Interop])
 public PFN_vkBuildMicromapsEXT = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkCopyMicromapEXT = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMicromapInfoEXT -> VkResult with [/host/Interop])
 public PFN_vkCopyMicromapToMemoryEXT = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMicromapToMemoryInfoEXT -> VkResult with [/host/Interop])
 public PFN_vkCopyMemoryToMicromapEXT = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMemoryToMicromapInfoEXT -> VkResult with [/host/Interop])
-public PFN_vkWriteMicromapsPropertiesEXT = opt ptr 'C (fun device: VkDevice, micromapCount: U32, pMicromaps: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop])
+public PFN_vkWriteMicromapsPropertiesEXT = opt ptr 'C (fun device: VkDevice, micromapCount: U32, pMicromaps: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop])
 public PFN_vkCmdCopyMicromapEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMicromapInfoEXT -> () with [/host/Interop])
 public PFN_vkCmdCopyMicromapToMemoryEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMicromapToMemoryInfoEXT -> () with [/host/Interop])
 public PFN_vkCmdCopyMemoryToMicromapEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMemoryToMicromapInfoEXT -> () with [/host/Interop])
-public PFN_vkCmdWriteMicromapsPropertiesEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, micromapCount: U32, pMicromaps: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
+public PFN_vkCmdWriteMicromapsPropertiesEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, micromapCount: U32, pMicromaps: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
 public PFN_vkGetDeviceMicromapCompatibilityEXT = opt ptr 'C (fun device: VkDevice, pVersionInfo: opt ptr 'C Opaque, pCompatibility: opt ptr 'C U32 -> () with [/host/Interop])
 public PFN_vkGetMicromapBuildSizesEXT = opt ptr 'C (fun device: VkDevice, buildType: U32, pBuildInfo: opt ptr 'C Opaque, pSizeInfo: opt ptr 'C Opaque -> () with [/host/Interop])
 public PFN_vkCmdDrawClusterHUAWEI = opt ptr 'C (fun commandBuffer: VkCommandBuffer, groupCountX: U32, groupCountY: U32, groupCountZ: U32 -> () with [/host/Interop])
@@ -1363,7 +1363,7 @@ public PFN_vkSetDeviceMemoryPriorityEXT = opt ptr 'C (fun device: VkDevice, memo
 public VkPhysicalDeviceSchedulingControlsFlagsARM = VkFlags64
 public VkPhysicalDeviceSchedulingControlsFlagBitsARM = VkFlags64
 public PFN_vkGetDescriptorSetLayoutHostMappingInfoVALVE = opt ptr 'C (fun device: VkDevice, pBindingReference: opt ptr 'C VkDescriptorSetBindingReferenceVALVE, pHostMapping: opt ptr 'C VkDescriptorSetLayoutHostMappingInfoVALVE -> () with [/host/Interop])
-public PFN_vkGetDescriptorSetHostMappingVALVE = opt ptr 'C (fun device: VkDevice, descriptorSet: VkDescriptorSet, ppData: opt ptr 'C (opt ptr 'C Opaque) -> () with [/host/Interop])
+public PFN_vkGetDescriptorSetHostMappingVALVE = opt ptr 'C (fun device: VkDevice, descriptorSet: VkDescriptorSet, ppData: opt ptr 'C opt ptr 'C Opaque -> () with [/host/Interop])
 public VkPhysicalDeviceDepthClampZeroOneFeaturesEXT = VkPhysicalDeviceDepthClampZeroOneFeaturesKHR
 public VkPhysicalDeviceFragmentDensityMapOffsetFeaturesQCOM = VkPhysicalDeviceFragmentDensityMapOffsetFeaturesEXT
 public VkPhysicalDeviceFragmentDensityMapOffsetPropertiesQCOM = VkPhysicalDeviceFragmentDensityMapOffsetPropertiesEXT
@@ -1417,9 +1417,9 @@ public PFN_vkCmdSetRepresentativeFragmentTestEnableNV = opt ptr 'C (fun commandB
 public PFN_vkCmdSetCoverageReductionModeNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, coverageReductionMode: VkCoverageReductionModeNV -> () with [/host/Interop])
 public VkDirectDriverLoadingFlagsLUNARG = VkFlags
 public PFN_vkGetInstanceProcAddrLUNARG = opt ptr 'C (fun instance_: VkInstance, pName: opt ptr 'C buffer [/attr/sentinel 0] U8 -> PFN_vkVoidFunction with [/host/Interop])
-public PFN_vkCreateTensorARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pTensor: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateTensorARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pTensor: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyTensorARM = opt ptr 'C (fun device: VkDevice, tensor: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
-public PFN_vkCreateTensorViewARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pView: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateTensorViewARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pView: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyTensorViewARM = opt ptr 'C (fun device: VkDevice, tensorView: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkGetTensorMemoryRequirementsARM = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop])
 public PFN_vkBindTensorMemoryARM = opt ptr 'C (fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindTensorMemoryInfoARM -> VkResult with [/host/Interop])
@@ -1431,7 +1431,7 @@ public PFN_vkGetTensorViewOpaqueCaptureDescriptorDataARM = opt ptr 'C (fun devic
 public PFN_vkGetShaderModuleIdentifierEXT = opt ptr 'C (fun device: VkDevice, shaderModule: VkShaderModule, pIdentifier: opt ptr 'C VkShaderModuleIdentifierEXT -> () with [/host/Interop])
 public PFN_vkGetShaderModuleCreateInfoIdentifierEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C VkShaderModuleCreateInfo, pIdentifier: opt ptr 'C VkShaderModuleIdentifierEXT -> () with [/host/Interop])
 public PFN_vkGetPhysicalDeviceOpticalFlowImageFormatsNV = opt ptr 'C (fun physicalDevice: VkPhysicalDevice, pOpticalFlowImageFormatInfo: opt ptr 'C Opaque, pFormatCount: opt ptr 'C U32, pImageFormatProperties: opt ptr 'C Opaque -> VkResult with [/host/Interop])
-public PFN_vkCreateOpticalFlowSessionNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateOpticalFlowSessionNV = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyOpticalFlowSessionNV = opt ptr 'C (fun device: VkDevice, session: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkBindOpticalFlowSessionImageNV = opt ptr 'C (fun device: VkDevice, session: opt ptr 'C Opaque, bindingPoint: U32, view: VkImageView, layout: VkImageLayout -> VkResult with [/host/Interop])
 public PFN_vkCmdOpticalFlowExecuteNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, session: opt ptr 'C Opaque, pExecuteInfo: opt ptr 'C Opaque -> () with [/host/Interop])
@@ -1456,7 +1456,7 @@ public PFN_vkSetLatencyMarkerNV = opt ptr 'C (fun device: VkDevice, swapchain: V
 public PFN_vkGetLatencyTimingsNV = opt ptr 'C (fun device: VkDevice, swapchain: VkSwapchainKHR, pLatencyMarkerInfo: opt ptr 'C VkGetLatencyMarkerInfoNV -> () with [/host/Interop])
 public PFN_vkQueueNotifyOutOfBandNV = opt ptr 'C (fun queue: VkQueue, pQueueTypeInfo: opt ptr 'C VkOutOfBandQueueTypeInfoNV -> () with [/host/Interop])
 public PFN_vkCreateDataGraphPipelinesARM = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pipelineCache: VkPipelineCache, createInfoCount: U32, pCreateInfos: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pPipelines: opt ptr 'C VkPipeline -> VkResult with [/host/Interop])
-public PFN_vkCreateDataGraphPipelineSessionARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateDataGraphPipelineSessionARM = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkGetDataGraphPipelineSessionBindPointRequirementsARM = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C Opaque, pBindPointRequirementCount: opt ptr 'C U32, pBindPointRequirements: opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkGetDataGraphPipelineSessionMemoryRequirementsARM = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop])
 public PFN_vkBindDataGraphPipelineSessionMemoryARM = opt ptr 'C (fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindDataGraphPipelineSessionMemoryInfoARM -> VkResult with [/host/Interop])
@@ -1482,7 +1482,7 @@ public VkIndirectExecutionSetEXT = opt ptr 'C VkIndirectExecutionSetEXT_T
 public PFN_vkGetGeneratedCommandsMemoryRequirementsEXT = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C VkGeneratedCommandsMemoryRequirementsInfoEXT, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop])
 public PFN_vkCmdPreprocessGeneratedCommandsEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoEXT, stateCommandBuffer: VkCommandBuffer -> () with [/host/Interop])
 public PFN_vkCmdExecuteGeneratedCommandsEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, isPreprocessed: VkBool32, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoEXT -> () with [/host/Interop])
-public PFN_vkCreateIndirectCommandsLayoutEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateIndirectCommandsLayoutEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyIndirectCommandsLayoutEXT = opt ptr 'C (fun device: VkDevice, indirectCommandsLayout: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
 public PFN_vkCreateIndirectExecutionSetEXT = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C VkIndirectExecutionSetCreateInfoEXT, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectExecutionSet: opt ptr 'C VkIndirectExecutionSetEXT -> VkResult with [/host/Interop])
 public PFN_vkDestroyIndirectExecutionSetEXT = opt ptr 'C (fun device: VkDevice, indirectExecutionSet: VkIndirectExecutionSetEXT, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
@@ -1494,20 +1494,20 @@ public VkRenderingEndInfoEXT = VkRenderingEndInfoKHR
 public PFN_vkCmdEndRendering2EXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pRenderingEndInfo: opt ptr 'C VkRenderingEndInfoKHR -> () with [/host/Interop])
 public PFN_vkCmdBeginCustomResolveEXT = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pBeginCustomResolveInfo: opt ptr 'C VkBeginCustomResolveInfoEXT -> () with [/host/Interop])
 public PFN_vkCmdSetComputeOccupancyPriorityNV = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pParameters: opt ptr 'C VkComputeOccupancyPriorityParametersNV -> () with [/host/Interop])
-public PFN_vkCreateAccelerationStructureKHR = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCreateAccelerationStructureKHR = opt ptr 'C (fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkDestroyAccelerationStructureKHR = opt ptr 'C (fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop])
-public PFN_vkCmdBuildAccelerationStructuresKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C (opt ptr 'C Opaque) -> () with [/host/Interop])
-public PFN_vkCmdBuildAccelerationStructuresIndirectKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, pIndirectDeviceAddresses: opt ptr 'C VkDeviceAddress, pIndirectStrides: opt ptr 'C U32, ppMaxPrimitiveCounts: opt ptr 'C (opt ptr 'C U32) -> () with [/host/Interop])
-public PFN_vkBuildAccelerationStructuresKHR = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop])
+public PFN_vkCmdBuildAccelerationStructuresKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C opt ptr 'C Opaque -> () with [/host/Interop])
+public PFN_vkCmdBuildAccelerationStructuresIndirectKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, pIndirectDeviceAddresses: opt ptr 'C VkDeviceAddress, pIndirectStrides: opt ptr 'C U32, ppMaxPrimitiveCounts: opt ptr 'C opt ptr 'C U32 -> () with [/host/Interop])
+public PFN_vkBuildAccelerationStructuresKHR = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop])
 public PFN_vkCopyAccelerationStructureKHR = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyAccelerationStructureInfoKHR -> VkResult with [/host/Interop])
 public PFN_vkCopyAccelerationStructureToMemoryKHR = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyAccelerationStructureToMemoryInfoKHR -> VkResult with [/host/Interop])
 public PFN_vkCopyMemoryToAccelerationStructureKHR = opt ptr 'C (fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMemoryToAccelerationStructureInfoKHR -> VkResult with [/host/Interop])
-public PFN_vkWriteAccelerationStructuresPropertiesKHR = opt ptr 'C (fun device: VkDevice, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop])
+public PFN_vkWriteAccelerationStructuresPropertiesKHR = opt ptr 'C (fun device: VkDevice, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop])
 public PFN_vkCmdCopyAccelerationStructureKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyAccelerationStructureInfoKHR -> () with [/host/Interop])
 public PFN_vkCmdCopyAccelerationStructureToMemoryKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyAccelerationStructureToMemoryInfoKHR -> () with [/host/Interop])
 public PFN_vkCmdCopyMemoryToAccelerationStructureKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMemoryToAccelerationStructureInfoKHR -> () with [/host/Interop])
 public PFN_vkGetAccelerationStructureDeviceAddressKHR = opt ptr 'C (fun device: VkDevice, pInfo: opt ptr 'C Opaque -> VkDeviceAddress with [/host/Interop])
-public PFN_vkCmdWriteAccelerationStructuresPropertiesKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
+public PFN_vkCmdWriteAccelerationStructuresPropertiesKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop])
 public PFN_vkGetDeviceAccelerationStructureCompatibilityKHR = opt ptr 'C (fun device: VkDevice, pVersionInfo: opt ptr 'C Opaque, pCompatibility: opt ptr 'C U32 -> () with [/host/Interop])
 public PFN_vkGetAccelerationStructureBuildSizesKHR = opt ptr 'C (fun device: VkDevice, buildType: U32, pBuildInfo: opt ptr 'C Opaque, pMaxPrimitiveCounts: opt ptr 'C U32, pSizeInfo: opt ptr 'C Opaque -> () with [/host/Interop])
 public PFN_vkCmdTraceRaysKHR = opt ptr 'C (fun commandBuffer: VkCommandBuffer, pRaygenShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pMissShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pHitShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pCallableShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, width: U32, height: U32, depth: U32 -> () with [/host/Interop])
@@ -1620,9 +1620,9 @@ public VkInstanceCreateInfo = struct {
     .flags: VkInstanceCreateFlags
     .pApplicationInfo: opt ptr 'C VkApplicationInfo
     .enabledLayerCount: U32
-    .ppEnabledLayerNames: opt ptr 'C (opt ptr 'C buffer [/attr/sentinel 0] U8)
+    .ppEnabledLayerNames: opt ptr 'C opt ptr 'C buffer [/attr/sentinel 0] U8
     .enabledExtensionCount: U32
-    .ppEnabledExtensionNames: opt ptr 'C (opt ptr 'C buffer [/attr/sentinel 0] U8)
+    .ppEnabledExtensionNames: opt ptr 'C opt ptr 'C buffer [/attr/sentinel 0] U8
 }
 public VkMemoryHeap = struct {
     .size: VkDeviceSize
@@ -1842,9 +1842,9 @@ public VkDeviceCreateInfo = struct {
     .queueCreateInfoCount: U32
     .pQueueCreateInfos: opt ptr 'C VkDeviceQueueCreateInfo
     .enabledLayerCount: U32
-    .ppEnabledLayerNames: opt ptr 'C (opt ptr 'C buffer [/attr/sentinel 0] U8)
+    .ppEnabledLayerNames: opt ptr 'C opt ptr 'C buffer [/attr/sentinel 0] U8
     .enabledExtensionCount: U32
-    .ppEnabledExtensionNames: opt ptr 'C (opt ptr 'C buffer [/attr/sentinel 0] U8)
+    .ppEnabledExtensionNames: opt ptr 'C opt ptr 'C buffer [/attr/sentinel 0] U8
     .pEnabledFeatures: opt ptr 'C VkPhysicalDeviceFeatures
 }
 public VkExtensionProperties = struct {
@@ -6055,7 +6055,7 @@ public VkWriteDescriptorSetAccelerationStructureNV = struct {
     .sType: VkStructureType
     .pNext: opt ptr 'C Opaque
     .accelerationStructureCount: U32
-    .pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque)
+    .pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque
 }
 public VkPhysicalDeviceRayTracingPropertiesNV = struct {
     .sType: VkStructureType
@@ -6070,7 +6070,7 @@ public VkPhysicalDeviceRayTracingPropertiesNV = struct {
     .maxDescriptorSetAccelerationStructures: U32
 }
 public VkTransformMatrixKHR = struct {
-    .matrix: array 3 (array 4 F32)
+    .matrix: array 3 array 4 F32
 }
 public VkAabbPositionsKHR = struct {
     .minX: F32
@@ -7675,7 +7675,7 @@ public VkWriteDescriptorSetTensorARM = struct {
     .sType: VkStructureType
     .pNext: opt ptr 'C Opaque
     .tensorViewCount: U32
-    .pTensorViews: opt ptr 'C (opt ptr 'C Opaque)
+    .pTensorViews: opt ptr 'C opt ptr 'C Opaque
 }
 public VkPhysicalDeviceTensorPropertiesARM = struct {
     .sType: VkStructureType
@@ -7760,7 +7760,7 @@ public VkFrameBoundaryTensorsARM = struct {
     .sType: VkStructureType
     .pNext: opt ptr 'C Opaque
     .tensorCount: U32
-    .pTensors: opt ptr 'C (opt ptr 'C Opaque)
+    .pTensors: opt ptr 'C opt ptr 'C Opaque
 }
 public VkPhysicalDeviceShaderModuleIdentifierFeaturesEXT = struct {
     .sType: VkStructureType
@@ -8677,7 +8677,7 @@ public VkWriteDescriptorSetAccelerationStructureKHR = struct {
     .sType: VkStructureType
     .pNext: opt ptr 'C Opaque
     .accelerationStructureCount: U32
-    .pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque)
+    .pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque
 }
 public VkPhysicalDeviceAccelerationStructureFeaturesKHR = struct {
     .sType: VkStructureType
@@ -13981,7 +13981,7 @@ public vkQueueWaitIdle = external "c"/"vkQueueWaitIdle" fun queue: VkQueue -> Vk
 public vkDeviceWaitIdle = external "c"/"vkDeviceWaitIdle" fun device: VkDevice -> VkResult with [/host/Interop]
 public vkAllocateMemory = external "c"/"vkAllocateMemory" fun device: VkDevice, pAllocateInfo: opt ptr 'C VkMemoryAllocateInfo, pAllocator: opt ptr 'C VkAllocationCallbacks, pMemory: opt ptr 'C VkDeviceMemory -> VkResult with [/host/Interop]
 public vkFreeMemory = external "c"/"vkFreeMemory" fun device: VkDevice, memory: VkDeviceMemory, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
-public vkMapMemory = external "c"/"vkMapMemory" fun device: VkDevice, memory: VkDeviceMemory, offset: VkDeviceSize, size: VkDeviceSize, flags: VkMemoryMapFlags, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkMapMemory = external "c"/"vkMapMemory" fun device: VkDevice, memory: VkDeviceMemory, offset: VkDeviceSize, size: VkDeviceSize, flags: VkMemoryMapFlags, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkUnmapMemory = external "c"/"vkUnmapMemory" fun device: VkDevice, memory: VkDeviceMemory -> () with [/host/Interop]
 public vkFlushMappedMemoryRanges = external "c"/"vkFlushMappedMemoryRanges" fun device: VkDevice, memoryRangeCount: U32, pMemoryRanges: opt ptr 'C VkMappedMemoryRange -> VkResult with [/host/Interop]
 public vkInvalidateMappedMemoryRanges = external "c"/"vkInvalidateMappedMemoryRanges" fun device: VkDevice, memoryRangeCount: U32, pMemoryRanges: opt ptr 'C VkMappedMemoryRange -> VkResult with [/host/Interop]
@@ -14173,7 +14173,7 @@ public vkCmdSetStencilOp = external "c"/"vkCmdSetStencilOp" fun commandBuffer: V
 public vkCmdSetRasterizerDiscardEnable = external "c"/"vkCmdSetRasterizerDiscardEnable" fun commandBuffer: VkCommandBuffer, rasterizerDiscardEnable: VkBool32 -> () with [/host/Interop]
 public vkCmdSetDepthBiasEnable = external "c"/"vkCmdSetDepthBiasEnable" fun commandBuffer: VkCommandBuffer, depthBiasEnable: VkBool32 -> () with [/host/Interop]
 public vkCmdSetPrimitiveRestartEnable = external "c"/"vkCmdSetPrimitiveRestartEnable" fun commandBuffer: VkCommandBuffer, primitiveRestartEnable: VkBool32 -> () with [/host/Interop]
-public vkMapMemory2 = external "c"/"vkMapMemory2" fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkMapMemory2 = external "c"/"vkMapMemory2" fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkUnmapMemory2 = external "c"/"vkUnmapMemory2" fun device: VkDevice, pMemoryUnmapInfo: opt ptr 'C VkMemoryUnmapInfo -> VkResult with [/host/Interop]
 public vkGetDeviceImageSubresourceLayout = external "c"/"vkGetDeviceImageSubresourceLayout" fun device: VkDevice, pInfo: opt ptr 'C VkDeviceImageSubresourceInfo, pLayout: opt ptr 'C VkSubresourceLayout2 -> () with [/host/Interop]
 public vkGetImageSubresourceLayout2 = external "c"/"vkGetImageSubresourceLayout2" fun device: VkDevice, image: VkImage, pSubresource: opt ptr 'C VkImageSubresource2, pLayout: opt ptr 'C VkSubresourceLayout2 -> () with [/host/Interop]
@@ -14288,7 +14288,7 @@ public vkDeferredOperationJoinKHR = external "c"/"vkDeferredOperationJoinKHR" fu
 public vkGetPipelineExecutablePropertiesKHR = external "c"/"vkGetPipelineExecutablePropertiesKHR" fun device: VkDevice, pPipelineInfo: opt ptr 'C VkPipelineInfoKHR, pExecutableCount: opt ptr 'C U32, pProperties: opt ptr 'C VkPipelineExecutablePropertiesKHR -> VkResult with [/host/Interop]
 public vkGetPipelineExecutableStatisticsKHR = external "c"/"vkGetPipelineExecutableStatisticsKHR" fun device: VkDevice, pExecutableInfo: opt ptr 'C VkPipelineExecutableInfoKHR, pStatisticCount: opt ptr 'C U32, pStatistics: opt ptr 'C VkPipelineExecutableStatisticKHR -> VkResult with [/host/Interop]
 public vkGetPipelineExecutableInternalRepresentationsKHR = external "c"/"vkGetPipelineExecutableInternalRepresentationsKHR" fun device: VkDevice, pExecutableInfo: opt ptr 'C VkPipelineExecutableInfoKHR, pInternalRepresentationCount: opt ptr 'C U32, pInternalRepresentations: opt ptr 'C VkPipelineExecutableInternalRepresentationKHR -> VkResult with [/host/Interop]
-public vkMapMemory2KHR = external "c"/"vkMapMemory2KHR" fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkMapMemory2KHR = external "c"/"vkMapMemory2KHR" fun device: VkDevice, pMemoryMapInfo: opt ptr 'C VkMemoryMapInfo, ppData: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkUnmapMemory2KHR = external "c"/"vkUnmapMemory2KHR" fun device: VkDevice, pMemoryUnmapInfo: opt ptr 'C VkMemoryUnmapInfo -> VkResult with [/host/Interop]
 public vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR = external "c"/"vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR" fun physicalDevice: VkPhysicalDevice, pQualityLevelInfo: opt ptr 'C VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR, pQualityLevelProperties: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetEncodedVideoSessionParametersKHR = external "c"/"vkGetEncodedVideoSessionParametersKHR" fun device: VkDevice, pVideoSessionParametersInfo: opt ptr 'C Opaque, pFeedbackInfo: opt ptr 'C Opaque, pDataSize: opt ptr 'C USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop]
@@ -14346,8 +14346,8 @@ public vkCmdEndTransformFeedbackEXT = external "c"/"vkCmdEndTransformFeedbackEXT
 public vkCmdBeginQueryIndexedEXT = external "c"/"vkCmdBeginQueryIndexedEXT" fun commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: U32, flags: VkQueryControlFlags, index: U32 -> () with [/host/Interop]
 public vkCmdEndQueryIndexedEXT = external "c"/"vkCmdEndQueryIndexedEXT" fun commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: U32, index: U32 -> () with [/host/Interop]
 public vkCmdDrawIndirectByteCountEXT = external "c"/"vkCmdDrawIndirectByteCountEXT" fun commandBuffer: VkCommandBuffer, instanceCount: U32, firstInstance: U32, counterBuffer: VkBuffer, counterBufferOffset: VkDeviceSize, counterOffset: U32, vertexStride: U32 -> () with [/host/Interop]
-public vkCreateCuModuleNVX = external "c"/"vkCreateCuModuleNVX" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pModule: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
-public vkCreateCuFunctionNVX = external "c"/"vkCreateCuFunctionNVX" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pFunction: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateCuModuleNVX = external "c"/"vkCreateCuModuleNVX" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pModule: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
+public vkCreateCuFunctionNVX = external "c"/"vkCreateCuFunctionNVX" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pFunction: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyCuModuleNVX = external "c"/"vkDestroyCuModuleNVX" fun device: VkDevice, module: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkDestroyCuFunctionNVX = external "c"/"vkDestroyCuFunctionNVX" fun device: VkDevice, function: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkCmdCuLaunchKernelNVX = external "c"/"vkCmdCuLaunchKernelNVX" fun commandBuffer: VkCommandBuffer, pLaunchInfo: opt ptr 'C Opaque -> () with [/host/Interop]
@@ -14394,7 +14394,7 @@ public vkGetImageOpaqueCaptureDataEXT = external "c"/"vkGetImageOpaqueCaptureDat
 public vkGetPhysicalDeviceDescriptorSizeEXT = external "c"/"vkGetPhysicalDeviceDescriptorSizeEXT" fun physicalDevice: VkPhysicalDevice, descriptorType: VkDescriptorType -> VkDeviceSize with [/host/Interop]
 public vkRegisterCustomBorderColorEXT = external "c"/"vkRegisterCustomBorderColorEXT" fun device: VkDevice, pBorderColor: opt ptr 'C VkSamplerCustomBorderColorCreateInfoEXT, requestIndex: VkBool32, pIndex: opt ptr 'C U32 -> VkResult with [/host/Interop]
 public vkUnregisterCustomBorderColorEXT = external "c"/"vkUnregisterCustomBorderColorEXT" fun device: VkDevice, index: U32 -> () with [/host/Interop]
-public vkGetTensorOpaqueCaptureDataARM = external "c"/"vkGetTensorOpaqueCaptureDataARM" fun device: VkDevice, tensorCount: U32, pTensors: opt ptr 'C (opt ptr 'C Opaque), pDatas: opt ptr 'C VkHostAddressRangeEXT -> VkResult with [/host/Interop]
+public vkGetTensorOpaqueCaptureDataARM = external "c"/"vkGetTensorOpaqueCaptureDataARM" fun device: VkDevice, tensorCount: U32, pTensors: opt ptr 'C opt ptr 'C Opaque, pDatas: opt ptr 'C VkHostAddressRangeEXT -> VkResult with [/host/Interop]
 public vkCmdSetSampleLocationsEXT = external "c"/"vkCmdSetSampleLocationsEXT" fun commandBuffer: VkCommandBuffer, pSampleLocationsInfo: opt ptr 'C VkSampleLocationsInfoEXT -> () with [/host/Interop]
 public vkGetPhysicalDeviceMultisamplePropertiesEXT = external "c"/"vkGetPhysicalDeviceMultisamplePropertiesEXT" fun physicalDevice: VkPhysicalDevice, samples: VkSampleCountFlagBits, pMultisampleProperties: opt ptr 'C VkMultisamplePropertiesEXT -> () with [/host/Interop]
 public vkGetImageDrmFormatModifierPropertiesEXT = external "c"/"vkGetImageDrmFormatModifierPropertiesEXT" fun device: VkDevice, image: VkImage, pProperties: opt ptr 'C VkImageDrmFormatModifierPropertiesEXT -> VkResult with [/host/Interop]
@@ -14405,7 +14405,7 @@ public vkGetValidationCacheDataEXT = external "c"/"vkGetValidationCacheDataEXT" 
 public vkCmdBindShadingRateImageNV = external "c"/"vkCmdBindShadingRateImageNV" fun commandBuffer: VkCommandBuffer, imageView: VkImageView, imageLayout: VkImageLayout -> () with [/host/Interop]
 public vkCmdSetViewportShadingRatePaletteNV = external "c"/"vkCmdSetViewportShadingRatePaletteNV" fun commandBuffer: VkCommandBuffer, firstViewport: U32, viewportCount: U32, pShadingRatePalettes: opt ptr 'C VkShadingRatePaletteNV -> () with [/host/Interop]
 public vkCmdSetCoarseSampleOrderNV = external "c"/"vkCmdSetCoarseSampleOrderNV" fun commandBuffer: VkCommandBuffer, sampleOrderType: VkCoarseSampleOrderTypeNV, customSampleOrderCount: U32, pCustomSampleOrders: opt ptr 'C VkCoarseSampleOrderCustomNV -> () with [/host/Interop]
-public vkCreateAccelerationStructureNV = external "c"/"vkCreateAccelerationStructureNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateAccelerationStructureNV = external "c"/"vkCreateAccelerationStructureNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyAccelerationStructureNV = external "c"/"vkDestroyAccelerationStructureNV" fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkGetAccelerationStructureMemoryRequirementsNV = external "c"/"vkGetAccelerationStructureMemoryRequirementsNV" fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2KHR -> () with [/host/Interop]
 public vkBindAccelerationStructureMemoryNV = external "c"/"vkBindAccelerationStructureMemoryNV" fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindAccelerationStructureMemoryInfoNV -> VkResult with [/host/Interop]
@@ -14416,7 +14416,7 @@ public vkCreateRayTracingPipelinesNV = external "c"/"vkCreateRayTracingPipelines
 public vkGetRayTracingShaderGroupHandlesKHR = external "c"/"vkGetRayTracingShaderGroupHandlesKHR" fun device: VkDevice, pipeline: VkPipeline, firstGroup: U32, groupCount: U32, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetRayTracingShaderGroupHandlesNV = external "c"/"vkGetRayTracingShaderGroupHandlesNV" fun device: VkDevice, pipeline: VkPipeline, firstGroup: U32, groupCount: U32, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetAccelerationStructureHandleNV = external "c"/"vkGetAccelerationStructureHandleNV" fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, dataSize: USize, pData: opt ptr 'C Opaque -> VkResult with [/host/Interop]
-public vkCmdWriteAccelerationStructuresPropertiesNV = external "c"/"vkCmdWriteAccelerationStructuresPropertiesNV" fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
+public vkCmdWriteAccelerationStructuresPropertiesNV = external "c"/"vkCmdWriteAccelerationStructuresPropertiesNV" fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
 public vkCompileDeferredNV = external "c"/"vkCompileDeferredNV" fun device: VkDevice, pipeline: VkPipeline, shader_: U32 -> VkResult with [/host/Interop]
 public vkGetMemoryHostPointerPropertiesEXT = external "c"/"vkGetMemoryHostPointerPropertiesEXT" fun device: VkDevice, handleType: VkExternalMemoryHandleTypeFlagBits, pHostPointer: opt ptr 'C Opaque, pMemoryHostPointerProperties: opt ptr 'C VkMemoryHostPointerPropertiesEXT -> VkResult with [/host/Interop]
 public vkCmdWriteBufferMarkerAMD = external "c"/"vkCmdWriteBufferMarkerAMD" fun commandBuffer: VkCommandBuffer, pipelineStage: VkPipelineStageFlagBits, dstBuffer: VkBuffer, dstOffset: VkDeviceSize, marker: U32 -> () with [/host/Interop]
@@ -14440,7 +14440,7 @@ public vkUninitializePerformanceApiINTEL = external "c"/"vkUninitializePerforman
 public vkCmdSetPerformanceMarkerINTEL = external "c"/"vkCmdSetPerformanceMarkerINTEL" fun commandBuffer: VkCommandBuffer, pMarkerInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkCmdSetPerformanceStreamMarkerINTEL = external "c"/"vkCmdSetPerformanceStreamMarkerINTEL" fun commandBuffer: VkCommandBuffer, pMarkerInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkCmdSetPerformanceOverrideINTEL = external "c"/"vkCmdSetPerformanceOverrideINTEL" fun commandBuffer: VkCommandBuffer, pOverrideInfo: opt ptr 'C Opaque -> VkResult with [/host/Interop]
-public vkAcquirePerformanceConfigurationINTEL = external "c"/"vkAcquirePerformanceConfigurationINTEL" fun device: VkDevice, pAcquireInfo: opt ptr 'C Opaque, pConfiguration: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkAcquirePerformanceConfigurationINTEL = external "c"/"vkAcquirePerformanceConfigurationINTEL" fun device: VkDevice, pAcquireInfo: opt ptr 'C Opaque, pConfiguration: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkReleasePerformanceConfigurationINTEL = external "c"/"vkReleasePerformanceConfigurationINTEL" fun device: VkDevice, configuration: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkQueueSetPerformanceConfigurationINTEL = external "c"/"vkQueueSetPerformanceConfigurationINTEL" fun queue: VkQueue, configuration: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetPerformanceParameterINTEL = external "c"/"vkGetPerformanceParameterINTEL" fun device: VkDevice, parameter: U32, pValue: opt ptr 'C Opaque -> VkResult with [/host/Interop]
@@ -14474,7 +14474,7 @@ public vkGetGeneratedCommandsMemoryRequirementsNV = external "c"/"vkGetGenerated
 public vkCmdPreprocessGeneratedCommandsNV = external "c"/"vkCmdPreprocessGeneratedCommandsNV" fun commandBuffer: VkCommandBuffer, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoNV -> () with [/host/Interop]
 public vkCmdExecuteGeneratedCommandsNV = external "c"/"vkCmdExecuteGeneratedCommandsNV" fun commandBuffer: VkCommandBuffer, isPreprocessed: VkBool32, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoNV -> () with [/host/Interop]
 public vkCmdBindPipelineShaderGroupNV = external "c"/"vkCmdBindPipelineShaderGroupNV" fun commandBuffer: VkCommandBuffer, pipelineBindPoint: VkPipelineBindPoint, pipeline: VkPipeline, groupIndex: U32 -> () with [/host/Interop]
-public vkCreateIndirectCommandsLayoutNV = external "c"/"vkCreateIndirectCommandsLayoutNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateIndirectCommandsLayoutNV = external "c"/"vkCreateIndirectCommandsLayoutNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyIndirectCommandsLayoutNV = external "c"/"vkDestroyIndirectCommandsLayoutNV" fun device: VkDevice, indirectCommandsLayout: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkCmdSetDepthBias2EXT = external "c"/"vkCmdSetDepthBias2EXT" fun commandBuffer: VkCommandBuffer, pDepthBiasInfo: opt ptr 'C VkDepthBiasInfoEXT -> () with [/host/Interop]
 public vkAcquireDrmDisplayEXT = external "c"/"vkAcquireDrmDisplayEXT" fun physicalDevice: VkPhysicalDevice, drmFd: I32, display: VkDisplayKHR -> VkResult with [/host/Interop]
@@ -14513,25 +14513,25 @@ public vkCmdSetPrimitiveRestartEnableEXT = external "c"/"vkCmdSetPrimitiveRestar
 public vkCmdSetColorWriteEnableEXT = external "c"/"vkCmdSetColorWriteEnableEXT" fun commandBuffer: VkCommandBuffer, attachmentCount: U32, pColorWriteEnables: opt ptr 'C VkBool32 -> () with [/host/Interop]
 public vkCmdDrawMultiEXT = external "c"/"vkCmdDrawMultiEXT" fun commandBuffer: VkCommandBuffer, drawCount: U32, pVertexInfo: opt ptr 'C VkMultiDrawInfoEXT, instanceCount: U32, firstInstance: U32, stride: U32 -> () with [/host/Interop]
 public vkCmdDrawMultiIndexedEXT = external "c"/"vkCmdDrawMultiIndexedEXT" fun commandBuffer: VkCommandBuffer, drawCount: U32, pIndexInfo: opt ptr 'C VkMultiDrawIndexedInfoEXT, instanceCount: U32, firstInstance: U32, stride: U32, pVertexOffset: opt ptr 'C I32 -> () with [/host/Interop]
-public vkCreateMicromapEXT = external "c"/"vkCreateMicromapEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pMicromap: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateMicromapEXT = external "c"/"vkCreateMicromapEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pMicromap: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyMicromapEXT = external "c"/"vkDestroyMicromapEXT" fun device: VkDevice, micromap: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkCmdBuildMicromapsEXT = external "c"/"vkCmdBuildMicromapsEXT" fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque -> () with [/host/Interop]
 public vkBuildMicromapsEXT = external "c"/"vkBuildMicromapsEXT" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkCopyMicromapEXT = external "c"/"vkCopyMicromapEXT" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMicromapInfoEXT -> VkResult with [/host/Interop]
 public vkCopyMicromapToMemoryEXT = external "c"/"vkCopyMicromapToMemoryEXT" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMicromapToMemoryInfoEXT -> VkResult with [/host/Interop]
 public vkCopyMemoryToMicromapEXT = external "c"/"vkCopyMemoryToMicromapEXT" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMemoryToMicromapInfoEXT -> VkResult with [/host/Interop]
-public vkWriteMicromapsPropertiesEXT = external "c"/"vkWriteMicromapsPropertiesEXT" fun device: VkDevice, micromapCount: U32, pMicromaps: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop]
+public vkWriteMicromapsPropertiesEXT = external "c"/"vkWriteMicromapsPropertiesEXT" fun device: VkDevice, micromapCount: U32, pMicromaps: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop]
 public vkCmdCopyMicromapEXT = external "c"/"vkCmdCopyMicromapEXT" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMicromapInfoEXT -> () with [/host/Interop]
 public vkCmdCopyMicromapToMemoryEXT = external "c"/"vkCmdCopyMicromapToMemoryEXT" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMicromapToMemoryInfoEXT -> () with [/host/Interop]
 public vkCmdCopyMemoryToMicromapEXT = external "c"/"vkCmdCopyMemoryToMicromapEXT" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMemoryToMicromapInfoEXT -> () with [/host/Interop]
-public vkCmdWriteMicromapsPropertiesEXT = external "c"/"vkCmdWriteMicromapsPropertiesEXT" fun commandBuffer: VkCommandBuffer, micromapCount: U32, pMicromaps: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
+public vkCmdWriteMicromapsPropertiesEXT = external "c"/"vkCmdWriteMicromapsPropertiesEXT" fun commandBuffer: VkCommandBuffer, micromapCount: U32, pMicromaps: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
 public vkGetDeviceMicromapCompatibilityEXT = external "c"/"vkGetDeviceMicromapCompatibilityEXT" fun device: VkDevice, pVersionInfo: opt ptr 'C Opaque, pCompatibility: opt ptr 'C U32 -> () with [/host/Interop]
 public vkGetMicromapBuildSizesEXT = external "c"/"vkGetMicromapBuildSizesEXT" fun device: VkDevice, buildType: U32, pBuildInfo: opt ptr 'C Opaque, pSizeInfo: opt ptr 'C Opaque -> () with [/host/Interop]
 public vkCmdDrawClusterHUAWEI = external "c"/"vkCmdDrawClusterHUAWEI" fun commandBuffer: VkCommandBuffer, groupCountX: U32, groupCountY: U32, groupCountZ: U32 -> () with [/host/Interop]
 public vkCmdDrawClusterIndirectHUAWEI = external "c"/"vkCmdDrawClusterIndirectHUAWEI" fun commandBuffer: VkCommandBuffer, buffer_: VkBuffer, offset: VkDeviceSize -> () with [/host/Interop]
 public vkSetDeviceMemoryPriorityEXT = external "c"/"vkSetDeviceMemoryPriorityEXT" fun device: VkDevice, memory: VkDeviceMemory, priority: F32 -> () with [/host/Interop]
 public vkGetDescriptorSetLayoutHostMappingInfoVALVE = external "c"/"vkGetDescriptorSetLayoutHostMappingInfoVALVE" fun device: VkDevice, pBindingReference: opt ptr 'C VkDescriptorSetBindingReferenceVALVE, pHostMapping: opt ptr 'C VkDescriptorSetLayoutHostMappingInfoVALVE -> () with [/host/Interop]
-public vkGetDescriptorSetHostMappingVALVE = external "c"/"vkGetDescriptorSetHostMappingVALVE" fun device: VkDevice, descriptorSet: VkDescriptorSet, ppData: opt ptr 'C (opt ptr 'C Opaque) -> () with [/host/Interop]
+public vkGetDescriptorSetHostMappingVALVE = external "c"/"vkGetDescriptorSetHostMappingVALVE" fun device: VkDevice, descriptorSet: VkDescriptorSet, ppData: opt ptr 'C opt ptr 'C Opaque -> () with [/host/Interop]
 public vkCmdCopyMemoryIndirectNV = external "c"/"vkCmdCopyMemoryIndirectNV" fun commandBuffer: VkCommandBuffer, copyBufferAddress: VkDeviceAddress, copyCount: U32, stride: U32 -> () with [/host/Interop]
 public vkCmdCopyMemoryToImageIndirectNV = external "c"/"vkCmdCopyMemoryToImageIndirectNV" fun commandBuffer: VkCommandBuffer, copyBufferAddress: VkDeviceAddress, copyCount: U32, stride: U32, dstImage: VkImage, dstImageLayout: VkImageLayout, pImageSubresources: opt ptr 'C VkImageSubresourceLayers -> () with [/host/Interop]
 public vkCmdDecompressMemoryNV = external "c"/"vkCmdDecompressMemoryNV" fun commandBuffer: VkCommandBuffer, decompressRegionCount: U32, pDecompressMemoryRegions: opt ptr 'C VkDecompressMemoryRegionNV -> () with [/host/Interop]
@@ -14570,9 +14570,9 @@ public vkCmdSetCoverageModulationTableNV = external "c"/"vkCmdSetCoverageModulat
 public vkCmdSetShadingRateImageEnableNV = external "c"/"vkCmdSetShadingRateImageEnableNV" fun commandBuffer: VkCommandBuffer, shadingRateImageEnable: VkBool32 -> () with [/host/Interop]
 public vkCmdSetRepresentativeFragmentTestEnableNV = external "c"/"vkCmdSetRepresentativeFragmentTestEnableNV" fun commandBuffer: VkCommandBuffer, representativeFragmentTestEnable: VkBool32 -> () with [/host/Interop]
 public vkCmdSetCoverageReductionModeNV = external "c"/"vkCmdSetCoverageReductionModeNV" fun commandBuffer: VkCommandBuffer, coverageReductionMode: VkCoverageReductionModeNV -> () with [/host/Interop]
-public vkCreateTensorARM = external "c"/"vkCreateTensorARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pTensor: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateTensorARM = external "c"/"vkCreateTensorARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pTensor: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyTensorARM = external "c"/"vkDestroyTensorARM" fun device: VkDevice, tensor: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
-public vkCreateTensorViewARM = external "c"/"vkCreateTensorViewARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pView: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateTensorViewARM = external "c"/"vkCreateTensorViewARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pView: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyTensorViewARM = external "c"/"vkDestroyTensorViewARM" fun device: VkDevice, tensorView: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkGetTensorMemoryRequirementsARM = external "c"/"vkGetTensorMemoryRequirementsARM" fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop]
 public vkBindTensorMemoryARM = external "c"/"vkBindTensorMemoryARM" fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindTensorMemoryInfoARM -> VkResult with [/host/Interop]
@@ -14584,7 +14584,7 @@ public vkGetTensorViewOpaqueCaptureDescriptorDataARM = external "c"/"vkGetTensor
 public vkGetShaderModuleIdentifierEXT = external "c"/"vkGetShaderModuleIdentifierEXT" fun device: VkDevice, shaderModule: VkShaderModule, pIdentifier: opt ptr 'C VkShaderModuleIdentifierEXT -> () with [/host/Interop]
 public vkGetShaderModuleCreateInfoIdentifierEXT = external "c"/"vkGetShaderModuleCreateInfoIdentifierEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C VkShaderModuleCreateInfo, pIdentifier: opt ptr 'C VkShaderModuleIdentifierEXT -> () with [/host/Interop]
 public vkGetPhysicalDeviceOpticalFlowImageFormatsNV = external "c"/"vkGetPhysicalDeviceOpticalFlowImageFormatsNV" fun physicalDevice: VkPhysicalDevice, pOpticalFlowImageFormatInfo: opt ptr 'C Opaque, pFormatCount: opt ptr 'C U32, pImageFormatProperties: opt ptr 'C Opaque -> VkResult with [/host/Interop]
-public vkCreateOpticalFlowSessionNV = external "c"/"vkCreateOpticalFlowSessionNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateOpticalFlowSessionNV = external "c"/"vkCreateOpticalFlowSessionNV" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyOpticalFlowSessionNV = external "c"/"vkDestroyOpticalFlowSessionNV" fun device: VkDevice, session: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkBindOpticalFlowSessionImageNV = external "c"/"vkBindOpticalFlowSessionImageNV" fun device: VkDevice, session: opt ptr 'C Opaque, bindingPoint: U32, view: VkImageView, layout: VkImageLayout -> VkResult with [/host/Interop]
 public vkCmdOpticalFlowExecuteNV = external "c"/"vkCmdOpticalFlowExecuteNV" fun commandBuffer: VkCommandBuffer, session: opt ptr 'C Opaque, pExecuteInfo: opt ptr 'C Opaque -> () with [/host/Interop]
@@ -14605,7 +14605,7 @@ public vkSetLatencyMarkerNV = external "c"/"vkSetLatencyMarkerNV" fun device: Vk
 public vkGetLatencyTimingsNV = external "c"/"vkGetLatencyTimingsNV" fun device: VkDevice, swapchain: VkSwapchainKHR, pLatencyMarkerInfo: opt ptr 'C VkGetLatencyMarkerInfoNV -> () with [/host/Interop]
 public vkQueueNotifyOutOfBandNV = external "c"/"vkQueueNotifyOutOfBandNV" fun queue: VkQueue, pQueueTypeInfo: opt ptr 'C VkOutOfBandQueueTypeInfoNV -> () with [/host/Interop]
 public vkCreateDataGraphPipelinesARM = external "c"/"vkCreateDataGraphPipelinesARM" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pipelineCache: VkPipelineCache, createInfoCount: U32, pCreateInfos: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pPipelines: opt ptr 'C VkPipeline -> VkResult with [/host/Interop]
-public vkCreateDataGraphPipelineSessionARM = external "c"/"vkCreateDataGraphPipelineSessionARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateDataGraphPipelineSessionARM = external "c"/"vkCreateDataGraphPipelineSessionARM" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pSession: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetDataGraphPipelineSessionBindPointRequirementsARM = external "c"/"vkGetDataGraphPipelineSessionBindPointRequirementsARM" fun device: VkDevice, pInfo: opt ptr 'C Opaque, pBindPointRequirementCount: opt ptr 'C U32, pBindPointRequirements: opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkGetDataGraphPipelineSessionMemoryRequirementsARM = external "c"/"vkGetDataGraphPipelineSessionMemoryRequirementsARM" fun device: VkDevice, pInfo: opt ptr 'C Opaque, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop]
 public vkBindDataGraphPipelineSessionMemoryARM = external "c"/"vkBindDataGraphPipelineSessionMemoryARM" fun device: VkDevice, bindInfoCount: U32, pBindInfos: opt ptr 'C VkBindDataGraphPipelineSessionMemoryInfoARM -> VkResult with [/host/Interop]
@@ -14629,7 +14629,7 @@ public vkCmdBuildPartitionedAccelerationStructuresNV = external "c"/"vkCmdBuildP
 public vkGetGeneratedCommandsMemoryRequirementsEXT = external "c"/"vkGetGeneratedCommandsMemoryRequirementsEXT" fun device: VkDevice, pInfo: opt ptr 'C VkGeneratedCommandsMemoryRequirementsInfoEXT, pMemoryRequirements: opt ptr 'C VkMemoryRequirements2 -> () with [/host/Interop]
 public vkCmdPreprocessGeneratedCommandsEXT = external "c"/"vkCmdPreprocessGeneratedCommandsEXT" fun commandBuffer: VkCommandBuffer, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoEXT, stateCommandBuffer: VkCommandBuffer -> () with [/host/Interop]
 public vkCmdExecuteGeneratedCommandsEXT = external "c"/"vkCmdExecuteGeneratedCommandsEXT" fun commandBuffer: VkCommandBuffer, isPreprocessed: VkBool32, pGeneratedCommandsInfo: opt ptr 'C VkGeneratedCommandsInfoEXT -> () with [/host/Interop]
-public vkCreateIndirectCommandsLayoutEXT = external "c"/"vkCreateIndirectCommandsLayoutEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateIndirectCommandsLayoutEXT = external "c"/"vkCreateIndirectCommandsLayoutEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectCommandsLayout: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyIndirectCommandsLayoutEXT = external "c"/"vkDestroyIndirectCommandsLayoutEXT" fun device: VkDevice, indirectCommandsLayout: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
 public vkCreateIndirectExecutionSetEXT = external "c"/"vkCreateIndirectExecutionSetEXT" fun device: VkDevice, pCreateInfo: opt ptr 'C VkIndirectExecutionSetCreateInfoEXT, pAllocator: opt ptr 'C VkAllocationCallbacks, pIndirectExecutionSet: opt ptr 'C VkIndirectExecutionSetEXT -> VkResult with [/host/Interop]
 public vkDestroyIndirectExecutionSetEXT = external "c"/"vkDestroyIndirectExecutionSetEXT" fun device: VkDevice, indirectExecutionSet: VkIndirectExecutionSetEXT, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
@@ -14640,20 +14640,20 @@ public vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM = exte
 public vkCmdEndRendering2EXT = external "c"/"vkCmdEndRendering2EXT" fun commandBuffer: VkCommandBuffer, pRenderingEndInfo: opt ptr 'C VkRenderingEndInfoKHR -> () with [/host/Interop]
 public vkCmdBeginCustomResolveEXT = external "c"/"vkCmdBeginCustomResolveEXT" fun commandBuffer: VkCommandBuffer, pBeginCustomResolveInfo: opt ptr 'C VkBeginCustomResolveInfoEXT -> () with [/host/Interop]
 public vkCmdSetComputeOccupancyPriorityNV = external "c"/"vkCmdSetComputeOccupancyPriorityNV" fun commandBuffer: VkCommandBuffer, pParameters: opt ptr 'C VkComputeOccupancyPriorityParametersNV -> () with [/host/Interop]
-public vkCreateAccelerationStructureKHR = external "c"/"vkCreateAccelerationStructureKHR" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCreateAccelerationStructureKHR = external "c"/"vkCreateAccelerationStructureKHR" fun device: VkDevice, pCreateInfo: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks, pAccelerationStructure: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkDestroyAccelerationStructureKHR = external "c"/"vkDestroyAccelerationStructureKHR" fun device: VkDevice, accelerationStructure: opt ptr 'C Opaque, pAllocator: opt ptr 'C VkAllocationCallbacks -> () with [/host/Interop]
-public vkCmdBuildAccelerationStructuresKHR = external "c"/"vkCmdBuildAccelerationStructuresKHR" fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C (opt ptr 'C Opaque) -> () with [/host/Interop]
-public vkCmdBuildAccelerationStructuresIndirectKHR = external "c"/"vkCmdBuildAccelerationStructuresIndirectKHR" fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, pIndirectDeviceAddresses: opt ptr 'C VkDeviceAddress, pIndirectStrides: opt ptr 'C U32, ppMaxPrimitiveCounts: opt ptr 'C (opt ptr 'C U32) -> () with [/host/Interop]
-public vkBuildAccelerationStructuresKHR = external "c"/"vkBuildAccelerationStructuresKHR" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C (opt ptr 'C Opaque) -> VkResult with [/host/Interop]
+public vkCmdBuildAccelerationStructuresKHR = external "c"/"vkCmdBuildAccelerationStructuresKHR" fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C opt ptr 'C Opaque -> () with [/host/Interop]
+public vkCmdBuildAccelerationStructuresIndirectKHR = external "c"/"vkCmdBuildAccelerationStructuresIndirectKHR" fun commandBuffer: VkCommandBuffer, infoCount: U32, pInfos: opt ptr 'C Opaque, pIndirectDeviceAddresses: opt ptr 'C VkDeviceAddress, pIndirectStrides: opt ptr 'C U32, ppMaxPrimitiveCounts: opt ptr 'C opt ptr 'C U32 -> () with [/host/Interop]
+public vkBuildAccelerationStructuresKHR = external "c"/"vkBuildAccelerationStructuresKHR" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, infoCount: U32, pInfos: opt ptr 'C Opaque, ppBuildRangeInfos: opt ptr 'C opt ptr 'C Opaque -> VkResult with [/host/Interop]
 public vkCopyAccelerationStructureKHR = external "c"/"vkCopyAccelerationStructureKHR" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyAccelerationStructureInfoKHR -> VkResult with [/host/Interop]
 public vkCopyAccelerationStructureToMemoryKHR = external "c"/"vkCopyAccelerationStructureToMemoryKHR" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyAccelerationStructureToMemoryInfoKHR -> VkResult with [/host/Interop]
 public vkCopyMemoryToAccelerationStructureKHR = external "c"/"vkCopyMemoryToAccelerationStructureKHR" fun device: VkDevice, deferredOperation: VkDeferredOperationKHR, pInfo: opt ptr 'C VkCopyMemoryToAccelerationStructureInfoKHR -> VkResult with [/host/Interop]
-public vkWriteAccelerationStructuresPropertiesKHR = external "c"/"vkWriteAccelerationStructuresPropertiesKHR" fun device: VkDevice, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop]
+public vkWriteAccelerationStructuresPropertiesKHR = external "c"/"vkWriteAccelerationStructuresPropertiesKHR" fun device: VkDevice, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, dataSize: USize, pData: opt ptr 'C Opaque, stride: USize -> VkResult with [/host/Interop]
 public vkCmdCopyAccelerationStructureKHR = external "c"/"vkCmdCopyAccelerationStructureKHR" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyAccelerationStructureInfoKHR -> () with [/host/Interop]
 public vkCmdCopyAccelerationStructureToMemoryKHR = external "c"/"vkCmdCopyAccelerationStructureToMemoryKHR" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyAccelerationStructureToMemoryInfoKHR -> () with [/host/Interop]
 public vkCmdCopyMemoryToAccelerationStructureKHR = external "c"/"vkCmdCopyMemoryToAccelerationStructureKHR" fun commandBuffer: VkCommandBuffer, pInfo: opt ptr 'C VkCopyMemoryToAccelerationStructureInfoKHR -> () with [/host/Interop]
 public vkGetAccelerationStructureDeviceAddressKHR = external "c"/"vkGetAccelerationStructureDeviceAddressKHR" fun device: VkDevice, pInfo: opt ptr 'C Opaque -> VkDeviceAddress with [/host/Interop]
-public vkCmdWriteAccelerationStructuresPropertiesKHR = external "c"/"vkCmdWriteAccelerationStructuresPropertiesKHR" fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C (opt ptr 'C Opaque), queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
+public vkCmdWriteAccelerationStructuresPropertiesKHR = external "c"/"vkCmdWriteAccelerationStructuresPropertiesKHR" fun commandBuffer: VkCommandBuffer, accelerationStructureCount: U32, pAccelerationStructures: opt ptr 'C opt ptr 'C Opaque, queryType: VkQueryType, queryPool: VkQueryPool, firstQuery: U32 -> () with [/host/Interop]
 public vkGetDeviceAccelerationStructureCompatibilityKHR = external "c"/"vkGetDeviceAccelerationStructureCompatibilityKHR" fun device: VkDevice, pVersionInfo: opt ptr 'C Opaque, pCompatibility: opt ptr 'C U32 -> () with [/host/Interop]
 public vkGetAccelerationStructureBuildSizesKHR = external "c"/"vkGetAccelerationStructureBuildSizesKHR" fun device: VkDevice, buildType: U32, pBuildInfo: opt ptr 'C Opaque, pMaxPrimitiveCounts: opt ptr 'C U32, pSizeInfo: opt ptr 'C Opaque -> () with [/host/Interop]
 public vkCmdTraceRaysKHR = external "c"/"vkCmdTraceRaysKHR" fun commandBuffer: VkCommandBuffer, pRaygenShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pMissShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pHitShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, pCallableShaderBindingTable: opt ptr 'C VkStridedDeviceAddressRegionKHR, width: U32, height: U32, depth: U32 -> () with [/host/Interop]

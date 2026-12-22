@@ -70,7 +70,7 @@ public RenderQueue = fun RM: Region -> Type.
 public Render = effect [/attr/abi "mosaic.render"].
     setClearColor : fun r: F32, g: F32, b: F32, a: F32 -> ()
     setCamera : fun x: F32, y: F32, zoom: F32 -> ()
-    submitQuadRaw : fun q_bytes: ptr $R slice U8 -> () with [/mem/Read R]
+    submitQuadRaw : fun q_bytes: str $R -> () with [/mem/Read R]
     viewportWidth : fun -> U32
     viewportHeight : fun -> U32
     atlasImage : fun -> U32

@@ -53,7 +53,7 @@ public tess_host_mod_export_state = external "c"/"tess_host_mod_export_state"
     with [/mem/Read 'Shared, /mem/ReadWrite 'C].
         when out_buf is val bp, out_len is val lp, cap >= 4.
             v = overlay_ticks
-            sl : ptr 'C slice U8 = /unsafe/eraseAction bp[0 ..< 4]
+            sl : str 'C = /unsafe/eraseAction bp[0 ..< 4]
             sl[0] <- /instr/castWrap U8 v
             sl[1] <- /instr/castWrap U8 (v bshr 8)
             sl[2] <- /instr/castWrap U8 (v bshr 16)
@@ -65,7 +65,7 @@ public tess_host_mod_on_reload = external "c"/"tess_host_mod_on_reload"
     fun _shell: opt ptr 'C Opaque, state_ptr: opt ptr 'C buffer U8, state_len: USize -> I32
     with [/mem/ReadWrite 'Shared, /mem/Read 'C].
         when state_ptr is val sp, state_len >= 4.
-            sl : ptr 'C slice U8 = /unsafe/eraseAction sp[0 ..< 4]
+            sl : str 'C = /unsafe/eraseAction sp[0 ..< 4]
             v : U32 = U32 sl[0] bor (U32 sl[1] bshl 8) bor (U32 sl[2] bshl 16) bor (U32 sl[3] bshl 24)
             overlay_ticks <- v
         0

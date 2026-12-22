@@ -540,7 +540,7 @@ public PluginHost = newtype struct {
 
     registerWasmMod = fun
         self: ptr $R Self
-        wasm_bytes: ptr $Rw slice U8
+        wasm_bytes: str $Rw
         policy: /ext/PolicySpec 'C
     -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         (@self.grout_host).registerWasmMod wasm_bytes policy
@@ -548,7 +548,7 @@ public PluginHost = newtype struct {
     registerWasmModWithManifest = fun
         self: ptr $R Self
         manifest: Mod/ModManifest 'C
-        wasm_bytes: ptr $Rw slice U8
+        wasm_bytes: str $Rw
         policy: /ext/PolicySpec 'C
     -> Mod/ModHandle with [/mem/Read R, /mem/Read Rw, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         (@self.grout_host).registerWasmModWithManifest manifest wasm_bytes policy
@@ -568,7 +568,7 @@ public PluginHost = newtype struct {
         ].
             (@self.grout_host).bootstrap ()
 
-    unloadMod = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, cascade: Bool -> USize
+    unloadMod = fun self: ptr $R Self, mod_id: str $Rm, cascade: Bool -> USize
         with [
             /mem/Read R
             /mem/Read Rm
@@ -580,11 +580,11 @@ public PluginHost = newtype struct {
         ].
             (@self.grout_host).unloadMod mod_id cascade
 
-    findGuest = fun self: ptr $R Self, mod_id: ptr $Rm slice U8 -> opt ptr 'C (EvB/WasmGuest 'C)
+    findGuest = fun self: ptr $R Self, mod_id: str $Rm -> opt ptr 'C (EvB/WasmGuest 'C)
         with [/mem/Read R, /mem/Read Rm, /mem/Read 'C, /ctrl/Err].
             (@self.grout_host).findGuest mod_id
 
-    callModVoid = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> ()
+    callModVoid = fun self: ptr $R Self, mod_id: str $Rm, export_name: str $Re -> ()
         with [
             /mem/Read R
             /mem/Read Rm
@@ -597,7 +597,7 @@ public PluginHost = newtype struct {
         ].
             (@self.grout_host).callModVoid mod_id export_name
 
-    callModTick = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, dt: F32 -> ()
+    callModTick = fun self: ptr $R Self, mod_id: str $Rm, dt: F32 -> ()
         with [
             /mem/Read R
             /mem/Read Rm
@@ -609,7 +609,7 @@ public PluginHost = newtype struct {
         ].
             (@self.grout_host).callModTick mod_id dt
 
-    callModI32 = fun self: ptr $R Self, mod_id: ptr $Rm slice U8, export_name: ptr $Re slice U8 -> I32
+    callModI32 = fun self: ptr $R Self, mod_id: str $Rm, export_name: str $Re -> I32
         with [
             /mem/Read R
             /mem/Read Rm
@@ -682,7 +682,7 @@ public PluginHost = newtype struct {
 
     reloadModNow = fun
         self: ptr $R Self
-        mod_id: ptr $Rm slice U8
+        mod_id: str $Rm
     -> Reload/GuestReloadEvent 'C with [
         /mem/Read R
         /mem/Read Rm

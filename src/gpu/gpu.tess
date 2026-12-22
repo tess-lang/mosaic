@@ -23,7 +23,7 @@ public ShaderModule = newtype struct {
 
     initBytes = fun
         dev: ~/ffi/vk/VkDevice
-        bytes: ptr $R slice U8
+        bytes: str $R
     -> Self with [/mem/Read R, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidShader (bytes.len >= 20 and bytes.len % 4 == 0).
             "SPIR-V byte length must be >= 20 and multiple of 4"
@@ -457,7 +457,7 @@ public Gpu = newtype struct {
     ].
         ShaderModule.init (self.deviceHandle ()) bytecode
 
-    createShaderModuleBytes = fun self: ptr $R Self, bytes: ptr $RB slice U8 -> ShaderModule with [
+    createShaderModuleBytes = fun self: ptr $R Self, bytes: str $RB -> ShaderModule with [
         /mem/Read R
         /mem/Read RB
         /mem/Read 'C

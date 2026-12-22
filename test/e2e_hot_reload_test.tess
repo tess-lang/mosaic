@@ -22,8 +22,8 @@ Ren = /mosaic/sdk/render
 
 private fullscreen_v1 = shader [/attr/target .spirv64].
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
-    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
-    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
 
     public vert = fun -> () with [/attr/stage .vertex, /mem/Read 'Input, /mem/Write 'Output].
         vi = vertex_index
@@ -41,10 +41,10 @@ private TintPC = struct {
 private fullscreen_v2 = shader [/attr/target .spirv64].
     pc = shared 'PushConstant TintPC
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
-    position = shared 'Output [/attr/builtin .position] (vec 4 F32)
-    vs_tint = shared 'Output [/attr/location 0] (vec 4 F32)
-    fs_tint = shared 'Input [/attr/location 0] (vec 4 F32)
-    out_color = shared 'Output [/attr/location 0] (vec 4 F32)
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    vs_tint = shared 'Output [/attr/location 0] vec 4 F32
+    fs_tint = shared 'Input [/attr/location 0] vec 4 F32
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
 
     public vert = fun -> () with [
         /attr/stage .vertex
@@ -63,7 +63,7 @@ private fullscreen_v2 = shader [/attr/target .spirv64].
         out_color <- fs_tint
 
 private noop_compute = shader [/attr/target .spirv64].
-    gid = shared 'Input [/attr/builtin .globalInvocationId] (vec 3 U32)
+    gid = shared 'Input [/attr/builtin .globalInvocationId] vec 3 U32
 
     public main = fun -> () with [
         /attr/stage .compute
@@ -95,7 +95,7 @@ private MigCfgV2 = struct {
     .loot_mult: U32 = 3
 }
 
-private overlay_pass_v1_src : ptr 'Constant slice U8 =
+private overlay_pass_v1_src : str 'Constant =
     \\SubmitQuadCallback = ptr 'C (fun
     \\    queue_opaque: opt ptr 'C Opaque
     \\    x: F32, y: F32, w: F32, h: F32
@@ -147,7 +147,7 @@ private overlay_pass_v1_src : ptr 'Constant slice U8 =
     \\                sfn ctx.queue_opaque 0.0 0.0 2.0 0.2 0.2 0.8 0.9 0.8 9.0
     \\        /instr/castWrap I32 overlay_ticks
 
-private overlay_pass_v2_src : ptr 'Constant slice U8 =
+private overlay_pass_v2_src : str 'Constant =
     \\SubmitQuadCallback = ptr 'C (fun
     \\    queue_opaque: opt ptr 'C Opaque
     \\    x: F32, y: F32, w: F32, h: F32
@@ -200,7 +200,7 @@ private overlay_pass_v2_src : ptr 'Constant slice U8 =
     \\                sfn ctx.queue_opaque 0.0 0.3 3.0 0.2 0.95 0.55 0.15 0.9 9.5
     \\        /instr/castWrap I32 overlay_ticks
 
-private readMosaicAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mosaic: ptr 'Constant slice U8 -> ptr 'C slice U8
+private readMosaicAsset = fun rel_from_repo: str 'Constant, rel_from_mosaic: str 'Constant -> str 'C
     with [/mem/ReadWrite 'C, /mem/Alloc 'C, /fs/FsRead 'C, /ctrl/Err].
         p = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
         /fs/readFile 'C p
@@ -264,8 +264,8 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         rep.requireOk ()
 
                         in_repo = /fs/exists 'C "mosaic/package.tess"
-                        bm_src : ptr 'Constant slice U8 = if in_repo. "mosaic/examples/sandbox/mods/behavior/main.tess" else "examples/sandbox/mods/behavior/main.tess"
-                        empty_deps = /mem/emptySlice 'Constant (ptr 'Constant slice U8)
+                        bm_src : str 'Constant = if in_repo. "mosaic/examples/sandbox/mods/behavior/main.tess" else "examples/sandbox/mods/behavior/main.tess"
+                        empty_deps = /mem/emptySlice 'Constant str 'Constant
                         rel.watchMod "mosaic.sandbox.behavior" bm_src empty_deps
 
                         ;; Tick once with v1 behavior mod
@@ -402,10 +402,10 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         /testing/expectEqual (U32 3) migrated_r.loot_mult
 
                         ;; Axis 5: Native `--emit=sharedlib` `.so` custom render pass hot reload + state handoff + rollback
-                        tess_bin : ptr 'Constant slice U8 = if in_repo. "tess/tess-out/bin/tess" else "../tess/tess-out/bin/tess"
-                        std_root : ptr 'Constant slice U8 = if in_repo. "base" else "../base"
-                        tmp_dir : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass" else "tess-out/e2e-hot-pass"
-                        src_file : ptr 'Constant slice U8 = if in_repo. "mosaic/tess-out/e2e-hot-pass/pass.tess" else "tess-out/e2e-hot-pass/pass.tess"
+                        tess_bin : str 'Constant = if in_repo. "tess/tess-out/bin/tess" else "../tess/tess-out/bin/tess"
+                        std_root : str 'Constant = if in_repo. "base" else "../base"
+                        tmp_dir : str 'Constant = if in_repo. "mosaic/tess-out/e2e-hot-pass" else "tess-out/e2e-hot-pass"
+                        src_file : str 'Constant = if in_repo. "mosaic/tess-out/e2e-hot-pass/pass.tess" else "tess-out/e2e-hot-pass/pass.tess"
                         /fs/mkdir 'C tmp_dir
                         defer (/fs/removeTree 'C tmp_dir catch false)
                         /fs/writeBytes 'C src_file overlay_pass_v1_src

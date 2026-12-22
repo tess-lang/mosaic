@@ -47,7 +47,7 @@ public RgbaImage = fun RM: Region -> Type.
             (y * self.width + x) * 4
 
 ;;; Decode an uncompressed true-color TGA (24-bit BGR or 32-bit BGRA) into top-left RGBA bytes.
-public decodeTga = fun RM: Region, bytes: ptr $R slice U8 -> RgbaImage RM
+public decodeTga = fun RM: Region, bytes: str $R -> RgbaImage RM
     with [/mem/Read R, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
         /ctrl/assert 'InvalidTga (bytes.len >= 18). "TGA file shorter than 18-byte header"
         id_len: USize = bytes[0]
@@ -92,7 +92,7 @@ public decodeTga = fun RM: Region, bytes: ptr $R slice U8 -> RgbaImage RM
         out
 
 ;;; encode top-left rgba bytes into a 32-bit uncompressed bgra tga file
-public encodeTga = fun RM: Region, width: U32, height: U32, rgba: ptr $R slice U8 -> /mem/ArrayList RM U8
+public encodeTga = fun RM: Region, width: U32, height: U32, rgba: str $R -> /mem/ArrayList RM U8
     with [/mem/Read R, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
         /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "encodeTga dimensions must be > 0"
         need: USize = width * height * 4

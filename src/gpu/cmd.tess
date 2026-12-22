@@ -590,7 +590,7 @@ public CommandBuffer = newtype struct {
     syncImageRegion = fun
         self: ptr $R Self
         image: ~/gpu/image/Image
-        bytes: ptr $RB slice U8
+        bytes: str $RB
         dest_pos: /math/UVec2
         dest_dims: /math/UVec2
     -> () with [
@@ -675,7 +675,7 @@ public CommandBuffer = newtype struct {
     syncImage = fun
         self: ptr $R Self
         image: ~/gpu/image/Image
-        bytes: ptr $RB slice U8
+        bytes: str $RB
     -> () with [
         /mem/ReadWrite R
         /mem/Read RB
@@ -693,7 +693,7 @@ public CommandBuffer = newtype struct {
         self: ptr $R Self
         buf: ~/gpu/buf/RawBuffer
         dst_offset: U64
-        bytes: ptr $RB slice U8
+        bytes: str $RB
     -> () with [/mem/ReadWrite R, /mem/Read RB, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
         when bytes.len == 0. return
         gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
@@ -711,7 +711,7 @@ public CommandBuffer = newtype struct {
     syncRawBuffer = fun
         self: ptr $R Self
         buf: ~/gpu/buf/RawBuffer
-        bytes: ptr $RB slice U8
+        bytes: str $RB
     -> () with [/mem/ReadWrite R, /mem/Read RB, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
         self.syncRawBufferRegion buf 0 bytes
 

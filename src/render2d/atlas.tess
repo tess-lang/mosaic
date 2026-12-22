@@ -71,7 +71,7 @@ public SpriteAtlas = fun RM: Region -> Type.
         imageHandle = fun self: ptr $R Self -> ~/gpu/shader_types/ImageHandle with [/mem/Read R].
             self.image.handle ()
 
-        get = fun self: ptr $R Self, name: ptr $RN slice U8 -> opt UvRect
+        get = fun self: ptr $R Self, name: str $RN -> opt UvRect
             with [/mem/Read R, /mem/Read RN, /mem/Read RM].
                 h = /hash/fnv1aBytes name
                 when self.by_hash.get h is val idx.
@@ -94,7 +94,7 @@ public SpriteAtlas = fun RM: Region -> Type.
             self: ptr $R Self
             atlas_w: U32
             atlas_h: U32
-            json_bytes: ptr $RJ slice U8
+            json_bytes: str $RJ
         -> () with [/mem/ReadWrite R, /mem/Read RJ, /mem/ReadWrite RM, /mem/Alloc RM, /ctrl/Err].
             /ctrl/assert 'InvalidAtlas (atlas_w > 0 and atlas_h > 0). "atlas dimensions must be > 0"
             fw: F32 = /refl/convert atlas_w
@@ -154,10 +154,10 @@ public SpriteAtlas = fun RM: Region -> Type.
             gpu: ptr $RG ~/gpu/gpu/Gpu
             cmd: ptr $RC ~/gpu/cmd/CommandBuffer
             assets: ptr $RS (/grout/asset/AssetServer $RA)
-            manifest_path: ptr $RP slice U8
+            manifest_path: str $RP
             width: U32
             height: U32
-            rgba_pixels: ptr $RT slice U8
+            rgba_pixels: str $RT
         -> Self with [
             /mem/Read RS
             /mem/Read RA
@@ -193,8 +193,8 @@ public SpriteAtlas = fun RM: Region -> Type.
             gpu: ptr $RG ~/gpu/gpu/Gpu
             cmd: ptr $RC ~/gpu/cmd/CommandBuffer
             assets: ptr $RS (/grout/asset/AssetServer $RA)
-            manifest_path: ptr $RP slice U8
-            tga_bytes: ptr $RT slice U8
+            manifest_path: str $RP
+            tga_bytes: str $RT
         -> Self with [
             /mem/Read RS
             /mem/Read RA

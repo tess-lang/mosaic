@@ -162,7 +162,7 @@ public AssetReloadedEvent = struct {
 }
 
 ;;; Compute the canonical 64-bit FNV-1a hash matching `ModReloadedEvent.mod_id_hash`.
-public modIdHash = fun mod_id: ptr $Rm slice U8 -> U64 with [/mem/Read Rm].
+public modIdHash = fun mod_id: str $Rm -> U64 with [/mem/Read Rm].
     /hash/fnv1aBytes mod_id
 
 ;;; Bundle of typed `Event` handles for all built-in Mosaic engine and lifecycle events.

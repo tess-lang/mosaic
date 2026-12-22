@@ -38,10 +38,10 @@ private ShowcaseState = struct {
 }
 
 private formatCount = fun
-    prefix: ptr 'Constant slice U8
+    prefix: str 'Constant
     n_in: U32
-    buf: ptr $Rb slice U8
--> ptr Rb slice U8 with [/mem/ReadWrite Rb].
+    buf: str $Rb
+-> str Rb with [/mem/ReadWrite Rb].
     pos = local USize 0
     pi = local USize 0
     while pi < prefix.len and pos < buf.len.
