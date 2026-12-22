@@ -46,27 +46,27 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () 
         clear_col : /math/Vec4 = [0.06, 0.07, 0.10, 1.0]
 
         build_ui = fun () -> () with [sc/Ui, /ctrl/Err].
-            sc/col sc/BoxDesc{
+            _ = sc/col {
                 .class = sc/class_card
                 .sizing = sc/fixed2 420.0 320.0
-                .style = sc/StylePatch{
+                .style = {
                     .padding = sc/pad 14.0
                     .gap = 10.0
-                    .shadow = sc/ShadowDesc{
+                    .shadow = {
                         .color = sc/rgba 0.0 0.0 0.0 0.40
                         .offset = [0.0, 6.0]
                         .blur = 12.0
                     }
                 }
             }. fun ().
-                _ = sw/label "Mosaic Vulkan SDF UI" sw/LabelDesc{ .class = sc/class_heading }
-                _ = sw/button "Primary Button" sw/ButtonDesc{ .id = "btn_1", .class = sc/class_button_primary }
-                _ = sw/scrollView sw/ScrollViewDesc{
+                sw/label "Mosaic Vulkan SDF UI" { .class = sc/class_heading }
+                sw/button "Primary Button" { .id = "btn_1", .class = sc/class_button_primary }
+                sw/scrollView {
                     .id = "sv_1"
                     .sizing = sc/fixed2 360.0 120.0
                 }. fun ().
-                    _ = sw/label "Scissored Item One" sw/LabelDesc{}
-                    _ = sw/label "Scissored Item Two" sw/LabelDesc{}
+                    sw/label "Scissored Item One" {}
+                    sw/label "Scissored Item Two" {}
 
         ;; Frame 1: warmup rasterizes glyphs into `R8_UNORM` atlas, uploads dirty sub-rect once, draws >=2 scissor batches.
         ren.runTextShaper. fun ().
@@ -138,7 +138,7 @@ test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun () -> () wi
         inp.setKey KW/key_a true
         inp.setKeyRepeat KW/key_backspace
         inp.pushChar 0x4D
-        inp.addScroll 0.0 -1.0
+        inp.addScroll 0.0 1.0
 
         bridge = local mui/UiInputBridge.init ()
         out = local sc/FrameInput{}
@@ -149,21 +149,25 @@ test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun () -> () wi
         /testing/expect. out.pointer_x == 150.0 and out.pointer_y == 220.0
         /testing/expect. out.isMousePressed sc/mouse_left
         /testing/expect. out.modifiers.ctrl ()
-        /testing/expect. out.keyPressed sc/key_a
-        /testing/expect. out.keyPressed sc/key_backspace
+        /testing/expect. out.keyChord sc/key_a true false
+        /testing/expect. not out.keyPressed sc/key_a
+        /testing/expect. out.keyChord sc/key_backspace true false
+        /testing/expect. not out.keyPressed sc/key_backspace
         /testing/expectEqual (U8 1) out.char_count
         /testing/expectEqual (U32 0x4D) out.chars[0]
         /testing/expect. out.scroll_dy > 0.0
 
-        ;; Verify queued `EngineEvents` bridging (resize, mouse click, scroll, key).
+        ;; Verify queued `EngineEvents` bridging (resize, mouse move/click, scroll, key, chars).
         world = local (Ecs/World 'C 'C).initWithId (Ecs/WorldId 1)
         defer (world.deinit () catch ())
         evs = Ev/registerOnWorld @world
 
         world.send evs.window_resize Ev/WindowResizeEvent{ .width = 1024, .height = 768 }
+        world.send evs.mouse_move Ev/MouseMoveEvent{ .x = 88.0, .y = 99.0 }
         world.send evs.mouse_button Ev/MouseButtonEvent{ .button = KW/mouse_left, .pressed = true, .x = 88.0, .y = 99.0 }
-        world.send evs.mouse_scroll Ev/MouseScrollEvent{ .scroll_x = 0.0, .scroll_y = -2.0, .x = 88.0, .y = 99.0 }
+        world.send evs.mouse_scroll Ev/MouseScrollEvent{ .scroll_x = 0.0, .scroll_y = 2.0, .x = 88.0, .y = 99.0 }
         world.send evs.key Ev/KeyEvent{ .key = KW/key_enter, .pressed = true, .down = true }
+        world.send evs.char_input Ev/CharInputEvent{ .codepoint = 0x5A }
         world.swapEventQueues ()
 
         ev_out = local sc/FrameInput{}
@@ -172,4 +176,6 @@ test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun () -> () wi
         /testing/expect. ev_out.pointer_x == 88.0 and ev_out.pointer_y == 99.0
         /testing/expect. ev_out.isMousePressed sc/mouse_left
         /testing/expect. ev_out.keyPressed sc/key_enter
+        /testing/expectEqual (U8 1) ev_out.char_count
+        /testing/expectEqual (U32 0x5A) ev_out.chars[0]
         /testing/expect. ev_out.scroll_dy > 0.0

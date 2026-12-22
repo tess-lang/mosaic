@@ -71,4 +71,6 @@ public UiRenderStats = struct {
     .glyph_quads: U32 = 0
     ;;; Number of incremental or full `GlyphAtlas` staging uploads performed this frame.
     .atlas_uploads: U32 = 0
+    ;;; Number of quads dropped because the per-frame instance ring buffer reached capacity.
+    .dropped_quads: U32 = 0
 }

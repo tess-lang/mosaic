@@ -25,10 +25,12 @@ public UiInputBridge = newtype struct {
     .last_cursor: sc/CursorShape = .default
     ;;; `true` when the previous frame's widget requested clipboard paste text.
     .pending_paste: Bool = false
-    ;;; Logical pixel scroll multiplier per wheel notch (`-32.0` aligns GLFW +Y-up wheel to downward scroll).
-    .scroll_scale: F32 = -32.0
+    ;;; Logical pixel scroll multiplier per wheel notch (`+32.0` matches normalized `/grout/window` +Y-down scroll).
+    .scroll_scale: F32 = 32.0
     ;;; Event cursors for queued `EngineEvents` consumption (`feedFromEngineEvents`).
     .key_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
+    .char_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
+    .mouse_move_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
     .mouse_btn_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
     .scroll_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
     .resize_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
@@ -105,10 +107,10 @@ public UiInputBridge = newtype struct {
         ctrl_v = out.modifiers.ctrl () and inp.isKeyPressed KW/key_v
         when self.pending_paste or ctrl_v.
             self.pending_paste <- false
-            clip_buf = local [U8 0] ** 256
-            got = win.clipboardText clip_buf[0 ..< 256]
+            clip_buf = local [U8 0] ** 1024
+            got = win.clipboardText clip_buf[0 ..< 1024]
             when got > 0.
-                n = /math/min (USize got) (USize 256)
+                n = /math/min (USize got) (USize 1024)
                 out.setPasteText clip_buf[0 ..< n]
 
     ;;; Drain queued `/mosaic/events/EngineEvents` from `world` into `out` for event-driven Mosaic apps.
@@ -134,7 +136,7 @@ public UiInputBridge = newtype struct {
             when ev.width > 0. out.viewport_w <- /refl/convert F32 ev.width
             when ev.height > 0. out.viewport_h <- /refl/convert F32 ev.height
 
-        ;; Apply queued keyboard transitions.
+        ;; Apply queued keyboard transitions (preserving OS repeat flags).
         _ = world.readEvents events.key @self.key_cursor. fun ev.
             when ev.key == KW/key_shift.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_shift else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_shift)
@@ -145,7 +147,16 @@ public UiInputBridge = newtype struct {
             when ev.key == KW/key_super.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_super else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_super)
             when ev.pressed.
-                out.pushKey ev.key true false out.modifiers
+                out.pushKey ev.key true ev.repeat out.modifiers
+
+        ;; Apply queued typed UTF-32 characters.
+        _ = world.readEvents events.char_input @self.char_cursor. fun ev.
+            when ev.codepoint != 0.
+                out.pushChar ev.codepoint
+
+        ;; Apply queued pointer motion updates.
+        _ = world.readEvents events.mouse_move @self.mouse_move_cursor. fun ev.
+            out.setPointer ev.x ev.y
 
         ;; Apply queued mouse button transitions.
         _ = world.readEvents events.mouse_button @self.mouse_btn_cursor. fun ev.

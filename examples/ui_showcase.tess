@@ -58,6 +58,42 @@ private tryLoadFirstFont = fun
         i <- i + 1
     null
 
+private formatCount = fun
+    prefix: ptr 'Constant slice U8
+    n_in: U32
+    buf: ptr $Rb slice U8
+-> ptr Rb slice U8 with [/mem/ReadWrite Rb].
+    pos = local USize 0
+    pi = local USize 0
+    while pi < prefix.len and pos < buf.len.
+        buf[pos] <- prefix[pi]
+        pos <- pos + 1
+        pi <- pi + 1
+    when pos + 2 < buf.len.
+        buf[pos] <- ' '
+        buf[pos + 1] <- '('
+        pos <- pos + 2
+        if n_in == 0.
+            when pos < buf.len.
+                buf[pos] <- '0'
+                pos <- pos + 1
+        else
+            tmp = local [U8 0] ** 12
+            dn = local USize 0
+            v = local n_in
+            while v > 0 and dn < 12.
+                tmp[dn] <- /instr/castWrap U8 ('0' + (v % 10))
+                dn <- dn + 1
+                v <- v / 10
+            while dn > 0 and pos < buf.len.
+                dn <- dn - 1
+                buf[pos] <- tmp[dn]
+                pos <- pos + 1
+        when pos < buf.len.
+            buf[pos] <- ')'
+            pos <- pos + 1
+    buf[0 ..< pos]
+
 private buildShowcase = fun
     s: ptr $Rs ShowcaseState
     text_buf: ptr $Rt (/mem/ArrayList 'C U8)
@@ -72,238 +108,242 @@ private buildShowcase = fun
     sheet = if s.dark_theme. sc/StyleSheetId.default else sc/StyleSheetId.light
     dir : sc/Direction = if s.rtl. .rtl else .ltr
     base_size : F32 = if s.latin_font == st/FontId.default. 14.0 else 15.0
+    pri_buf = local [U8 0] ** 40
+    pri_label = formatCount "Primary Action" s.clicks pri_buf[0 ..< 40]
+    lnk_buf = local [U8 0] ** 40
+    lnk_label = formatCount "clickable inline links" s.link_clicks lnk_buf[0 ..< 40]
 
-    sc/withStyleSheet sheet. fun ().
+    _ = sc/withStyleSheet sheet. fun ().
         sc/withDirection dir. fun ().
-            sc/withTextStyle sc/TextStylePatch{ .font_id = s.latin_font, .font_size = base_size }. fun ().
-                sc/col sc/BoxDesc{
+            sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }. fun ().
+                sc/col {
                     .class = sc/class_root
                     .sizing = sc/grow2 ()
-                    .style = sc/StylePatch{ .padding = sc/pad 18.0, .gap = 14.0 }
+                    .style = { .padding = sc/pad 18.0, .gap = 14.0 }
                 }. fun ().
                     ;; Top header bar with theme toggle, RTL direction toggle, and tab strip.
-                    sc/row sc/BoxDesc{
+                    sc/row {
                         .class = sc/class_card
                         .sizing = sc/growW ()
                         .align_items = .center
                         .justify = .space_between
-                        .style = sc/StylePatch{
+                        .style = {
                             .padding = sc/padXY 16.0 12.0
                             .gap = 12.0
-                            .shadow = sc/ShadowDesc{
+                            .shadow = {
                                 .color = sc/rgba 0.0 0.0 0.0 0.30
                                 .offset = [0.0, 4.0]
                                 .blur = 12.0
                             }
                         }
                     }. fun ().
-                        sc/row sc/BoxDesc{ .align_items = .center, .style = sc/StylePatch{ .gap = 10.0 } }. fun ().
-                            _ = sw/label "Slate + Mosaic Vulkan 1.3 Showcase" sw/LabelDesc{ .class = sc/class_heading }
-                            sc/inlineBox sc/BoxDesc{
+                        sc/row { .align_items = .center, .style = { .gap = 10.0 } }. fun ().
+                            sw/label "Slate + Mosaic Vulkan 1.3 Showcase" { .class = sc/class_heading }
+                            sc/inlineBox {
                                 .class = sc/class_badge_ok
-                                .style = sc/StylePatch{ .padding = sc/padXY 8.0 3.0 }
+                                .style = { .padding = sc/padXY 8.0 3.0 }
                             }. fun ().
-                                _ = sc/text "SDF" sc/SpanDesc{}
+                                sc/text "SDF" {}
 
-                        sc/row sc/BoxDesc{ .align_items = .center, .style = sc/StylePatch{ .gap = 8.0 } }. fun ().
-                            b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") sw/ButtonDesc{ .id = "btn_theme" }
+                        sc/row { .align_items = .center, .style = { .gap = 8.0 } }. fun ().
+                            b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
                             when b_th.clicked. s.dark_theme <- not s.dark_theme
-                            b_dir = sw/button (if s.rtl. "Direction: RTL" else "Direction: LTR") sw/ButtonDesc{ .id = "btn_dir" }
+                            b_dir = sw/button (if s.rtl. "Direction: RTL" else "Direction: LTR") { .id = "btn_dir" }
                             when b_dir.clicked. s.rtl <- not s.rtl
-                            b_mod = sw/button "Open Modal" sw/ButtonDesc{ .id = "btn_modal", .class = sc/class_button_primary }
+                            b_mod = sw/button "Open Modal" { .id = "btn_modal", .class = sc/class_button_primary }
                             when b_mod.clicked. s.modal_open <- true
 
-                    _ = sw/tabBar tab_labels[0 ..< 3] @s.active_tab sw/TabBarDesc{ .id = "main_tabs" }
+                    sw/tabBar tab_labels[0 ..< 3] @s.active_tab { .id = "main_tabs" }
 
                     ;; Main tab body.
                     if s.active_tab == 0.
-                        sc/row sc/BoxDesc{
+                        _ = sc/row {
                             .sizing = sc/grow2 ()
-                            .style = sc/StylePatch{ .gap = 14.0 }
+                            .style = { .gap = 14.0 }
                         }. fun ().
                             ;; Left card: interactive widgets & BiDi textInput.
-                            sc/col sc/BoxDesc{
+                            sc/col {
                                 .class = sc/class_card
                                 .sizing = sc/sizing (sc/growWeight 1.3) (sc/grow ())
-                                .style = sc/StylePatch{ .padding = sc/pad 16.0, .gap = 12.0 }
+                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
                             }. fun ().
-                                _ = sw/label "Interactive Controls" sw/LabelDesc{ .class = sc/class_heading }
-                                sc/row sc/BoxDesc{ .wrap = true, .style = sc/StylePatch{ .gap = 8.0, .cross_gap = 8.0 } }. fun ().
-                                    bp = sw/button "Primary Action" sw/ButtonDesc{ .id = "btn_pri", .class = sc/class_button_primary }
+                                sw/label "Interactive Controls" { .class = sc/class_heading }
+                                sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } }. fun ().
+                                    bp = sw/button pri_label { .id = "btn_pri", .class = sc/class_button_primary }
                                     when bp.clicked. s.clicks <- s.clicks + 1
-                                    bd = sw/button "Reset" sw/ButtonDesc{ .id = "btn_rst", .class = sc/class_button_danger }
+                                    bd = sw/button "Reset" { .id = "btn_rst", .class = sc/class_button_danger }
                                     when bd.clicked.
                                         s.clicks <- 0
                                         s.slider_val <- 0.5
-                                    _ = sw/button "Disabled" sw/ButtonDesc{ .id = "btn_dis", .disabled = true }
+                                    sw/button "Disabled" { .id = "btn_dis", .disabled = true }
 
-                                sc/row sc/BoxDesc{ .wrap = true, .style = sc/StylePatch{ .gap = 16.0, .cross_gap = 8.0 }, .align_items = .center }. fun ().
-                                    _ = sw/checkbox "Analytical SDF AA" @s.checked sw/CheckDesc{ .id = "chk_aa" }
-                                    _ = sw/toggle "Incremental Atlas" @s.toggled sw/CheckDesc{ .id = "tog_atlas" }
+                                sc/row { .wrap = true, .style = { .gap = 16.0, .cross_gap = 8.0 }, .align_items = .center }. fun ().
+                                    sw/checkbox "Analytical SDF AA" @s.checked { .id = "chk_aa" }
+                                    sw/toggle "Incremental Atlas" @s.toggled { .id = "tog_atlas" }
 
-                                sc/row sc/BoxDesc{ .wrap = true, .style = sc/StylePatch{ .gap = 14.0, .cross_gap = 8.0 } }. fun ().
-                                    _ = sw/radio "Option A" @s.radio_choice 0 sw/CheckDesc{ .id = "rad_0" }
-                                    _ = sw/radio "Option B" @s.radio_choice 1 sw/CheckDesc{ .id = "rad_1" }
-                                    _ = sw/radio "Option C" @s.radio_choice 2 sw/CheckDesc{ .id = "rad_2" }
+                                sc/row { .wrap = true, .style = { .gap = 14.0, .cross_gap = 8.0 } }. fun ().
+                                    sw/radio "Option A" @s.radio_choice 0 { .id = "rad_0" }
+                                    sw/radio "Option B" @s.radio_choice 1 { .id = "rad_1" }
+                                    sw/radio "Option C" @s.radio_choice 2 { .id = "rad_2" }
 
                                 sw/divider false
-                                _ = sw/slider @s.slider_val sw/SliderDesc{
+                                sw/slider @s.slider_val {
                                     .id = "sl_main"
                                     .min_val = 0.0
                                     .max_val = 1.0
                                     .sizing = sc/sizing (sc/grow ()) (sc/fixed 24.0)
                                 }
-                                sw/progressBar s.slider_val sw/ProgressBarDesc{
+                                sw/progressBar s.slider_val {
                                     .sizing = sc/sizing (sc/grow ()) (sc/fixed 10.0)
                                 }
 
-                                _ = sw/label "Editable BiDi Text Input (supports Ctrl+A/C/X/V & selection):" sw/LabelDesc{ .class = sc/class_caption }
-                                _ = sw/textInput text_buf sw/TextInputDesc{
+                                sw/label "Editable BiDi Text Input (supports Ctrl+A/C/X/V & selection):" { .class = sc/class_caption }
+                                sw/textInput text_buf {
                                     .id = "ti_main"
                                     .placeholder = "Type Latin or RTL text..."
                                     .sizing = sc/growW ()
                                 }
 
                             ;; Right card: flex-wrap chips & aspect-ratio card.
-                            sc/col sc/BoxDesc{
+                            sc/col {
                                 .class = sc/class_card
                                 .sizing = sc/grow2 ()
-                                .style = sc/StylePatch{ .padding = sc/pad 16.0, .gap = 12.0 }
+                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
                             }. fun ().
-                                _ = sw/label "Flex-Wrap Chip Gallery" sw/LabelDesc{ .class = sc/class_heading }
-                                sc/row sc/BoxDesc{
+                                sw/label "Flex-Wrap Chip Gallery" { .class = sc/class_heading }
+                                sc/row {
                                     .sizing = sc/growW ()
                                     .wrap = true
-                                    .style = sc/StylePatch{ .gap = 8.0, .cross_gap = 8.0 }
+                                    .style = { .gap = 8.0, .cross_gap = 8.0 }
                                 }. fun ().
                                     ci = local USize 0
                                     while ci < 6.
                                         sc/idScope (U64 ci). fun ().
-                                            _ = sw/chip chip_tags[ci] (ci % 2 == 0) sw/ChipDesc{}
+                                            sw/chip chip_tags[ci] (ci % 2 == 0) {}
                                         ci <- ci + 1
 
                                 sw/divider false
-                                _ = sw/label "16:9 Aspect-Ratio Elevated Box" sw/LabelDesc{ .class = sc/class_caption }
-                                sc/box sc/BoxDesc{
+                                sw/label "16:9 Aspect-Ratio Elevated Box" { .class = sc/class_caption }
+                                sc/box {
                                     .class = sc/class_panel
                                     .sizing = sc/sizing (sc/fixed 220.0) (sc/fit ())
                                     .aspect_ratio = 16.0 / 9.0
                                     .align_items = .center
                                     .justify = .center
-                                    .style = sc/StylePatch{
+                                    .style = {
                                         .corner_radii = sc/radiiAll 12.0
                                         .border_widths = sc/borderAll 1.5
                                         .border_color = sc/hex 0x38BDF8
-                                        .shadow = sc/ShadowDesc{
+                                        .shadow = {
                                             .color = sc/rgba 0.0 0.0 0.0 0.45
                                             .offset = [0.0, 8.0]
                                             .blur = 18.0
                                         }
                                     }
                                 }. fun ().
-                                    _ = sw/label "16:9 SDF Card" sw/LabelDesc{}
+                                    sw/label "16:9 SDF Card" {}
                     else if s.active_tab == 1.
                         ;; Tab 1: Rich BiDi inline flow with mixed scripts, inline badges, links, and decorations.
-                        sc/col sc/BoxDesc{
+                        _ = sc/col {
                             .class = sc/class_card
                             .sizing = sc/grow2 ()
-                            .style = sc/StylePatch{ .padding = sc/pad 18.0, .gap = 14.0 }
+                            .style = { .padding = sc/pad 18.0, .gap = 14.0 }
                         }. fun ().
-                            _ = sw/label "Rich BiDi & Complex-Script Inline Flow" sw/LabelDesc{ .class = sc/class_heading }
-                            sc/flow sc/BoxDesc{ .sizing = sc/growW () }. fun ().
-                                _ = sc/span "Slate shapes mixed paragraphs natively in pure Tess with " sc/SpanDesc{}
-                                sc/inlineBox sc/BoxDesc{
+                            sw/label "Rich BiDi & Complex-Script Inline Flow" { .class = sc/class_heading }
+                            sc/flow { .sizing = sc/growW () }. fun ().
+                                sc/span "Slate shapes mixed paragraphs natively in pure Tess with " {}
+                                sc/inlineBox {
                                     .class = sc/class_badge_accent
-                                    .style = sc/StylePatch{ .padding = sc/padXY 6.0 2.0 }
+                                    .style = { .padding = sc/padXY 6.0 2.0 }
                                 }. fun ().
-                                    _ = sc/text "UAX #9 BiDi" sc/SpanDesc{}
-                                _ = sc/span " + " sc/SpanDesc{}
-                                sc/inlineBox sc/BoxDesc{
+                                    sc/text "UAX #9 BiDi" {}
+                                sc/span " + " {}
+                                sc/inlineBox {
                                     .class = sc/class_badge_ok
-                                    .style = sc/StylePatch{ .padding = sc/padXY 6.0 2.0 }
+                                    .style = { .padding = sc/padXY 6.0 2.0 }
                                 }. fun ().
-                                    _ = sc/text "OpenType GSUB/GPOS" sc/SpanDesc{}
-                                _ = sc/span ", supporting " sc/SpanDesc{}
-                                lnk = sw/link "clickable inline links" sw/LinkDesc{ .id = "inl_link" }
+                                    sc/text "OpenType GSUB/GPOS" {}
+                                sc/span ", supporting " {}
+                                lnk = sw/link lnk_label { .id = "inl_link" }
                                 when lnk.clicked. s.link_clicks <- s.link_clicks + 1
-                                _ = sc/span ", " sc/SpanDesc{}
-                                _ = sc/span "underlined" sc/SpanDesc{ .text_style = sc/TextStylePatch{ .underline = true } }
-                                _ = sc/span " and " sc/SpanDesc{}
-                                _ = sc/span "strikethrough" sc/SpanDesc{ .text_style = sc/TextStylePatch{ .strikethrough = true } }
-                                _ = sc/span " spans." sc/SpanDesc{}
+                                sc/span ", " {}
+                                sc/span "underlined" { .text_style = { .underline = true } }
+                                sc/span " and " {}
+                                sc/span "strikethrough" { .text_style = { .strikethrough = true } }
+                                sc/span " spans." {}
                                 sc/lineBreak ()
-                                _ = sc/span "Arabic shaping: " sc/SpanDesc{}
-                                _ = sc/span "مرحبا بالعالم في سليت" sc/SpanDesc{ .text_style = sc/TextStylePatch{ .font_id = s.arabic_font, .font_size = 18.0 } }
+                                sc/span "Arabic shaping: " {}
+                                sc/span "مرحبا بالعالم في سليت" { .text_style = { .font_id = s.arabic_font, .font_size = 18.0 } }
                                 sc/lineBreak ()
-                                _ = sc/span "Devanagari shaping: " sc/SpanDesc{}
-                                _ = sc/span "नमस्ते दुनिया" sc/SpanDesc{ .text_style = sc/TextStylePatch{ .font_id = s.devanagari_font, .font_size = 18.0 } }
+                                sc/span "Devanagari shaping: " {}
+                                sc/span "नमस्ते दुनिया" { .text_style = { .font_id = s.devanagari_font, .font_size = 18.0 } }
                     else
                         ;; Tab 2: Floating overlays (tooltip, popover, dropdown, modal) + hardware-scissored scrollView.
-                        sc/row sc/BoxDesc{
+                        _ = sc/row {
                             .sizing = sc/grow2 ()
-                            .style = sc/StylePatch{ .gap = 14.0 }
+                            .style = { .gap = 14.0 }
                         }. fun ().
-                            sc/col sc/BoxDesc{
+                            sc/col {
                                 .class = sc/class_card
                                 .sizing = sc/grow2 ()
-                                .style = sc/StylePatch{ .padding = sc/pad 16.0, .gap = 12.0 }
+                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
                             }. fun ().
-                                _ = sw/label "Floating Overlays & Anchors" sw/LabelDesc{ .class = sc/class_heading }
-                                tt_btn = sw/button "Hover for Delayed Tooltip" sw/ButtonDesc{ .id = "btn_tt" }
-                                _ = sw/tooltip tt_btn "Anchored floating tooltip with viewport collision!" sw/TooltipDesc{ .delay_sec = 0.25 }
+                                sw/label "Floating Overlays & Anchors" { .class = sc/class_heading }
+                                tt_btn = sw/button "Hover for Delayed Tooltip" { .id = "btn_tt" }
+                                sw/tooltip tt_btn "Anchored floating tooltip with viewport collision!" { .delay_sec = 0.25 }
 
-                                pop_btn = sw/button "Toggle Popover" sw/ButtonDesc{ .id = "btn_pop" }
+                                pop_btn = sw/button "Toggle Popover" { .id = "btn_pop" }
                                 when pop_btn.clicked. s.popover_open <- not s.popover_open
-                                _ = sw/popover pop_btn.id @s.popover_open sw/PopoverDesc{}. fun ().
-                                    sc/col sc/BoxDesc{ .style = sc/StylePatch{ .gap = 6.0 } }. fun ().
-                                        _ = sw/label "Floating Popover" sw/LabelDesc{ .class = sc/class_heading }
-                                        _ = sw/label "Press Escape or click outside to dismiss." sw/LabelDesc{ .class = sc/class_caption }
+                                sw/popover pop_btn.id @s.popover_open { .id = "pop_demo" }. fun ().
+                                    sc/col { .style = { .gap = 6.0 } }. fun ().
+                                        sw/label "Floating Popover" { .class = sc/class_heading }
+                                        sw/label "Press Escape or click outside to dismiss." { .class = sc/class_caption }
 
-                                _ = sw/label "Keyboard-Navigable Dropdown:" sw/LabelDesc{ .class = sc/class_caption }
-                                _ = sw/dropdown dropdown_opts[0 ..< 4] @s.dd_selected sw/DropdownDesc{ .id = "dd_backend" }
+                                sw/label "Keyboard-Navigable Dropdown:" { .class = sc/class_caption }
+                                sw/dropdown dropdown_opts[0 ..< 4] @s.dd_selected { .id = "dd_backend" }
 
-                            sc/col sc/BoxDesc{
+                            sc/col {
                                 .class = sc/class_card
                                 .sizing = sc/grow2 ()
-                                .style = sc/StylePatch{ .padding = sc/pad 16.0, .gap = 10.0 }
+                                .style = { .padding = sc/pad 16.0, .gap = 10.0 }
                             }. fun ().
-                                _ = sw/label "Hardware-Scissored ScrollView" sw/LabelDesc{ .class = sc/class_heading }
-                                _ = sw/scrollView sw/ScrollViewDesc{
+                                sw/label "Hardware-Scissored ScrollView" { .class = sc/class_heading }
+                                sw/scrollView {
                                     .id = "sv_showcase"
                                     .sizing = sc/grow2 ()
-                                    .style = sc/StylePatch{ .gap = 6.0 }
+                                    .style = { .gap = 6.0 }
                                 }. fun ().
                                     ri = local U32 0
                                     while ri < 24.
                                         sc/idScope (U64 ri). fun ().
-                                            sc/row sc/BoxDesc{
+                                            sc/row {
                                                 .class = sc/class_panel
                                                 .sizing = sc/growW ()
                                                 .justify = .space_between
-                                                .style = sc/StylePatch{ .padding = sc/padXY 12.0 8.0 }
+                                                .style = { .padding = sc/padXY 12.0 8.0 }
                                             }. fun ().
-                                                _ = sw/label "Scrollable Card Item" sw/LabelDesc{}
-                                                _ = sw/chip (if ri % 2 == 0. "Active" else "Idle") (ri % 2 == 0) sw/ChipDesc{}
+                                                sw/label "Scrollable Card Item" {}
+                                                sw/chip (if ri % 2 == 0. "Active" else "Idle") (ri % 2 == 0) {}
                                         ri <- ri + 1
 
                     ;; Modal dialog with backdrop & focus trap.
-                    _ = sw/modal @s.modal_open sw/ModalDesc{}. fun ().
-                        sc/col sc/BoxDesc{ .style = sc/StylePatch{ .gap = 12.0 } }. fun ().
-                            _ = sw/label "Slate Modal Dialog" sw/LabelDesc{ .class = sc/class_heading }
-                            _ = sw/label "Focus is trapped inside this modal. Press Escape or click Close." sw/LabelDesc{}
-                            sc/row sc/BoxDesc{ .justify = .end, .style = sc/StylePatch{ .gap = 8.0 } }. fun ().
-                                b_close = sw/button "Close Modal" sw/ButtonDesc{ .id = "btn_close_modal", .class = sc/class_button_primary }
+                    sw/modal @s.modal_open { .id = "showcase_modal" }. fun ().
+                        sc/col { .style = { .gap = 12.0 } }. fun ().
+                            sw/label "Slate Modal Dialog" { .class = sc/class_heading }
+                            sw/label "Focus is trapped inside this modal. Press Escape or click Close." {}
+                            sc/row { .justify = .end, .style = { .gap = 8.0 } }. fun ().
+                                b_close = sw/button "Close Modal" { .id = "btn_close_modal", .class = sc/class_button_primary }
                                 when b_close.clicked. s.modal_open <- false
 
                     ;; Footer status bar.
-                    sc/row sc/BoxDesc{
+                    sc/row {
                         .class = sc/class_panel
                         .sizing = sc/growW ()
                         .justify = .space_between
-                        .style = sc/StylePatch{ .padding = sc/padXY 12.0 6.0 }
+                        .style = { .padding = sc/padXY 12.0 6.0 }
                     }. fun ().
-                        _ = sw/label "Esc: Quit · Tab / Shift+Tab: Focus Navigation" sw/LabelDesc{ .class = sc/class_caption }
-                        _ = sw/label (if s.latin_font == st/FontId.default. "Font: Embedded 8x8" else "Font: TrueType Analytical Rasterizer") sw/LabelDesc{ .class = sc/class_caption }
+                        sw/label "Esc: Quit · Tab / Shift+Tab: Focus Navigation" { .class = sc/class_caption }
+                        sw/label (if s.latin_font == st/FontId.default. "Font: Embedded 8x8" else "Font: TrueType Analytical Rasterizer") { .class = sc/class_caption }
 
 private runShowcase = fun () -> () with [
     /mem/ReadWrite 'C

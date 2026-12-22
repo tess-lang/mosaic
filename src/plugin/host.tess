@@ -156,6 +156,9 @@ private EngineEventTracker = struct {
     .has_prev_viewport: Bool = false
     .prev_keys_down: array 256 U8 = [0] ** 256
     .prev_mouse_buttons: U8 = 0
+    .prev_mouse_x: F32 = -1.0
+    .prev_mouse_y: F32 = -1.0
+    .has_prev_mouse: Bool = false
 }
 
 private guestOutcomeCode = fun o: Reload/GuestReloadOutcome -> U32.
@@ -445,17 +448,33 @@ public PluginHost = newtype struct {
                 while ki < 256.
                     cur_down = (@inp.keys_down)[ki] != 0
                     cur_pressed = (@inp.keys_pressed)[ki] != 0
+                    cur_repeated = (@inp.keys_repeated)[ki] != 0
                     was_down = (@trk.prev_keys_down)[ki] != 0
                     released = was_down and not cur_down
-                    when cur_pressed or released.
+                    when cur_pressed or cur_repeated or released.
                         w.send evs.key Ev/KeyEvent{
                             .key = /instr/castWrap U16 ki
-                            .pressed = cur_pressed
+                            .pressed = cur_pressed or cur_repeated
+                            .repeat = cur_repeated and not cur_pressed
                             .down = cur_down
                             .released = released
                         }
                     (@trk.prev_keys_down)[ki] <- if cur_down. 1 else 0
                     ki <- ki + 1
+
+                cc = inp.charCount ()
+                ci = local U32 0
+                while ci < cc.
+                    cp = inp.charAt ci
+                    when cp != 0.
+                        w.send evs.char_input Ev/CharInputEvent{ .codepoint = cp }
+                    ci <- ci + 1
+
+                when not trk.has_prev_mouse or inp.mouse_x != trk.prev_mouse_x or inp.mouse_y != trk.prev_mouse_y.
+                    w.send evs.mouse_move Ev/MouseMoveEvent{ .x = inp.mouse_x, .y = inp.mouse_y }
+                    trk.prev_mouse_x <- inp.mouse_x
+                    trk.prev_mouse_y <- inp.mouse_y
+                    trk.has_prev_mouse <- true
 
                 cur_mb = inp.mouse_buttons
                 prev_mb = trk.prev_mouse_buttons

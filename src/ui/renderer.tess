@@ -171,9 +171,14 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
     loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8 -> st/FontId
         with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
             owned = local (OwnedFontBytes R).empty
-            unwind defer owned.deinit ()
-            owned.appendSlice ttf_bytes
-            self.owned_fonts.append owned
+            do
+                unwind defer owned.deinit ()
+                owned.appendSlice ttf_bytes
+                self.owned_fonts.append owned
+            unwind defer do
+                last = self.owned_fonts.len () - 1
+                (self.owned_fonts.getPtr last catch unreachable).deinit ()
+                self.owned_fonts.truncate last
             idx = self.owned_fonts.len () - 1
             stored_sl = (self.owned_fonts.getPtr idx catch unreachable).slice ()
             face = (sf/FontFace R).parse stored_sl 0 orelse /ctrl/fail 'InvalidFont "failed to parse TTF/OTF font"
@@ -248,9 +253,12 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         inst: ut/UiQuadInstance
         scissor: ~/gpu/types/Rect2D
         cap: USize
-    -> () with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+        dropped: ptr $Rd U32
+    -> () with [/mem/ReadWrite RS, /mem/ReadWrite Rd, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
         when scissor.extent[0] == 0 or scissor.extent[1] == 0. return
-        when self.staging.len () >= cap. return
+        when self.staging.len () >= cap.
+            dropped.* <- dropped.* + 1
+            return
         idx = /instr/castWrap U32 (self.staging.len ())
         self.staging.append inst
         blen = self.batches.len ()
@@ -357,31 +365,44 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         self.clip_stack.append full_clip
         cur_sc = local physicalScissor full_clip eff_sf target_extent
         glyph_quads = local U32 0
+        dropped_quads = local U32 0
 
-        ;; First pass resolves all glyphs into `atlas` so any atlas resize updates `atlas_img` before
-        ;; binding its handle into `UiQuadInstance` records.
-        ci = local USize 0
-        while ci < commands.len.
-            when commands[ci] is .glyph_run gr.
-                pen_x = local gr.origin[0]
-                start = USize gr.glyph_offset
-                end_i = /math/min (start + USize gr.glyph_count) shaped_glyphs.len
-                gi = local start
-                while gi < end_i.
-                    g = shaped_glyphs[gi]
-                    phys_x = (pen_x + g.x_offset) * eff_sf
-                    q4_x = /math/round (phys_x * 4.0)
-                    int_x = /math/floor (q4_x * 0.25)
-                    sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
-                    _ = self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin
-                    pen_x <- pen_x + g.x_advance
-                    gi <- gi + 1
-            ci <- ci + 1
+        ;; First pass resolves all glyphs into `atlas` (clearing and retrying once if full) so any
+        ;; atlas resize updates `atlas_img` before binding its handle into `UiQuadInstance` records.
+        retried_clear = local false
+        done_preraster = local false
+        while not done_preraster.
+            need_retry = local false
+            pci = local USize 0
+            while pci < commands.len.
+                when commands[pci] is .glyph_run gr.
+                    pen_x = local gr.origin[0]
+                    start = USize gr.glyph_offset
+                    end_i = /math/min (start + USize gr.glyph_count) shaped_glyphs.len
+                    gi = local start
+                    while gi < end_i.
+                        g = shaped_glyphs[gi]
+                        phys_x = (pen_x + g.x_offset) * eff_sf
+                        q4_x = /math/round (phys_x * 4.0)
+                        int_x = /math/floor (q4_x * 0.25)
+                        sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
+                        match self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin.
+                            val _ => ()
+                            null => when not retried_clear.
+                                (@self.atlas).clear ()
+                                retried_clear <- true
+                                need_retry <- true
+                                break
+                        pen_x <- pen_x + g.x_advance
+                        gi <- gi + 1
+                    when need_retry. break
+                pci <- pci + 1
+            when not need_retry. done_preraster <- true
 
         uploads = self.syncAtlasToGpu gpu cmd
         atlas_h = self.atlas_img.handle ()
 
-        ci <- 0
+        ci = local USize 0
         while ci < commands.len.
             match commands[ci].
                 .scissor_push clip_r => do
@@ -396,7 +417,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                     cur_sc <- physicalScissor top eff_sf target_extent
                 .rect rc => do
                     when rc.shadow_blur > 0.01 and rc.shadow_color[3] > 0.001.
-                        expand = rc.shadow_blur * 2.5
+                        expand = /math/max (rc.shadow_blur * 2.5) 2.0
                         sx = rc.bounds.x + rc.shadow_offset[0]
                         sy = rc.bounds.y + rc.shadow_offset[1]
                         sq = ut/UiQuadInstance{
@@ -408,7 +429,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                             .img = white_h
                             .samp = lin_samp
                         }
-                        self.pushQuad sq cur_sc cap
+                        self.pushQuad sq cur_sc cap @dropped_quads
 
                     bl = rc.border_widths[0]
                     bt = rc.border_widths[1]
@@ -428,7 +449,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                             .img = white_h
                             .samp = lin_samp
                         }
-                        self.pushQuad rq cur_sc cap
+                        self.pushQuad rq cur_sc cap @dropped_quads
 
                     when has_border and not uniform_border.
                         bc = ColorVec rc.border_color
@@ -439,7 +460,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                 .params = [0.0, 0.0, 0.0, ut/kind_rect]
                                 .img = white_h
                                 .samp = lin_samp
-                            } cur_sc cap
+                            } cur_sc cap @dropped_quads
                         when bt > 0.0.
                             self.pushQuad ut/UiQuadInstance{
                                 .rect = [rc.bounds.x, rc.bounds.y, rc.bounds.w, bt]
@@ -447,7 +468,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                 .params = [0.0, 0.0, 0.0, ut/kind_rect]
                                 .img = white_h
                                 .samp = lin_samp
-                            } cur_sc cap
+                            } cur_sc cap @dropped_quads
                         when br > 0.0.
                             self.pushQuad ut/UiQuadInstance{
                                 .rect = [rc.bounds.x + rc.bounds.w - br, rc.bounds.y, br, rc.bounds.h]
@@ -455,7 +476,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                 .params = [0.0, 0.0, 0.0, ut/kind_rect]
                                 .img = white_h
                                 .samp = lin_samp
-                            } cur_sc cap
+                            } cur_sc cap @dropped_quads
                         when bb > 0.0.
                             self.pushQuad ut/UiQuadInstance{
                                 .rect = [rc.bounds.x, rc.bounds.y + rc.bounds.h - bb, rc.bounds.w, bb]
@@ -463,7 +484,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                 .params = [0.0, 0.0, 0.0, ut/kind_rect]
                                 .img = white_h
                                 .samp = lin_samp
-                            } cur_sc cap
+                            } cur_sc cap @dropped_quads
                 .image im => do
                     im_h = if im.texture_id == 0. white_h else ImageHandle.fromIndex im.texture_id
                     iq = ut/UiQuadInstance{
@@ -475,14 +496,14 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                         .img = im_h
                         .samp = lin_samp
                     }
-                    self.pushQuad iq cur_sc cap
+                    self.pushQuad iq cur_sc cap @dropped_quads
                 .glyph_run gr => do
                     pen_x = local gr.origin[0]
                     base_y = gr.origin[1]
                     start = USize gr.glyph_offset
                     end_i = /math/min (start + USize gr.glyph_count) shaped_glyphs.len
                     col_v = ColorVec gr.color
-                    is_baked_default = gr.font_id == st/FontId.default
+                    is_baked = self.fonts.isBaked gr.font_id
                     gi = local start
                     while gi < end_i.
                         g = shaped_glyphs[gi]
@@ -496,7 +517,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                 qh = /refl/convert F32 rg.entry.rect.h * rg.px_scale
                                 ;; Snap 1:1 pixel-rasterized TTF coverage glyphs onto exact physical pixels
                                 ;; with nearest sampling to avoid bilinear double-blurring.
-                                snap_1to1 = not rg.entry.is_sdf and not is_baked_default
+                                snap_1to1 = not rg.entry.is_sdf and not is_baked
                                 qx = if snap_1to1.
                                     (int_x + /refl/convert F32 rg.entry.bearing_x) / eff_sf
                                 else
@@ -507,15 +528,19 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                     base_y - g.y_offset - /refl/convert F32 rg.entry.bearing_y * rg.px_scale
                                 gk = if rg.entry.is_sdf. ut/kind_sdf_glyph else ut/kind_alpha_glyph
                                 gsamp = if rg.entry.is_sdf. lin_samp else near_samp
+                                sdf_soft = if rg.entry.is_sdf.
+                                    /math/clamp (0.75 / /math/max (4.0 * rg.px_scale * eff_sf) 1.0) 0.02 0.25
+                                else
+                                    0.0
                                 gq = ut/UiQuadInstance{
                                     .rect = [qx, qy, qw, qh]
                                     .uv = rg.uv
                                     .fill = col_v
-                                    .params = [0.0, 0.0, 0.12, gk]
+                                    .params = [0.0, 0.0, sdf_soft, gk]
                                     .img = atlas_h
                                     .samp = gsamp
                                 }
-                                self.pushQuad gq cur_sc cap
+                                self.pushQuad gq cur_sc cap @dropped_quads
                                 glyph_quads <- glyph_quads + 1
                         pen_x <- pen_x + g.x_advance
                         gi <- gi + 1
@@ -538,6 +563,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
             .batch_count = /instr/castWrap U32 (self.batches.len ())
             .glyph_quads = glyph_quads
             .atlas_uploads = uploads
+            .dropped_quads = dropped_quads
         }
         self.last_stats <- stats
         stats
