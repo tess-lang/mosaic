@@ -42,12 +42,20 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
     .has_atlas_img: Bool = false
     ;;; Last uploaded `atlas.generation` to detect atlas resizes.
     .atlas_gpu_gen: U32 = 0
-    ;;; Clamp-to-edge linear sampler used for TTF glyphs and images.
+    ;;; Bindless `VK_FORMAT_R8G8B8A8_UNORM` GPU texture backing `color_atlas`.
+    .color_atlas_img: ~/gpu/image/Image = { .storage_index = 0, .generation = 0 }
+    ;;; `true` while `color_atlas_img` is live.
+    .has_color_atlas_img: Bool = false
+    ;;; Last uploaded `color_atlas.generation` to detect color atlas resizes.
+    .color_atlas_gpu_gen: U32 = 0
+    ;;; Clamp-to-edge linear sampler used for TTF glyphs, color glyphs, and images.
     .linear_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
     ;;; Clamp-to-edge nearest sampler used for crisp pixel bitmap fonts.
     .nearest_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
     ;;; CPU skyline `R8` glyph atlas with dirty-rect tracking.
     .atlas: sf/GlyphAtlas R = (sf/GlyphAtlas R){}
+    ;;; CPU skyline `RGBA8` color-glyph atlas with dirty-rect tracking.
+    .color_atlas: sf/GlyphAtlas R = (sf/GlyphAtlas R){}
     ;;; Embedded 8x8 ASCII bitmap default font storage (registered at `FontId.default`).
     .default_font: sf/DefaultFontStorage R = (sf/DefaultFontStorage R){}
     ;;; Owned `.ttf`/`.otf` font byte buffers kept alive for `fonts`.
@@ -88,6 +96,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         unwind defer out.deinit gpu
 
         out.atlas <- (sf/GlyphAtlas R).init 512 2048
+        out.color_atlas <- (sf/GlyphAtlas R).initRgba 256 2048
         out.default_font <- (sf/DefaultFontStorage R).build ()
         _ = out.fonts.registerBaked (out.default_font.asBakedFont ())
 
@@ -111,6 +120,14 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         out.atlas_gpu_gen <- out.atlas.generation
         init_cmd.syncImage aimg (out.atlas.pixelSlice ())
         _ = out.atlas.takeDirtyRect ()
+
+        ;; Create initial `VK_FORMAT_R8G8B8A8_UNORM` color-glyph atlas texture for `COLR`/`CBDT` glyphs.
+        caimg = gpu.createImageWith out.color_atlas.width out.color_atlas.height .r8g8b8a8_unorm atlas_usage ~/gpu/types/MemoryFlags.device_local
+        out.color_atlas_img <- caimg
+        out.has_color_atlas_img <- true
+        out.color_atlas_gpu_gen <- out.color_atlas.generation
+        init_cmd.syncImage caimg (out.color_atlas.pixelSlice ())
+        _ = out.color_atlas.takeDirtyRect ()
 
         lin_cfg = ~/gpu/sampler/SamplerConfig{
             .mag_filter = .linear
@@ -156,7 +173,11 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
             i <- i + 1
         self.owned_fonts.deinit ()
         self.default_font.deinit ()
+        self.color_atlas.deinit ()
         self.atlas.deinit ()
+        when self.has_color_atlas_img.
+            gpu.destroyImage self.color_atlas_img catch ()
+            self.has_color_atlas_img <- false
         when self.has_atlas_img.
             gpu.destroyImage self.atlas_img catch ()
             self.has_atlas_img <- false
@@ -167,8 +188,8 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         (@self.instances).deinit gpu catch ()
         (@self.hot_pipe).deinit gpu
 
-    ;;; Copy `ttf_bytes` into owned storage, parse the TrueType/OpenType face, and register it.
-    loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8 -> st/FontId
+    ;;; Copy `ttf_bytes` into owned storage, parse face `face_index` (supporting `.ttc` collections), and register it.
+    loadTtfBytesFace = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8, face_index: U32 -> st/FontId
         with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
             owned = local (OwnedFontBytes R).empty
             do
@@ -181,8 +202,32 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                 self.owned_fonts.truncate last
             idx = self.owned_fonts.len () - 1
             stored_sl = (self.owned_fonts.getPtr idx catch unreachable).slice ()
-            face = (sf/FontFace R).parse stored_sl 0 orelse /ctrl/fail 'InvalidFont "failed to parse TTF/OTF font"
+            face = (sf/FontFace R).parse stored_sl face_index orelse /ctrl/fail 'InvalidFont "failed to parse TTF/OTF font"
             self.fonts.registerTtf face
+
+    ;;; Copy `ttf_bytes` into owned storage, parse the TrueType/OpenType face, and register it.
+    loadTtfBytes = fun self: ptr $RS Self, ttf_bytes: ptr $Rb slice U8 -> st/FontId
+        with [/mem/ReadWrite RS, /mem/Read Rb, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.loadTtfBytesFace ttf_bytes 0
+
+    ;;; Parse and register a zero-copy `'Constant` embedded TrueType/OpenType face (`face_index` supports `.ttc`).
+    registerStaticTtf = fun self: ptr $RS Self, ttf_bytes: ptr 'Constant slice U8, face_index: U32 -> st/FontId
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            face = (sf/FontFace 'Constant).parse ttf_bytes face_index orelse /ctrl/fail 'InvalidFont "failed to parse static TTF/OTF font"
+            self.fonts.registerStaticTtf face
+
+    ;;; Read a `.ttf`/`.otf`/`.ttc` file from disk, parse `face_index`, and register it in `FontRegistry`.
+    loadTtfFileFace = fun self: ptr $RS Self, path: ptr $Rp slice U8, face_index: U32 -> st/FontId with [
+        /mem/ReadWrite RS
+        /mem/Read Rp
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /fs/FsRead R
+        /ctrl/Err
+    ].
+        raw = /fs/readFile R path
+        defer /mem/free raw
+        self.loadTtfBytesFace raw face_index
 
     ;;; Read a `.ttf`/`.otf` file from disk, parse it, and register it in `FontRegistry`.
     loadTtfFile = fun self: ptr $RS Self, path: ptr $Rp slice U8 -> st/FontId with [
@@ -193,24 +238,47 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         /fs/FsRead R
         /ctrl/Err
     ].
-        raw = /fs/readFile R path
-        defer /mem/free raw
-        self.loadTtfBytes raw
+        self.loadTtfFileFace path 0
 
-    ;;; Register Slate's bundled `IBM Plex Sans Regular` TrueType font (no host font install required).
+    ;;; Register Slate's bundled sans-serif Regular TrueType font (zero-copy `'Constant`).
     loadBundledSans = fun self: ptr $RS Self -> st/FontId
         with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
-            self.loadTtfBytes sf/bundled/sans_regular_ttf
+            self.registerStaticTtf sf/bundled/sans_regular_ttf 0
 
-    ;;; Register Slate's bundled `IBM Plex Sans Bold` TrueType font.
+    ;;; Register Slate's bundled sans-serif Bold TrueType font (zero-copy `'Constant`).
     loadBundledBold = fun self: ptr $RS Self -> st/FontId
         with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
-            self.loadTtfBytes sf/bundled/sans_bold_ttf
+            self.registerStaticTtf sf/bundled/sans_bold_ttf 0
 
-    ;;; Register Slate's bundled `IBM Plex Mono Regular` TrueType font.
+    ;;; Register Slate's bundled monospace Regular TrueType font (zero-copy `'Constant`).
     loadBundledMono = fun self: ptr $RS Self -> st/FontId
         with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
-            self.loadTtfBytes sf/bundled/mono_regular_ttf
+            self.registerStaticTtf sf/bundled/mono_regular_ttf 0
+
+    ;;; Append `fallback` to the global fallback chain.
+    addFallbackFont = fun self: ptr $RS Self, fallback: st/FontId -> ()
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.fonts.addGlobalFallback fallback
+
+    ;;; Append a per-primary fallback font link.
+    addFontFallback = fun self: ptr $RS Self, primary: st/FontId, fallback: st/FontId -> ()
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.fonts.addFallback primary fallback
+
+    ;;; Register a script-specific fallback font (for example `Script.arabic` or `Script.han`).
+    addScriptFallback = fun self: ptr $Rs Self, script: st/Script, fallback: st/FontId -> ()
+        with [/mem/ReadWrite Rs, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.fonts.addScriptFallback script fallback
+
+    ;;; Register a language-specific fallback font (for Han Unification tags like `JAN `, `ZHS `, `ZHT `).
+    addLanguageFallback = fun self: ptr $RS Self, language: st/OtTag, fallback: st/FontId -> ()
+        with [/mem/ReadWrite RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+            self.fonts.addLanguageFallback language fallback
+
+    ;;; Update fallback metadata (`is_emoji`, `language`) on a registered font.
+    setFontMeta = fun self: ptr $RS Self, font_id: st/FontId, meta: st/FontEntryMeta -> ()
+        with [/mem/ReadWrite RS, /mem/ReadWrite R].
+            self.fonts.setFontMeta font_id meta
 
     ;;; Discharge `effect TextShaper` against this renderer's `FontRegistry`.
     runTextShaper = fun
@@ -226,6 +294,10 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
     ;;; Return the bindless image descriptor index for the `R8_UNORM` glyph atlas texture.
     atlasHandle = fun self: ptr $RS Self -> ImageHandle with [/mem/Read RS].
         self.atlas_img.handle ()
+
+    ;;; Return the bindless image descriptor index for the `R8G8B8A8_UNORM` color-glyph atlas texture.
+    colorAtlasHandle = fun self: ptr $RS Self -> ImageHandle with [/mem/Read RS].
+        self.color_atlas_img.handle ()
 
     private physicalScissor = fun
         r: sc/Rect
@@ -321,6 +393,50 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         cmd.syncImageRegion self.atlas_img (self.dirty_buf.slice ()) [dirty.x, dirty.y] [dirty.w, dirty.h]
         1
 
+    private syncColorAtlasToGpu = fun
+        self: ptr $RS Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    -> U32 with [
+        /mem/ReadWrite RS
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite R
+        /mem/Alloc R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when self.color_atlas.generation != self.color_atlas_gpu_gen.
+            gpu.waitDeviceIdle ()
+            when self.has_color_atlas_img.
+                gpu.destroyImage self.color_atlas_img catch ()
+            atlas_usage = ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
+            self.color_atlas_img <- gpu.createImageWith self.color_atlas.width self.color_atlas.height .r8g8b8a8_unorm atlas_usage ~/gpu/types/MemoryFlags.device_local
+            self.has_color_atlas_img <- true
+            self.color_atlas_gpu_gen <- self.color_atlas.generation
+            _ = self.color_atlas.takeDirtyRect ()
+            cmd.syncImage self.color_atlas_img (self.color_atlas.pixelSlice ())
+            return 1
+
+        dirty = self.color_atlas.takeDirtyRect () orelse return 0
+        when dirty.w == 0 or dirty.h == 0. return 0
+
+        self.dirty_buf.clear ()
+        row_bytes = USize dirty.w * 4
+        self.dirty_buf.ensureCapacity (row_bytes * USize dirty.h)
+        src = self.color_atlas.pixelSlice ()
+        aw_bytes = USize self.color_atlas.width * 4
+        row = local USize 0
+        while row < USize dirty.h.
+            src_off = (USize dirty.y + row) * aw_bytes + USize dirty.x * 4
+            self.dirty_buf.appendSlice src[src_off ..< src_off + row_bytes]
+            row <- row + 1
+
+        cmd.syncImageRegion self.color_atlas_img (self.dirty_buf.slice ()) [dirty.x, dirty.y] [dirty.w, dirty.h]
+        1
+
     ;;; Lower `commands` + `shaped_glyphs`, upload newly rasterized glyphs (outside dynamic rendering),
     ;;; and write per-frame BDA quad and uniform ring buffers.
     uploadAndPrepare = fun
@@ -367,8 +483,8 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         glyph_quads = local U32 0
         dropped_quads = local U32 0
 
-        ;; First pass resolves all glyphs into `atlas` (clearing and retrying once if full) so any
-        ;; atlas resize updates `atlas_img` before binding its handle into `UiQuadInstance` records.
+        ;; First pass resolves all glyphs into `atlas` / `color_atlas` (clearing and retrying once if full)
+        ;; so any atlas resize updates image handles before binding them into `UiQuadInstance` records.
         retried_clear = local false
         done_preraster = local false
         while not done_preraster.
@@ -386,10 +502,11 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                         q4_x = /math/round (phys_x * 4.0)
                         int_x = /math/floor (q4_x * 0.25)
                         sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
-                        match self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin.
+                        match self.fonts.ensureGlyphInAtlasesSubpixel @self.atlas @self.color_atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin gr.color.
                             val _ => ()
                             null => when not retried_clear.
                                 (@self.atlas).clear ()
+                                (@self.color_atlas).clear ()
                                 retried_clear <- true
                                 need_retry <- true
                                 break
@@ -399,8 +516,9 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                 pci <- pci + 1
             when not need_retry. done_preraster <- true
 
-        uploads = self.syncAtlasToGpu gpu cmd
+        uploads = self.syncAtlasToGpu gpu cmd + self.syncColorAtlasToGpu gpu cmd
         atlas_h = self.atlas_img.handle ()
+        color_atlas_h = self.color_atlas_img.handle ()
 
         ci = local USize 0
         while ci < commands.len.
@@ -511,7 +629,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                         q4_x = /math/round (phys_x * 4.0)
                         int_x = /math/floor (q4_x * 0.25)
                         sub_bin = /instr/floatToIntSat U8 (q4_x - int_x * 4.0)
-                        when self.fonts.ensureGlyphInAtlasSubpixel @self.atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin is val rg.
+                        when self.fonts.ensureGlyphInAtlasesSubpixel @self.atlas @self.color_atlas gr.font_id g.glyph_id gr.font_size eff_sf sub_bin gr.color is val rg.
                             when rg.entry.rect.w > 0 and rg.entry.rect.h > 0.
                                 qw = /refl/convert F32 rg.entry.rect.w * rg.px_scale
                                 qh = /refl/convert F32 rg.entry.rect.h * rg.px_scale
@@ -526,8 +644,11 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                     (/math/round ((base_y - g.y_offset) * eff_sf) - /refl/convert F32 rg.entry.bearing_y) / eff_sf
                                 else
                                     base_y - g.y_offset - /refl/convert F32 rg.entry.bearing_y * rg.px_scale
-                                gk = if rg.entry.is_sdf. ut/kind_sdf_glyph else ut/kind_alpha_glyph
-                                gsamp = if rg.entry.is_sdf. lin_samp else near_samp
+                                gk = if rg.entry.is_color. ut/kind_color_glyph
+                                    else if rg.entry.is_sdf. ut/kind_sdf_glyph
+                                    else ut/kind_alpha_glyph
+                                gimg = if rg.entry.is_color. color_atlas_h else atlas_h
+                                gsamp = if rg.entry.is_sdf or rg.entry.is_color. lin_samp else near_samp
                                 sdf_soft = if rg.entry.is_sdf.
                                     /math/clamp (0.75 / /math/max (4.0 * rg.px_scale * eff_sf) 1.0) 0.02 0.25
                                 else
@@ -537,7 +658,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                                     .uv = rg.uv
                                     .fill = col_v
                                     .params = [0.0, 0.0, sdf_soft, gk]
-                                    .img = atlas_h
+                                    .img = gimg
                                     .samp = gsamp
                                 }
                                 self.pushQuad gq cur_sc cap @dropped_quads

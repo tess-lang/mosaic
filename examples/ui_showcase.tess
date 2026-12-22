@@ -13,6 +13,7 @@ mui = ~/ui
 sc = /slate/core
 st = /slate/text
 sw = /slate/widgets
+sfonts = /slate_fonts
 
 private tab_labels : array 3 (ptr 'Constant slice U8) = ["Overview", "BiDi & Inline", "Overlays & Scroll"]
 private dropdown_opts : array 4 (ptr 'Constant slice U8) = ["Vulkan 1.3 BDA", "Portable WebGPU", "Freestanding Native", "Wasm32 Sandbox"]
@@ -24,39 +25,17 @@ private ShowcaseState = struct {
     .active_tab: USize = 0
     .clicks: U32 = 0
     .link_clicks: U32 = 0
-    .checked: Bool = true
-    .toggled: Bool = true
+    .show_shadows: Bool = true
+    .show_border: Bool = true
     .radio_choice: U32 = 0
+    .chip_mask: U8 = 0b010101
     .slider_val: F32 = 0.62
     .dd_selected: USize = 0
     .popover_open: Bool = false
     .modal_open: Bool = false
     .latin_font: st/FontId = st/FontId.default
-    .arabic_font: st/FontId = st/FontId.default
-    .devanagari_font: st/FontId = st/FontId.default
     .last_stats: mui/UiRenderStats = mui/UiRenderStats{}
 }
-
-private tryLoadFirstFont = fun
-    ren: ptr $Rr (mui/MosaicUiRenderer 'C)
-    paths: ptr $Rp slice (ptr 'Constant slice U8)
--> opt st/FontId with [
-    /mem/ReadWrite Rr
-    /mem/Read Rp
-    /mem/ReadWrite 'C
-    /mem/Alloc 'C
-    /fs/FsRead 'C
-].
-    i = local USize 0
-    while i < paths.len.
-        p = paths[i]
-        loaded = do
-            val (ren.loadTtfFile p)
-        where
-            /ctrl/Err => fun _: /ctrl/Error -> opt st/FontId. null
-        when loaded is val fid. return fid
-        i <- i + 1
-    null
 
 private formatCount = fun
     prefix: ptr 'Constant slice U8
@@ -108,6 +87,17 @@ private buildShowcase = fun
     sheet = if s.dark_theme. sc/StyleSheetId.default else sc/StyleSheetId.light
     dir : sc/Direction = if s.rtl. .rtl else .ltr
     base_size : F32 = if s.latin_font == st/FontId.default. 14.0 else 15.0
+    card_shadow : opt sc/ShadowDesc = if s.show_shadows.
+        {
+            .color = sc/rgba 0.0 0.0 0.0 0.55
+            .offset = [0.0, 8.0]
+            .blur = 18.0
+        }
+    else
+        null
+    accent_color = if s.radio_choice == 1. sc/hex 0x34D399
+        else if s.radio_choice == 2. sc/hex 0xFBBF24
+        else sc/hex 0x38BDF8
     pri_buf = local [U8 0] ** 40
     pri_label = formatCount "Primary Action" s.clicks pri_buf[0 ..< 40]
     lnk_buf = local [U8 0] ** 40
@@ -130,11 +120,7 @@ private buildShowcase = fun
                         .style = {
                             .padding = sc/padXY 16.0 12.0
                             .gap = 12.0
-                            .shadow = {
-                                .color = sc/rgba 0.0 0.0 0.0 0.30
-                                .offset = [0.0, 4.0]
-                                .blur = 12.0
-                            }
+                            .shadow = card_shadow
                         }
                     }. fun ().
                         sc/row { .align_items = .center, .style = { .gap = 10.0 } }. fun ().
@@ -174,17 +160,21 @@ private buildShowcase = fun
                                     bd = sw/button "Reset" { .id = "btn_rst", .class = sc/class_button_danger }
                                     when bd.clicked.
                                         s.clicks <- 0
+                                        s.show_shadows <- true
+                                        s.show_border <- true
+                                        s.radio_choice <- 0
+                                        s.chip_mask <- 0b010101
                                         s.slider_val <- 0.5
                                     sw/button "Disabled" { .id = "btn_dis", .disabled = true }
 
                                 sc/row { .wrap = true, .style = { .gap = 16.0, .cross_gap = 8.0 }, .align_items = .center }. fun ().
-                                    sw/checkbox "Analytical SDF AA" @s.checked { .id = "chk_aa" }
-                                    sw/toggle "Incremental Atlas" @s.toggled { .id = "tog_atlas" }
+                                    sw/checkbox "Card drop shadows" @s.show_shadows { .id = "chk_shadows" }
+                                    sw/toggle "Accent border" @s.show_border { .id = "tog_border" }
 
                                 sc/row { .wrap = true, .style = { .gap = 14.0, .cross_gap = 8.0 } }. fun ().
-                                    sw/radio "Option A" @s.radio_choice 0 { .id = "rad_0" }
-                                    sw/radio "Option B" @s.radio_choice 1 { .id = "rad_1" }
-                                    sw/radio "Option C" @s.radio_choice 2 { .id = "rad_2" }
+                                    sw/radio "Sky" @s.radio_choice 0 { .id = "rad_0" }
+                                    sw/radio "Emerald" @s.radio_choice 1 { .id = "rad_1" }
+                                    sw/radio "Amber" @s.radio_choice 2 { .id = "rad_2" }
 
                                 sw/divider false
                                 sw/slider @s.slider_val {
@@ -219,7 +209,11 @@ private buildShowcase = fun
                                     ci = local USize 0
                                     while ci < 6.
                                         sc/idScope (U64 ci). fun ().
-                                            sw/chip chip_tags[ci] (ci % 2 == 0) {}
+                                            bit = U8 1 bshl /instr/castWrap U8 ci
+                                            sel = s.chip_mask band bit != 0
+                                            ch = sw/chip chip_tags[ci] sel {}
+                                            when ch.clicked.
+                                                s.chip_mask <- s.chip_mask bxor bit
                                         ci <- ci + 1
 
                                 sw/divider false
@@ -232,13 +226,9 @@ private buildShowcase = fun
                                     .justify = .center
                                     .style = {
                                         .corner_radii = sc/radiiAll 12.0
-                                        .border_widths = sc/borderAll 1.5
-                                        .border_color = sc/hex 0x38BDF8
-                                        .shadow = {
-                                            .color = sc/rgba 0.0 0.0 0.0 0.45
-                                            .offset = [0.0, 8.0]
-                                            .blur = 18.0
-                                        }
+                                        .border_widths = if s.show_border. sc/borderAll 1.5 else sc/border_zero
+                                        .border_color = accent_color
+                                        .shadow = card_shadow
                                     }
                                 }. fun ().
                                     sw/label "16:9 SDF Card" {}
@@ -272,11 +262,16 @@ private buildShowcase = fun
                                 sc/span "strikethrough" { .text_style = { .strikethrough = true } }
                                 sc/span " spans." {}
                                 sc/lineBreak ()
-                                sc/span "Arabic shaping: " {}
-                                sc/span "مرحبا بالعالم في سليت" { .text_style = { .font_id = s.arabic_font, .font_size = 18.0 } }
+                                sc/span "Automatic fallback (Arabic, Hebrew, Devanagari, Thai): " {}
+                                sc/span "مرحبا بالعالم · שלום · नमस्ते दुनिया · สวัสดี" { .text_style = { .font_size = 18.0 } }
                                 sc/lineBreak ()
-                                sc/span "Devanagari shaping: " {}
-                                sc/span "नमस्ते दुनिया" { .text_style = { .font_id = s.devanagari_font, .font_size = 18.0 } }
+                                sc/span "Han Unification (JP vs SC): " {}
+                                sc/span "直 骨 海 (ja)" { .text_style = { .language = sc/otLanguageFromBcp47 "ja", .font_size = 18.0 } }
+                                sc/span "  /  " {}
+                                sc/span "直 骨 海 (zh-Hans)" { .text_style = { .language = sc/otLanguageFromBcp47 "zh-Hans", .font_size = 18.0 } }
+                                sc/lineBreak ()
+                                sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: " {}
+                                sc/span "\u{1F680} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{1F1FA}\u{1F1F8} \u{1F44B}\u{1F3FD}" { .text_style = { .font_size = 20.0 } }
                     else
                         ;; Tab 2: Floating overlays (tooltip, popover, dropdown, modal) + hardware-scissored scrollView.
                         _ = sc/row {
@@ -323,7 +318,11 @@ private buildShowcase = fun
                                                 .style = { .padding = sc/padXY 12.0 8.0 }
                                             }. fun ().
                                                 sw/label "Scrollable Card Item" {}
-                                                sw/chip (if ri % 2 == 0. "Active" else "Idle") (ri % 2 == 0) {}
+                                                sc/inlineBox {
+                                                    .class = if ri % 2 == 0. sc/class_badge_ok else sc/class_badge
+                                                    .style = { .padding = sc/padXY 8.0 2.0 }
+                                                }. fun ().
+                                                    sc/text (if ri % 2 == 0. "Active" else "Idle") {}
                                         ri <- ri + 1
 
                     ;; Modal dialog with backdrop & focus trap.
@@ -387,21 +386,10 @@ private runShowcase = fun () -> () with [
     gpu.waitDeviceIdle ()
 
     state = local ShowcaseState{}
-    ;; Load Slate's bundled IBM Plex Sans font unconditionally (zero host font dependency),
-    ;; with optional system fonts for Arabic and Devanagari BiDi showcase tabs.
+    ;; Load Slate's bundled Noto Sans primary font plus the zero-copy Noto Global Pack
+    ;; (18 script/symbol fonts, 5 Pan-CJK regional faces, and Noto Color Emoji).
     state.latin_font <- renderer.loadBundledSans ()
-    arabic_paths = local (array 3 (ptr 'Constant slice U8)) [
-        "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf"
-        "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf"
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-    ]
-    dev_paths = local (array 3 (ptr 'Constant slice U8)) [
-        "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf"
-        "/usr/share/fonts/truetype/lohit-devanagari/Lohit-Devanagari.ttf"
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf"
-    ]
-    state.arabic_font <- tryLoadFirstFont @renderer arabic_paths[0 ..< 3] orelse state.latin_font
-    state.devanagari_font <- tryLoadFirstFont @renderer dev_paths[0 ..< 3] orelse state.latin_font
+    _ = sfonts/registerFullPack @renderer.fonts
 
     ui_ctx = local (sc/UiContext 'C).init ()
     defer ui_ctx.deinit ()
