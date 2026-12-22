@@ -456,7 +456,7 @@ public VulkanGfxBackend = newtype struct {
 ;;; Discharge Layer 2 `/grout/gfx/GroutGfx` directly against a live Vulkan 1.3 `VulkanGfxBackend`.
 public runGroutGfx = fun
     bk: ptr 'C VulkanGfxBackend
-    body: fun () -> $Out with [Gfx/GroutGfx, ...$Rest]
+    body: fun -> $Out with [Gfx/GroutGfx, ...$Rest]
 -> Out with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
@@ -722,7 +722,7 @@ public runGroutGfx = fun
 ;;; so Wasm `GuestReloader` inline shader changes hot-swap real Vulkan 1.3 pipelines atomically.
 public runVulkanShaderSwapper = fun
     bk: ptr 'C VulkanGfxBackend
-    body: fun () -> $Out with [Reload/ShaderPipelineSwapper 'C, ...$Rest]
+    body: fun -> $Out with [Reload/ShaderPipelineSwapper 'C, ...$Rest]
 -> Out with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C

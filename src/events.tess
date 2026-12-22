@@ -190,7 +190,7 @@ public EngineEvents = struct {
 }
 
 ;;; Idempotently register or look up all built-in Mosaic `EngineEvents` through `GroutEcs`.
-public register = fun () -> EngineEvents with [GroutEcs, /ctrl/Err].
+public register = fun -> EngineEvents with [GroutEcs, /ctrl/Err].
     EngineEvents{
         .frame_begin = Ecs/sdkRegisterEvent FrameBeginEvent "mosaic.event.FrameBegin"
         .frame_end = Ecs/sdkRegisterEvent FrameEndEvent "mosaic.event.FrameEnd"

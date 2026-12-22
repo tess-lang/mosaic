@@ -77,7 +77,7 @@ public Instance = newtype struct {
         defer scratch.deinit ()
 
         max_exts = /math/max (extra_extensions.len + 1) (USize 1)
-        ext_sl = scratch.run. fun (). /mem/allocZeroed 'C /c/CStr max_exts
+        ext_sl = scratch.run fun. /mem/allocZeroed 'C /c/CStr max_exts
         ext_count = local USize 0
 
         i = local USize 0

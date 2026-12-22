@@ -38,7 +38,7 @@ RenderPassCtx = struct {
 overlay_ticks = shared U32 0
 
 public tess_host_mod_abi_version = external "c"/"tess_host_mod_abi_version"
-    fun () -> U32. 1
+    fun -> U32. 1
 
 public tess_host_mod_on_load = external "c"/"tess_host_mod_on_load"
     fun _shell: opt ptr 'C Opaque -> I32 with [/mem/ReadWrite 'Shared].

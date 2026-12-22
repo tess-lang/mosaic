@@ -3,12 +3,12 @@
 
 KW = /grout/window
 
-test glfw_init_and_vulkan_extensions = fun () -> () with [
+test glfw_init_and_vulkan_extensions = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /thread/onMainThread. fun ().
+    /thread/onMainThread fun.
         v = KW/GlfwRuntime.version ()
         /ctrl/assert 'AssertionFailed (v.major == 3 and v.minor == 4). "expected vendored GLFW 3.4.x"
 
@@ -29,7 +29,7 @@ test glfw_init_and_vulkan_extensions = fun () -> () with [
             i <- i + 1
         /ctrl/assert 'AssertionFailed found_surface. "VK_KHR_surface missing from GLFW required instance extensions"
 
-test api_config_and_composite_alpha = fun () -> () with [/ctrl/Err].
+test api_config_and_composite_alpha = fun -> () with [/ctrl/Err].
     cfg = /mosaic/api/default_config
     /ctrl/assert 'AssertionFailed cfg.validation. "Config.validation should default to true"
     /ctrl/assert 'AssertionFailed (not cfg.render_doc_compat). "Config.render_doc_compat should default to false"

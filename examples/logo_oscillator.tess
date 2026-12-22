@@ -43,7 +43,7 @@ osc_shader = shader [/attr/target .spirv64].
     fs_aa = shared 'Input [/attr/location 4] F32
     out_color = shared 'Output [/attr/location 0] (vec 4 F32)
 
-    public vert = fun () -> () with [
+    public vert = fun -> () with [
         /attr/stage .vertex
         /mem/Read 'PushConstant
         /mem/Read 'Device
@@ -76,7 +76,7 @@ osc_shader = shader [/attr/target .spirv64].
         min_half = if q.half_size[0] < q.half_size[1]. q.half_size[0] else q.half_size[1]
         vs_aa <- if min_half > 0.0001. u.px_scale / min_half else 0.02
 
-    public frag = fun () -> () with [
+    public frag = fun -> () with [
         /attr/stage .fragment
         /mem/Read 'Input
         /mem/Write 'Output
@@ -193,7 +193,7 @@ public populateLogoQuads = fun out: ptr $R slice OscQuad, mirror: F32 -> () with
         .fill = fill_col
     }
 
-runOscillator = fun () -> () with [
+runOscillator = fun -> () with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
     /fs/FsRead 'C
@@ -286,10 +286,10 @@ runOscillator = fun () -> () with [
         }
         u_ptr = uni_ring.devicePtr fid
 
-        mw.withFrame fid cmd. fun tgt.
-            cmd.withRendering tgt.target clear_col. fun ().
+        mw.withFrame fid cmd fun tgt.
+            cmd.withRendering tgt.target clear_col fun.
                 cmd.setViewportAndScissor tgt.extent
-                cmd.withPipeline (@hot_pipe.active). fun bound.
+                cmd.withPipeline (@hot_pipe.active) fun bound.
                     bound.pushConstants PushConstants{
                         .quads = q_ptr
                         .uniforms = u_ptr
@@ -302,12 +302,12 @@ runOscillator = fun () -> () with [
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during logo oscillator run"
 
-public main = fun () -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
     do
-        /thread/onMainThread. fun ().
-            /c/c_allocator.run. fun ().
-                /time/host_clock.run. fun ().
-                    (/fs/hostFsRead 'C).run. fun ().
+        /thread/onMainThread fun.
+            /c/c_allocator.run fun.
+                /time/host_clock.run fun.
+                    (/fs/hostFsRead 'C).run fun.
                         runOscillator ()
         0
     where

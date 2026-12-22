@@ -6,9 +6,9 @@ public Health = newtype struct {
     .extra: I32 = 0
 }
 
-public mod_declare = fun () -> (). ()
-public mod_wire = fun () -> (). ()
-public mod_ready = fun () -> (). ()
+public mod_declare = fun -> (). ()
+public mod_wire = fun -> (). ()
+public mod_ready = fun -> (). ()
 
 public probe_health = fun h: Health -> I64.
     h.hp + h.max_hp + I64 h.extra

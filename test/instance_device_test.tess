@@ -1,6 +1,6 @@
 ;;; Vulkan Instance (validation + debug messenger + device selection) and Logical Device tests.
 
-test device_type_priority_ranking = fun () -> () with [/ctrl/Err].
+test device_type_priority_ranking = fun -> () with [/ctrl/Err].
     r_disc = /mosaic/gpu/inst/deviceTypeRank /mosaic/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
     r_intg = /mosaic/gpu/inst/deviceTypeRank /mosaic/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
     r_virt = /mosaic/gpu/inst/deviceTypeRank /mosaic/ffi/vk/VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU
@@ -11,12 +11,12 @@ test device_type_priority_ranking = fun () -> () with [/ctrl/Err].
     /testing/expect. r_virt < r_cpu
     /testing/expect. r_cpu < r_oth
 
-test instance_init_without_validation = fun () -> () with [
+test instance_init_without_validation = fun -> () with [
     /ctrl/Err
     /mem/ReadWrite 'C
     /host/Interop
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         empty_exts = local [null : /c/CStr]
         ext_sl = empty_exts[0 ..< 0]
         inst = local /mosaic/gpu/inst/Instance.init false "mosaic_test_no_val" /mosaic/api/engine_version ext_sl
@@ -26,12 +26,12 @@ test instance_init_without_validation = fun () -> () with [
         /testing/expect. not inst.validation_enabled
         /testing/expectEqual (U32 0) (inst.validationErrors ())
 
-test instance_and_headless_device_with_validation = fun () -> () with [
+test instance_and_headless_device_with_validation = fun -> () with [
     /ctrl/Err
     /mem/ReadWrite 'C
     /host/Interop
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         empty_exts = local [null : /c/CStr]
         ext_sl = empty_exts[0 ..< 0]
         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_test_device" /mosaic/api/engine_version ext_sl

@@ -69,7 +69,7 @@ private onNativePreBoostDamage = fun
     ev.amount <- ev.amount + 5
     .continue
 
-test dual_target_native_and_wasm_parity = fun () -> ()
+test dual_target_native_and_wasm_parity = fun -> ()
     with [
         /mem/ReadWrite 'Shared
         /mem/ReadWrite 'C
@@ -77,8 +77,8 @@ test dual_target_native_and_wasm_parity = fun () -> ()
         /host/Interop
         /ctrl/Err
     ].
-        /c/c_allocator.run. fun ().
-            (/fs/hostFsRead 'C).run. fun ().
+        /c/c_allocator.run fun.
+            (/fs/hostFsRead 'C).run fun.
                 ;; Run `sim_plugin.tess` natively via `NativeRunner`
                 nat_w = /mem/create 'C World
                 defer /mem/destroy nat_w
@@ -93,15 +93,15 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                 nat_runner.attachTime nat_time
 
                 Ecs/resetSdkHandlers ()
-                nat_handles = nat_runner.runWorld. fun ().
-                    nat_runner.runEvents. fun ().
+                nat_handles = nat_runner.runWorld fun.
+                    nat_runner.runEvents fun.
                         Sim/onInit ()
 
                 ti = local U32 0
                 while ti < 2.
-                    nat_runner.runWorld. fun ().
-                        nat_runner.runEvents. fun ().
-                            nat_runner.runTime. fun ().
+                    nat_runner.runWorld fun.
+                        nat_runner.runEvents fun.
+                            nat_runner.runTime fun.
                                 Sim/onTickV1 nat_handles
                     ti <- ti + 1
 
@@ -138,7 +138,7 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                 nat_hero_pos = local Position [0.0, 0.0]
                 nat_hero_hp = local I32 -1
                 nat_att_hp = local I32 -1
-                nat_w.query1 nat_handles.hp_c. fun ents, hps.
+                nat_w.query1 nat_handles.hp_c fun ents, hps.
                     i = local USize 0
                     while i < ents.len.
                         e = ents[i]
@@ -152,7 +152,7 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                 w_hero_pos = local Position [0.0, 0.0]
                 w_hero_hp = local I32 -1
                 w_att_hp = local I32 -1
-                ww.query1 w_hp_c. fun ents, hps.
+                ww.query1 w_hp_c fun ents, hps.
                     i = local USize 0
                     while i < ents.len.
                         e = ents[i]
@@ -176,14 +176,14 @@ test dual_target_native_and_wasm_parity = fun () -> ()
                 unloaded = host.unloadMod "mosaic.sim" false
                 /testing/expectEqual (USize 1) unloaded
 
-test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
+test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             v1_wasm = local (/mem/ArrayList 'C U8).empty
             defer v1_wasm.deinit ()
             v2_wasm = local (/mem/ArrayList 'C U8).empty
             defer v2_wasm.deinit ()
-            (/fs/hostFsRead 'C).run. fun ().
+            (/fs/hostFsRead 'C).run fun.
                 b1 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
                 defer /mem/free b1
                 v1_wasm.appendSlice b1
@@ -196,8 +196,8 @@ test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
             mfs.putFile "sim.tess" "v1" 1000
             clk = local /time/StepClock.init 1_000_000_000 0
 
-            (@clk).run. fun ().
-                (@mfs).runRead. fun ().
+            (@clk).run fun.
+                (@mfs).runRead fun.
                     host = local PluginHost.init ()
                     defer (host.deinit () catch ())
                     rel = host.initReloader Reload/GuestReloaderConfig{
@@ -232,8 +232,8 @@ test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
                         evs.deinit ()
 
                     n_rel = do
-                        Reload/runNoopMigrationHook 'C. fun ().
-                            Reload/runNoopShaderSwapper 'C. fun ().
+                        Reload/runNoopMigrationHook 'C fun.
+                            Reload/runNoopShaderSwapper 'C fun.
                                 host.pollHotReloads @evs
                     where
                         (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
@@ -255,7 +255,7 @@ test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
 
                     hero_pos = local Position [0.0, 0.0]
                     hero_hp = local I32 -1
-                    ww.query2 pos_c hp_c. fun _es, ps, hps.
+                    ww.query2 pos_c hp_c fun _es, ps, hps.
                         when ps.len > 0.
                             hero_pos <- ps[0]
                             hero_hp <- hps[0].hp
@@ -265,16 +265,16 @@ test wasm_hot_reload_preserves_ecs_and_rebinds_handlers = fun () -> ()
                     expectApprox 1.5 (Vec2 hero_pos)[1]
                     /testing/expectEqual (I32 92) hero_hp
 
-test abi_break_rollback_and_capability_gating = fun () -> ()
+test abi_break_rollback_and_capability_gating = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             v1_wasm = local (/mem/ArrayList 'C U8).empty
             defer v1_wasm.deinit ()
             bad_abi_wasm = local (/mem/ArrayList 'C U8).empty
             defer bad_abi_wasm.deinit ()
             unauth_wasm = local (/mem/ArrayList 'C U8).empty
             defer unauth_wasm.deinit ()
-            (/fs/hostFsRead 'C).run. fun ().
+            (/fs/hostFsRead 'C).run fun.
                 b1 = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
                 defer /mem/free b1
                 v1_wasm.appendSlice b1
@@ -290,8 +290,8 @@ test abi_break_rollback_and_capability_gating = fun () -> ()
             mfs.putFile "sim.tess" "v1" 1000
             clk = local /time/StepClock.init 1_000_000_000 0
 
-            (@clk).run. fun ().
-                (@mfs).runRead. fun ().
+            (@clk).run fun.
+                (@mfs).runRead fun.
                     host = local PluginHost.init ()
                     defer (host.deinit () catch ())
                     rel = host.initReloader Reload/GuestReloaderConfig{
@@ -309,8 +309,8 @@ test abi_break_rollback_and_capability_gating = fun () -> ()
 
                     ;; Attempt reload with layout-breaking Health struct -> denied by ABI reload check and keeps v1 alive
                     ev_bad = local do
-                        Reload/runNoopMigrationHook 'C. fun ().
-                            Reload/runNoopShaderSwapper 'C. fun ().
+                        Reload/runNoopMigrationHook 'C fun.
+                            Reload/runNoopShaderSwapper 'C fun.
                                 host.reloadModNow "mosaic.sim"
                     where
                         (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do
@@ -337,10 +337,10 @@ test abi_break_rollback_and_capability_gating = fun () -> ()
                             cap_denied <- true
                     /testing/expect cap_denied
 
-test mixed_native_wasm_priority_hook_chains_and_ecs_growth = fun () -> ()
+test mixed_native_wasm_priority_hook_chains_and_ecs_growth = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
-            (/fs/hostFsRead 'C).run. fun ().
+        /c/c_allocator.run fun.
+            (/fs/hostFsRead 'C).run fun.
                 v1_wasm = readPluginAsset "mosaic/tess-out/plugins/sim_plugin_v1.wasm" "tess-out/plugins/sim_plugin_v1.wasm"
                 defer /mem/free v1_wasm
                 bm_wasm = readPluginAsset "mosaic/tess-out/plugins/sandbox_behavior_mod.wasm" "tess-out/plugins/sandbox_behavior_mod.wasm"
@@ -381,7 +381,7 @@ test mixed_native_wasm_priority_hook_chains_and_ecs_growth = fun () -> ()
 
                 hero_hp = local I32 -1
                 moved_ok = local U32 0
-                ww.query2 pos_c vel_c. fun ents, ps, _vs.
+                ww.query2 pos_c vel_c fun ents, ps, _vs.
                     j = local USize 0
                     while j < ents.len.
                         e = ents[j]
@@ -434,7 +434,7 @@ private bgCall = fun
     results: ptr 'C slice GenBind/WasmVal
     exn_out: ptr 'C slice GenBind/WasmVal
 -> GenBind/WasmCallOut with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         bc = bgFromCtx ctx_p
         a_arr = local [WRT/WasmVal{}] ** 16
         r_arr = local [WRT/WasmVal{}] ** 16
@@ -512,10 +512,10 @@ private bgTagEq = fun ctx_p: ptr 'C Opaque, a: U32, b: U32 -> Bool with [
     bc = bgFromCtx ctx_p
     bc.rt.tagEq a b
 
-test tess_bindgen_generated_glue_roundtrip = fun () -> ()
+test tess_bindgen_generated_glue_roundtrip = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
-            (/fs/hostFsRead 'C).run. fun ().
+        /c/c_allocator.run fun.
+            (/fs/hostFsRead 'C).run fun.
                 guest_wasm = readPluginAsset "mosaic/tess-out/plugins/bindgen_abi_guest.wasm" "tess-out/plugins/bindgen_abi_guest.wasm"
                 defer /mem/free guest_wasm
 
@@ -600,9 +600,9 @@ test tess_bindgen_generated_glue_roundtrip = fun () -> ()
                             caught_exn <- true
                 /testing/expect caught_exn
 
-test engine_events_and_queued_channels = fun () -> ()
+test engine_events_and_queued_channels = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             host = local PluginHost.init ()
             defer (host.deinit () catch ())
 
@@ -628,7 +628,7 @@ test engine_events_and_queued_channels = fun () -> ()
 
             fb_cnt = local U32 0
             fb_vp_w = local U32 0
-            _ = host.readEvents evs.frame_begin @fb_cur. fun fb.
+            _ = host.readEvents evs.frame_begin @fb_cur fun fb.
                 fb_cnt <- fb_cnt + 1
                 fb_vp_w <- fb.viewport_w
             /testing/expectEqual (U32 1) fb_cnt
@@ -636,31 +636,31 @@ test engine_events_and_queued_channels = fun () -> ()
 
             fe_quads = local U32 0
             fe_bytes = local U64 0
-            _ = host.readEvents evs.frame_end @fe_cur. fun fe.
+            _ = host.readEvents evs.frame_end @fe_cur fun fe.
                 fe_quads <- fe.drawn_quads
                 fe_bytes <- fe.alloc_used_bytes
             /testing/expectEqual (U32 42) fe_quads
             /testing/expectEqual (U64 8192) fe_bytes
 
             rs_cnt0 = local U32 0
-            _ = host.readEvents evs.window_resize @rs_cur. fun _r.
+            _ = host.readEvents evs.window_resize @rs_cur fun _r.
                 rs_cnt0 <- rs_cnt0 + 1
             /testing/expectEqual (U32 0) rs_cnt0
 
             key_pressed_seen = local false
-            _ = host.readEvents evs.key @key_cur. fun ke.
+            _ = host.readEvents evs.key @key_cur fun ke.
                 when ke.key == /grout/window/key_w, ke.pressed, ke.down, not ke.released.
                     key_pressed_seen <- true
             /testing/expect key_pressed_seen
 
             mb_pressed_seen = local false
-            _ = host.readEvents evs.mouse_button @mb_cur. fun me.
+            _ = host.readEvents evs.mouse_button @mb_cur fun me.
                 when me.button == /grout/window/mouse_left, me.pressed, not me.released.
                     mb_pressed_seen <- true
             /testing/expect mb_pressed_seen
 
             sc_y = local F32 0.0
-            _ = host.readEvents evs.mouse_scroll @sc_cur. fun se.
+            _ = host.readEvents evs.mouse_scroll @sc_cur fun se.
                 sc_y <- se.scroll_y
             expectApprox 2.0 sc_y
 
@@ -673,20 +673,20 @@ test engine_events_and_queued_channels = fun () -> ()
 
             rs_w = local U32 0
             rs_prev_w = local U32 0
-            _ = host.readEvents evs.window_resize @rs_cur. fun r.
+            _ = host.readEvents evs.window_resize @rs_cur fun r.
                 rs_w <- r.width
                 rs_prev_w <- r.prev_width
             /testing/expectEqual (U32 1280) rs_w
             /testing/expectEqual (U32 800) rs_prev_w
 
             key_rel_seen = local false
-            _ = host.readEvents evs.key @key_cur. fun ke.
+            _ = host.readEvents evs.key @key_cur fun ke.
                 when ke.key == /grout/window/key_w, ke.released, not ke.pressed, not ke.down.
                     key_rel_seen <- true
             /testing/expect key_rel_seen
 
             mb_rel_seen = local false
-            _ = host.readEvents evs.mouse_button @mb_cur. fun me.
+            _ = host.readEvents evs.mouse_button @mb_cur fun me.
                 when me.button == /grout/window/mouse_left, me.released, not me.pressed.
                     mb_rel_seen <- true
             /testing/expect mb_rel_seen

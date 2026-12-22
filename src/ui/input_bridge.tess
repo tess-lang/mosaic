@@ -36,7 +36,7 @@ public UiInputBridge = newtype struct {
     .resize_cursor: Ecs/EventCursor = Ecs/EventCursor.zero
 } with
     ;;; Create a new `UiInputBridge` with default desktop scroll scaling.
-    init = fun () -> Self. Self{}
+    init = fun -> Self. Self{}
 
     ;;; Populate `out` directly from a polled `/grout/window/WindowState` and `/grout/window/InputState`.
     feedFromInputState = fun
@@ -132,12 +132,12 @@ public UiInputBridge = newtype struct {
         out.scale_factor <- if scale_factor > 0.0. scale_factor else 1.0
 
         ;; Apply any queued viewport resize events.
-        _ = world.readEvents events.window_resize @self.resize_cursor. fun ev.
+        _ = world.readEvents events.window_resize @self.resize_cursor fun ev.
             when ev.width > 0. out.viewport_w <- /refl/convert F32 ev.width
             when ev.height > 0. out.viewport_h <- /refl/convert F32 ev.height
 
         ;; Apply queued keyboard transitions (preserving OS repeat flags).
-        _ = world.readEvents events.key @self.key_cursor. fun ev.
+        _ = world.readEvents events.key @self.key_cursor fun ev.
             when ev.key == KW/key_shift.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_shift else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_shift)
             when ev.key == KW/key_ctrl.
@@ -150,22 +150,22 @@ public UiInputBridge = newtype struct {
                 out.pushKey ev.key true ev.repeat out.modifiers
 
         ;; Apply queued typed UTF-32 characters.
-        _ = world.readEvents events.char_input @self.char_cursor. fun ev.
+        _ = world.readEvents events.char_input @self.char_cursor fun ev.
             when ev.codepoint != 0.
                 out.pushChar ev.codepoint
 
         ;; Apply queued pointer motion updates.
-        _ = world.readEvents events.mouse_move @self.mouse_move_cursor. fun ev.
+        _ = world.readEvents events.mouse_move @self.mouse_move_cursor fun ev.
             out.setPointer ev.x ev.y
 
         ;; Apply queued mouse button transitions.
-        _ = world.readEvents events.mouse_button @self.mouse_btn_cursor. fun ev.
+        _ = world.readEvents events.mouse_button @self.mouse_btn_cursor fun ev.
             out.setPointer ev.x ev.y
             when ev.pressed. out.pressMouse ev.button
             when ev.released. out.releaseMouse ev.button
 
         ;; Accumulate queued mouse scroll deltas.
-        _ = world.readEvents events.mouse_scroll @self.scroll_cursor. fun ev.
+        _ = world.readEvents events.mouse_scroll @self.scroll_cursor fun ev.
             out.setPointer ev.x ev.y
             out.scroll_dx <- out.scroll_dx + ev.scroll_x * self.scroll_scale
             out.scroll_dy <- out.scroll_dy + ev.scroll_y * self.scroll_scale

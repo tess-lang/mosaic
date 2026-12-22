@@ -24,7 +24,7 @@ public render2d_shader = shader [/attr/target .spirv64].
     global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
     global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
 
-    public vert = fun () -> () with [
+    public vert = fun -> () with [
         /attr/stage .vertex
         /mem/Read 'PushConstant
         /mem/Read 'Device
@@ -63,7 +63,7 @@ public render2d_shader = shader [/attr/target .spirv64].
         vs_img <- inst.img.index ()
         vs_samp <- inst.samp.index ()
 
-    public frag = fun () -> () with [
+    public frag = fun -> () with [
         /attr/stage .fragment
         /mem/Read 'Input
         /mem/Read 'UniformConstant

@@ -42,7 +42,7 @@ min_shader = shader [/attr/target .spirv64].
     global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
     global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
 
-    public vert = fun () -> () with [
+    public vert = fun -> () with [
         /attr/stage .vertex
         /mem/Read 'PushConstant
         /mem/Read 'Device
@@ -61,7 +61,7 @@ min_shader = shader [/attr/target .spirv64].
         vs_img <- v.img.index ()
         vs_samp <- v.samp.index ()
 
-    public frag = fun () -> () with [
+    public frag = fun -> () with [
         /attr/stage .fragment
         /mem/Read 'Input
         /mem/Read 'UniformConstant
@@ -74,7 +74,7 @@ min_shader = shader [/attr/target .spirv64].
         a = tex[3]
         out_color <- /math/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
 
-runDemo = fun () -> () with [
+runDemo = fun -> () with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
     /fs/FsRead 'C
@@ -194,10 +194,10 @@ runDemo = fun () -> () with [
         }
         dyn_ptr = dyn_ring.devicePtr fid
 
-        mw.withFrame fid cmd. fun tgt.
-            cmd.withRendering tgt.target clear_col. fun ().
+        mw.withFrame fid cmd fun tgt.
+            cmd.withRendering tgt.target clear_col fun.
                 cmd.setViewportAndScissor tgt.extent
-                cmd.withPipeline (@hot_pipe.active). fun bound.
+                cmd.withPipeline (@hot_pipe.active) fun bound.
                     bound.pushConstants {
                         .vbo = vbo_ptr
                         .dyn_data = dyn_ptr
@@ -210,12 +210,12 @@ runDemo = fun () -> () with [
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during demo run"
 
-public main = fun () -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
     do
-        /thread/onMainThread. fun ().
-            /c/c_allocator.run. fun ().
-                /time/host_clock.run. fun ().
-                    (/fs/hostFsRead 'C).run. fun ().
+        /thread/onMainThread fun.
+            /c/c_allocator.run fun.
+                /time/host_clock.run fun.
+                    (/fs/hostFsRead 'C).run fun.
                         runDemo ()
         0
     where

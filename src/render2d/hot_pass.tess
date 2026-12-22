@@ -51,7 +51,7 @@ private hostSubmitOverlayQuad = fun
 -> () with [/mem/ReadWrite 'C, /host/Interop].
     when queue_opaque is val qp.
         rq : ptr 'C (Ren/RenderQueue 'C) = /unsafe/eraseAction. /refl/bitCast (ptr 'C (Ren/RenderQueue 'C)) qp
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             rq.submitQuad Ren/QuadCmd{
                 .pos = [x, y]
                 .size = [w, h]
@@ -130,8 +130,8 @@ public HotRenderPass = newtype struct {
             .source_path = dupC source_path
             .cache_dir = dupC cache_dir
         }
-        Reload/runHostDynLibLoader 'C. fun ().
-            (@self.compiler).run. fun ().
+        Reload/runHostDynLibLoader 'C fun.
+            (@self.compiler).run fun.
                 _ = (@self.reloader).loadModule @self.shell desc
         self.loaded <- true
 
@@ -161,7 +161,7 @@ public HotRenderPass = newtype struct {
         cp.elapsed_sec <- cp.elapsed_sec + dt
         defer do
             cp.queue_opaque <- null
-        Reload/runHostDynLibLoader 'C. fun ().
+        Reload/runHostDynLibLoader 'C fun.
             (@self.reloader).callStep (self.pass_name.slice ()) @self.shell dt
 
     ;;; Trigger an immediate live `.so` recompilation and atomic swap (preserving old `.so` on compile/ABI error).
@@ -175,8 +175,8 @@ public HotRenderPass = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        Reload/runHostDynLibLoader 'C. fun ().
-            (@self.compiler).run. fun ().
+        Reload/runHostDynLibLoader 'C fun.
+            (@self.compiler).run fun.
                 (@self.reloader).reloadModuleNow @self.shell (self.pass_name.slice ())
 
     ;;; Poll watched `.so` pass source mtimes and hot-reload on change.
@@ -196,8 +196,8 @@ public HotRenderPass = newtype struct {
         /ctrl/Err
     ].
         unless self.loaded. return 0
-        Reload/runHostDynLibLoader 'C. fun ().
-            (@self.compiler).run. fun ().
+        Reload/runHostDynLibLoader 'C fun.
+            (@self.compiler).run fun.
                 (@self.reloader).poll @self.shell events_out
 
     ;;; Return the `last_marker` value written by the loaded `.so` pass.
@@ -220,7 +220,7 @@ public HotRenderPass = newtype struct {
     ].
         when self.loaded.
             do
-                Reload/runHostDynLibLoader 'C. fun ().
+                Reload/runHostDynLibLoader 'C fun.
                     _ = (@self.reloader).unloadAll @self.shell
             where
                 /ctrl/Err => fun _: /ctrl/Error -> (). ()

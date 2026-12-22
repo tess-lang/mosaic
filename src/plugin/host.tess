@@ -25,7 +25,7 @@ public default_ecs_initial_pages : U32 = KH/default_ecs_initial_pages
 public default_ecs_max_pages : U32 = KH/default_ecs_max_pages
 
 ;;; Build a `/ext/PolicySpec 'C` for gameplay behavior mods (ECS/events/time, denies input and `"mosaic.render"`).
-public gameplayModPolicy = fun () -> /ext/PolicySpec 'C with [
+public gameplayModPolicy = fun -> /ext/PolicySpec 'C with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
     /ctrl/Err
@@ -36,7 +36,7 @@ public gameplayModPolicy = fun () -> /ext/PolicySpec 'C with [
     p
 
 ;;; Build a `/ext/PolicySpec 'C` for gameplay plugins (ECS/events/time + `"grout.input"`, denies `"mosaic.render"`).
-public gameplayPluginPolicy = fun () -> /ext/PolicySpec 'C with [
+public gameplayPluginPolicy = fun -> /ext/PolicySpec 'C with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
     /ctrl/Err
@@ -47,7 +47,7 @@ public gameplayPluginPolicy = fun () -> /ext/PolicySpec 'C with [
     p
 
 ;;; Build a `/ext/PolicySpec 'C` for full app/render plugins (all Layer 2 caps + `"mosaic.render"`).
-public appPluginPolicy = fun () -> /ext/PolicySpec 'C with [
+public appPluginPolicy = fun -> /ext/PolicySpec 'C with [
     /mem/ReadWrite 'C
     /mem/Alloc 'C
     /ctrl/Err
@@ -89,23 +89,23 @@ private runRenderCb = fun
 -> Bool with [/mem/ReadWrite 'C, /host/Interop].
     rq = rqFromEnv env
     do
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             body rq
             true
     where
         /ctrl/Err => fun e: /ctrl/Error -> Bool. WRT/writeCallbackErr e.msg err_buf err_cap err_len
 
 private cbRenderClearColor : WT/TessHostCallback = fun env, _c, args, _na, _r, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         rq.clear_color <- [argF32 args 0, argF32 args 1, argF32 args 2, argF32 args 3]
 
 private cbRenderCamera : WT/TessHostCallback = fun env, _c, args, _na, _r, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         rq.camera_pos <- [argF32 args 0, argF32 args 1]
         rq.camera_zoom <- argF32 args 2
 
 private cbRenderSubmitQuadRaw : WT/TessHostCallback = fun env, caller, args, _na, _r, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         sl = KH/readCallerMem0 caller (argU32 args 0) (argU32 args 1)
         /ctrl/assert 'InvalidArgument (sl.len >= /refl/sizeOf QuadCmd).
             "mosaic.render/submitQuadRaw slice too small"
@@ -114,23 +114,23 @@ private cbRenderSubmitQuadRaw : WT/TessHostCallback = fun env, caller, args, _na
         rq.submitQuad q
 
 private cbRenderViewportW : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         setRes0 res (WRT/valU32 rq.viewport[0])
 
 private cbRenderViewportH : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         setRes0 res (WRT/valU32 rq.viewport[1])
 
 private cbRenderAtlasImg : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         setRes0 res (WRT/valU32 rq.atlas_image)
 
 private cbRenderWhiteImg : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         setRes0 res (WRT/valU32 rq.white_image)
 
 private cbRenderDefaultSamp : WT/TessHostCallback = fun env, _c, _a, _na, res, _nr, eb, ec, el.
-    runRenderCb env eb ec el. fun rq.
+    runRenderCb env eb ec el fun rq.
         setRes0 res (WRT/valU32 rq.default_sampler)
 
 private registerMosaicRenderEnv : KH/ExtraEnvConfigFn = fun env, policy, user_data.
@@ -189,7 +189,7 @@ public PluginHost = newtype struct {
     .ev_tracker: opt ptr 'C EngineEventTracker = null
 } with
     ;;; Initialize a `PluginHost` with default 16..1024 Wasm pages for the shared `("grout", "ecs")` memory.
-    init = fun () -> Self with [
+    init = fun -> Self with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /host/Interop
@@ -361,14 +361,14 @@ public PluginHost = newtype struct {
     ;;; Discharge Mosaic's `Render` effect natively against this host's `RenderQueue 'C`.
     runNativeRender = fun
         self: ptr $R Self
-        body: fun () -> $O with [Ren/Render, ...$Rest]
+        body: fun -> $O with [Ren/Render, ...$Rest]
     -> O with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
         Ren/runRender (self.renderQueue ()) body
 
     ;;; Discharge all Layer 2 SDK effects plus Mosaic's `Render` effect natively.
     runAllNative = fun
         self: ptr $R Self
-        body: fun () -> $O with [
+        body: fun -> $O with [
             Ecs/GroutEcs
             Ecs/GroutEcsSlab
             Ecs/GroutEvents
@@ -386,7 +386,7 @@ public PluginHost = newtype struct {
         /ctrl/Err
         ...Rest
     ].
-        (self.nativeRunner ()).runAll. fun ().
+        (self.nativeRunner ()).runAll fun.
             Ren/runRender (self.renderQueue ()) body
 
     ensureEcsHeadroom = fun self: ptr $R Self, min_free_bytes: U32 -> ()

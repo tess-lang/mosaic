@@ -3,13 +3,13 @@
 
 KW = /grout/window
 
-test window_two_phase_init_and_swapchain = fun () -> () with [
+test window_two_phase_init_and_swapchain = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
-        /thread/onMainThread. fun ().
+    /c/c_allocator.run fun.
+        /thread/onMainThread fun.
             rt = local KW/GlfwRuntime.init ()
             defer rt.deinit ()
 

@@ -1,6 +1,6 @@
 ;;; Core types, C memory helpers, and Vulkan FFI binding verification.
 
-test semver_and_vk_api_version = fun () -> () with [/ctrl/Err].
+test semver_and_vk_api_version = fun -> () with [/ctrl/Err].
     v13 = /mosaic/api/SemVer{ .major = 1, .minor = 3, .../refl/defaults }
     packed = /mosaic/api/vkSemanticVersion v13
     /testing/expectEqual (U32 /mosaic/ffi/vk/VK_API_VERSION_1_3) packed
@@ -8,21 +8,21 @@ test semver_and_vk_api_version = fun () -> () with [/ctrl/Err].
     v_eng = /mosaic/api/vkSemanticVersion /mosaic/api/engine_version
     /testing/expect. v_eng > 0
 
-test frame_in_flight_indexing = fun () -> () with [/ctrl/Err].
+test frame_in_flight_indexing = fun -> () with [/ctrl/Err].
     /testing/expectEqual (U32 0) (/mosaic/frame/idFromIndex 0)
     /testing/expectEqual (U32 1) (/mosaic/frame/idFromIndex 1)
     /testing/expectEqual (U32 0) (/mosaic/frame/idFromIndex 2)
     /testing/expectEqual (U32 1) (/mosaic/frame/idFromIndex 3)
     /testing/expectEqual (U32 0) (/mosaic/frame/idFromIndex 100)
 
-test linalg_vec_helpers = fun () -> () with [/ctrl/Err].
+test linalg_vec_helpers = fun -> () with [/ctrl/Err].
     c: /math/Vec4 = [0.25, 0.5, 0.75, 1.0]
     arr = /math/vec4ToArray c
     /testing/expectEqual (F32 0.25) arr[0]
     /testing/expectEqual (F32 1.0) arr[3]
 
-test c_mem_alloc_and_strings = fun () -> () with [/ctrl/Err, /host/Interop, /mem/ReadWrite 'C].
-    /c/c_allocator.run. fun ().
+test c_mem_alloc_and_strings = fun -> () with [/ctrl/Err, /host/Interop, /mem/ReadWrite 'C].
+    /c/c_allocator.run fun.
         buf = /mem/allocZeroed 'C U32 4
         defer /mem/free buf
 
@@ -35,13 +35,13 @@ test c_mem_alloc_and_strings = fun () -> () with [/ctrl/Err, /host/Interop, /mem
         /testing/expect. /c/cStrEql s1 s2
         /testing/expectEqual (USize 16) (/c/strlen s1)
 
-test vk_loader_enumerate_instance_version = fun () -> () with [/ctrl/Err, /host/Interop].
+test vk_loader_enumerate_instance_version = fun -> () with [/ctrl/Err, /host/Interop].
     ver = local U32 0
     rc = /mosaic/ffi/vk/vkEnumerateInstanceVersion (/unsafe/eraseAction. /c/asCPtr @ver)
     /testing/expectEqual (I32 /mosaic/ffi/vk/VK_SUCCESS) rc
     /testing/expect. ver >= /mosaic/ffi/vk/VK_API_VERSION_1_3
 
-test vk_struct_layouts = fun () -> () with [/ctrl/Err].
+test vk_struct_layouts = fun -> () with [/ctrl/Err].
     ;; verify key vulkan 1.3 structs have expected c layouts
     /testing/expect. /refl/sizeOf /mosaic/ffi/vk/VkApplicationInfo == 48
     /testing/expect. /refl/sizeOf /mosaic/ffi/vk/VkInstanceCreateInfo == 64

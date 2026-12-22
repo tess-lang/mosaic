@@ -25,13 +25,13 @@ private fullscreen_v1 = shader [/attr/target .spirv64].
     position = shared 'Output [/attr/builtin .position] (vec 4 F32)
     out_color = shared 'Output [/attr/location 0] (vec 4 F32)
 
-    public vert = fun () -> () with [/attr/stage .vertex, /mem/Read 'Input, /mem/Write 'Output].
+    public vert = fun -> () with [/attr/stage .vertex, /mem/Read 'Input, /mem/Write 'Output].
         vi = vertex_index
         x : F32 = if vi == 1. 3.0 else -1.0
         y : F32 = if vi == 2. 3.0 else -1.0
         position <- /math/vec4 x y 0.0 1.0
 
-    public frag = fun () -> () with [/attr/stage .fragment, /mem/Write 'Output].
+    public frag = fun -> () with [/attr/stage .fragment, /mem/Write 'Output].
         out_color <- /math/vec4 0.15 0.45 0.85 1.0
 
 private TintPC = struct {
@@ -46,7 +46,7 @@ private fullscreen_v2 = shader [/attr/target .spirv64].
     fs_tint = shared 'Input [/attr/location 0] (vec 4 F32)
     out_color = shared 'Output [/attr/location 0] (vec 4 F32)
 
-    public vert = fun () -> () with [
+    public vert = fun -> () with [
         /attr/stage .vertex
         /mem/Read 'PushConstant
         /mem/Read 'Input
@@ -59,13 +59,13 @@ private fullscreen_v2 = shader [/attr/target .spirv64].
         p : TintPC = pc
         vs_tint <- p.color
 
-    public frag = fun () -> () with [/attr/stage .fragment, /mem/Read 'Input, /mem/Write 'Output].
+    public frag = fun -> () with [/attr/stage .fragment, /mem/Read 'Input, /mem/Write 'Output].
         out_color <- fs_tint
 
 private noop_compute = shader [/attr/target .spirv64].
     gid = shared 'Input [/attr/builtin .globalInvocationId] (vec 3 U32)
 
-    public main = fun () -> () with [
+    public main = fun -> () with [
         /attr/stage .compute
         /attr/workgroupSize 8 1 1
         /mem/Read 'Input
@@ -205,17 +205,17 @@ private readMosaicAsset = fun rel_from_repo: ptr 'Constant slice U8, rel_from_mo
         p = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
         /fs/readFile 'C p
 
-test end_to_end_five_axis_live_hot_reload = fun () -> () with [
+test end_to_end_five_axis_live_hot_reload = fun -> () with [
     /mem/ReadWrite 'Shared
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
-        (/fs/hostFsRead 'C).run. fun ().
-            (/fs/hostFsWrite 'C).run. fun ().
-                /time/host_clock.run. fun ().
-                    (/process/hostProcess 'C).run. fun ().
+    /c/c_allocator.run fun.
+        (/fs/hostFsRead 'C).run fun.
+            (/fs/hostFsWrite 'C).run fun.
+                /time/host_clock.run fun.
+                    (/process/hostProcess 'C).run fun.
                         ;; Headless Vulkan 1.3 + validation instance
                         empty_exts = local [null : /c/CStr]
                         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_e2e_hot_reload_test" /mosaic/api/engine_version (empty_exts[0 ..< 0])
@@ -295,7 +295,7 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         rt_tex = local Gfx/TextureHandle.invalid
                         ubuf = local Gfx/BufferHandle.invalid
 
-                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
+                        GroutGfxVk/runGroutGfx gfx_bk fun.
                             sh_h <- Gfx/registerShaderBlob fullscreen_v1.blob
                             comp_sh = Gfx/registerShaderBlob noop_compute.blob
                             rt_tex <- Gfx/GroutGfx.createTexture Gfx/TextureDesc{
@@ -316,10 +316,10 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                             comp_pipe_h <- Gfx/GroutGfx.createComputePipeline Gfx/ComputePipelineDesc{
                                 .shader = comp_sh
                             }
-                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex, .clear_r = 0.1, .clear_g = 0.2, .clear_b = 0.3, .clear_a = 1.0 }. fun ().
+                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex, .clear_r = 0.1, .clear_g = 0.2, .clear_b = 0.3, .clear_a = 1.0 } fun.
                                 Gfx/GroutGfx.setPipeline pipe_h
                                 Gfx/GroutGfx.draw 3 1 0 0
-                            Gfx/withComputePass. fun ().
+                            Gfx/withComputePass fun.
                                 Gfx/GroutGfx.setPipeline comp_pipe_h
                                 Gfx/GroutGfx.dispatch 1 1 1
 
@@ -333,7 +333,7 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         v2_bytes = /unsafe/eraseAction. /mem/sliceAsBytes fullscreen_v2.blob.spirv
                         ok_swap = local false
                         bad_swap = local true
-                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
+                        GroutGfxVk/runGroutGfx gfx_bk fun.
                             ok_swap <- Gfx/GroutGfx.replaceShader sh_h fullscreen_v2.blob.spv_hash v2_bytes fullscreen_v2.blob.manifest_json
                             corrupt = local [U8 0, 1, 2, 3]
                             bad_swap <- Gfx/GroutGfx.replaceShader sh_h 999999 corrupt[0 ..< 4] "{ \"schema_version\": 999 }"
@@ -345,8 +345,8 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
                         ;; Re-render using the hot-swapped Vulkan pipeline with push constants and 0 validation errors
                         cmd.reset ()
                         gfx_bk.beginFrame cmd null
-                        GroutGfxVk/runGroutGfx gfx_bk. fun ().
-                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex }. fun ().
+                        GroutGfxVk/runGroutGfx gfx_bk fun.
+                            Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex } fun.
                                 Gfx/GroutGfx.setPipeline pipe_h
                                 Gfx/pushConstants 0 TintPC{}
                                 Gfx/GroutGfx.draw 3 1 0 0
@@ -357,8 +357,8 @@ test end_to_end_five_axis_live_hot_reload = fun () -> () with [
 
                         ;; Axis 1 continued: Live Wasm mod reload (`behavior_mod` v1 -> v2) with `runVulkanShaderSwapper`
                         ev_wasm = local do
-                            Reload/runNoopMigrationHook 'C. fun ().
-                                GroutGfxVk/runVulkanShaderSwapper gfx_bk. fun ().
+                            Reload/runNoopMigrationHook 'C fun.
+                                GroutGfxVk/runVulkanShaderSwapper gfx_bk fun.
                                     host.reloadModNow "mosaic.sandbox.behavior"
                         where
                             (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do

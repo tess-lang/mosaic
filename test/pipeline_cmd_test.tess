@@ -11,7 +11,7 @@ BadPushConstants = struct [/attr/scalar] {
     .vbo: /mosaic/gpu/shader_types/DeviceBuf Vertex
 }
 
-test swap_chain_helpers = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+test swap_chain_helpers = fun -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
     ;; findActualExtent with fixed currentExtent
     caps_fixed = local /mem/zeroes /mosaic/ffi/vk/VkSurfaceCapabilitiesKHR
     caps_fixed.currentExtent <- { .width = 800, .height = 600 }
@@ -64,13 +64,13 @@ test swap_chain_helpers = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /
     p3 = /mosaic/gpu/swap_chain/choosePresentMode m3[0 ..< 1]
     /ctrl/assert 'AssertionFailed (p3 == fifo). "choosePresentMode should fall back to FIFO"
 
-test headless_dynamic_rendering_and_hot_reload = fun () -> () with [
+test headless_dynamic_rendering_and_hot_reload = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
-        (/fs/hostFsRead 'C).run. fun ().
+    /c/c_allocator.run fun.
+        (/fs/hostFsRead 'C).run fun.
             empty_exts = local [null : /c/CStr]
             ext_sl = empty_exts[0 ..< 0]
             inst = local /mosaic/gpu/inst/Instance.init true "mosaic_pipeline_cmd_test" /mosaic/api/engine_version ext_sl
@@ -114,8 +114,8 @@ test headless_dynamic_rendering_and_hot_reload = fun () -> () with [
 
             clk = local /time/StepClock.init 1_000_000_000 0
 
-            (@clk).run. fun ().
-                (@mem_fs).runRead. fun ().
+            (@clk).run fun.
+                (@mem_fs).runRead fun.
                     HotPipe = /mosaic/gpu/pipeline/HotPipeline PushConstants
                     hot = local (HotPipe.init
                         @gpu
@@ -208,12 +208,12 @@ test headless_dynamic_rendering_and_hot_reload = fun () -> () with [
                     vbo_ptr = gpu.bufferPtr vbo
                     dyn_ptr = dyn_ring.devicePtr 0
 
-                    cmd.withRendering rt_target clear_col. fun ().
+                    cmd.withRendering rt_target clear_col fun.
                         off = cmd.getOffset ()
                         sz = cmd.getSize ()
                         /ctrl/assert 'AssertionFailed (off[0] == 0 and off[1] == 0 and sz[0] == 64 and sz[1] == 64). "render area getter mismatch"
                         cmd.setViewportAndScissor rt_target.extent
-                        cmd.withPipeline (@hot.active). fun bound.
+                        cmd.withPipeline (@hot.active) fun bound.
                             bound.pushConstants {
                                 .vbo = vbo_ptr
                                 .dyn_data = dyn_ptr

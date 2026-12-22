@@ -20,7 +20,7 @@ public ReloadStatus = enum {
     .failed
 }
 
-defaultStencilOp = fun () -> ~/ffi/vk/VkStencilOpState.
+defaultStencilOp = fun -> ~/ffi/vk/VkStencilOpState.
     keep: ~/ffi/vk/VkStencilOp = ~/ffi/vk/VK_STENCIL_OP_KEEP
     ~/ffi/vk/VkStencilOpState{
         .failOp = keep
@@ -32,7 +32,7 @@ defaultStencilOp = fun () -> ~/ffi/vk/VkStencilOpState.
         .reference = 0
     }
 
-depthStencilState2D = fun () -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+depthStencilState2D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
     st = defaultStencilOp ()
     ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
         .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
@@ -49,7 +49,7 @@ depthStencilState2D = fun () -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
         .maxDepthBounds = 1.0
     }
 
-depthStencilState3D = fun () -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+depthStencilState3D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
     st = defaultStencilOp ()
     ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
         .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO

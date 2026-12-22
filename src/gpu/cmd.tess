@@ -466,7 +466,7 @@ public CommandBuffer = newtype struct {
         self: ptr $R Self
         target: ~/gpu/types/RenderTarget
         clear_color: opt /math/Vec4
-        body: fun () -> () with [/ctrl/Err, ...$Rest]
+        body: fun -> () with [/ctrl/Err, ...$Rest]
     -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
         area = (~/gpu/types/Rect2D.fromExtent target.extent).toVk ()
         self.beginRendering target.view null area clear_color null

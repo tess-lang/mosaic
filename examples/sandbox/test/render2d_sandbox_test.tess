@@ -33,8 +33,8 @@ private resolveOut = fun rel_from_mosaic: ptr 'Constant slice U8 -> /mem/ArrayLi
         out.appendSlice rel_from_mosaic
         out
 
-test tga_and_atlas_roundtrip = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-    /c/c_allocator.run. fun ().
+test tga_and_atlas_roundtrip = fun -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+    /c/c_allocator.run fun.
         src = local AtlasGen/generateSandboxAtlasImage 'C
         defer src.deinit ()
         /ctrl/assert 'AssertionFailed (src.width == 128 and src.height == 128). "expected 128x128 sandbox atlas"
@@ -47,7 +47,7 @@ test tga_and_atlas_roundtrip = fun () -> () with [/mem/ReadWrite 'C, /host/Inter
         mfs.putFile "atlas.tga" (tga_bytes.slice ()) 1000
         mfs.putFile "atlas.json" AtlasGen/sandbox_atlas_json 1000
 
-        (@mfs).runRead. fun ().
+        (@mfs).runRead fun.
             raw_tga = /fs/readFile 'C "atlas.tga"
             defer /mem/free raw_tga
             raw_json = /fs/readFile 'C "atlas.json"
@@ -80,18 +80,18 @@ test tga_and_atlas_roundtrip = fun () -> () with [/mem/ReadWrite 'C, /host/Inter
             /ctrl/assert 'AssertionFailed (diff[0] > -0.01 and diff[0] < 0.01 and diff[1] > -0.01 and diff[1] < 0.01).
                 "Camera2D world <-> screen roundtrip drift"
 
-test guest_reloader_debounce_and_rollback_unit = fun () -> () with [
+test guest_reloader_debounce_and_rollback_unit = fun -> () with [
     /mem/ReadWrite 'Shared
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         bm1_wb = local (/mem/ArrayList 'C U8).empty
         defer bm1_wb.deinit ()
         gp_wb = local (/mem/ArrayList 'C U8).empty
         defer gp_wb.deinit ()
-        (/fs/hostFsRead 'C).run. fun ().
+        (/fs/hostFsRead 'C).run fun.
             gp_p = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
             defer gp_p.deinit ()
             bm_p = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
@@ -108,8 +108,8 @@ test guest_reloader_debounce_and_rollback_unit = fun () -> () with [
         mfs.putFile "mods/behavior/main.tess" "v1" 100
         clk = local /time/StepClock.init 1_000_000_000 0
 
-        (@clk).run. fun ().
-            (@mfs).runRead. fun ().
+        (@clk).run fun.
+            (@mfs).runRead fun.
                 host = local PH/PluginHost.init ()
                 defer (host.deinit () catch ())
                 rel = host.initReloader Reload/GuestReloaderConfig{
@@ -137,8 +137,8 @@ test guest_reloader_debounce_and_rollback_unit = fun () -> () with [
                 mfs.putFile "mods/behavior/main.tess" "broken" 200
                 clk.advance 200_000_000
                 r0 = do
-                    Reload/runNoopMigrationHook 'C. fun ().
-                        Reload/runNoopShaderSwapper 'C. fun ().
+                    Reload/runNoopMigrationHook 'C fun.
+                        Reload/runNoopShaderSwapper 'C fun.
                             host.pollHotReloads @evs
                 where
                     (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid =>
@@ -146,13 +146,13 @@ test guest_reloader_debounce_and_rollback_unit = fun () -> () with [
                 /ctrl/assert 'AssertionFailed (r0 == 0 and evs.len () == 1). "failed compile must not increment reloaded count"
                 /ctrl/assert 'AssertionFailed ((evs.getPtr 0 catch unreachable).outcome == .compile_failed). "expected compile_failed outcome"
 
-test headless_render2d_instanced_batch = fun () -> () with [
+test headless_render2d_instanced_batch = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
-        (/fs/hostFsRead 'C).run. fun ().
+    /c/c_allocator.run fun.
+        (/fs/hostFsRead 'C).run fun.
             empty_exts = local [null : /c/CStr]
             inst = local /mosaic/gpu/inst/Instance.init true "mosaic_render2d_test" /mosaic/api/engine_version (empty_exts[0 ..< 0])
             defer inst.deinit ()
@@ -303,7 +303,7 @@ private inspectSandboxWorld = fun w: ptr 'C (/grout/ecs/World 'C 'C) -> struct {
     ecnt = local U32 0
     g1hp = local I32 0
 
-    w.query3 grid_c act_c hp_c. fun ents, gpos, acts, hps.
+    w.query3 grid_c act_c hp_c fun ents, gpos, acts, hps.
         i = local USize 0
         while i < ents.len.
             a = acts[i]
@@ -326,7 +326,7 @@ private inspectSandboxWorld = fun w: ptr 'C (/grout/ecs/World 'C 'C) -> struct {
         .gob1_hp = g1hp
     }
 
-test sandbox_wasm_vs_native_parity = fun () -> ()
+test sandbox_wasm_vs_native_parity = fun -> ()
     with [
         /mem/ReadWrite 'Shared
         /mem/ReadWrite 'C
@@ -334,9 +334,9 @@ test sandbox_wasm_vs_native_parity = fun () -> ()
         /host/Interop
         /ctrl/Err
     ].
-        /c/c_allocator.run. fun ().
-            /time/host_clock.run. fun ().
-                (/fs/hostFsRead 'C).run. fun ().
+        /c/c_allocator.run fun.
+            /time/host_clock.run fun.
+                (/fs/hostFsRead 'C).run fun.
                     gp_w = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
                     defer gp_w.deinit ()
                     bm_w = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
@@ -371,8 +371,8 @@ test sandbox_wasm_vs_native_parity = fun () -> ()
                     nr = nhost.nativeRunner ()
                     nat_gp_h = local ST/SandboxHandles undefined
                     nat_rp_h = local ST/SandboxHandles undefined
-                    nr.runWorld. fun ().
-                        nr.runEvents. fun ().
+                    nr.runWorld fun.
+                        nr.runEvents fun.
                             Ecs/resetSdkHandlers ()
                             nat_gp_h <- GP/onInit ()
                             _ = BM/registerV1 ()
@@ -391,7 +391,7 @@ test sandbox_wasm_vs_native_parity = fun () -> ()
 
                         driveScriptedInput (nhost.input ()) step
                         nhost.beginFrame dt now_ns
-                        nhost.runAllNative. fun ().
+                        nhost.runAllNative fun.
                             GP/onTickWith nat_gp_h
                             RP/onTickWith nat_rp_h
                         nhost.flush ()
@@ -432,9 +432,9 @@ test sandbox_wasm_vs_native_parity = fun () -> ()
                         qi <- qi + 1
                     /ctrl/assert 'AssertionFailed saw_phase_tint. "expected cyan PhaseShift GetDisplayTint quad in Wasm32 render output"
 
-test sandbox_live_mod_hot_reload = fun () -> ()
+test sandbox_live_mod_hot_reload = fun -> ()
     with [/mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-        /c/c_allocator.run. fun ().
+        /c/c_allocator.run fun.
             gp_wb = local (/mem/ArrayList 'C U8).empty
             defer gp_wb.deinit ()
             bm1_wb = local (/mem/ArrayList 'C U8).empty
@@ -443,7 +443,7 @@ test sandbox_live_mod_hot_reload = fun () -> ()
             defer bm2_wb.deinit ()
             rp_wb = local (/mem/ArrayList 'C U8).empty
             defer rp_wb.deinit ()
-            (/fs/hostFsRead 'C).run. fun ().
+            (/fs/hostFsRead 'C).run fun.
                 gp_w = local resolveOut "tess-out/plugins/sandbox_gameplay.wasm"
                 defer gp_w.deinit ()
                 bm1_w = local resolveOut "tess-out/plugins/sandbox_behavior_mod.wasm"
@@ -470,8 +470,8 @@ test sandbox_live_mod_hot_reload = fun () -> ()
             mfs.putFile "mods/behavior/main.tess" "v1" 1000
             clk = local /time/StepClock.init 1_000_000_000 0
 
-            (@clk).run. fun ().
-                (@mfs).runRead. fun ().
+            (@clk).run fun.
+                (@mfs).runRead fun.
                     host = local PH/PluginHost.init ()
                     defer (host.deinit () catch ())
                     host.setRenderContext 1 0 0 1280 720
@@ -526,8 +526,8 @@ test sandbox_live_mod_hot_reload = fun () -> ()
                         evs.deinit ()
 
                     reloaded_n = do
-                        Reload/runNoopMigrationHook 'C. fun ().
-                            Reload/runNoopShaderSwapper 'C. fun ().
+                        Reload/runNoopMigrationHook 'C fun.
+                            Reload/runNoopShaderSwapper 'C fun.
                                 host.pollHotReloads @evs
                     where
                         (Reload/GuestCompiler 'C).compileWasmSource _sp _sb _mid => do

@@ -187,10 +187,10 @@ public Renderer2D = fun R: Region -> Type.
             draw_count: U32 = /refl/convert st_sl.len
             self.last_drawn_count <- draw_count
 
-            cmd.withRendering target queue.clear_color. fun ().
+            cmd.withRendering target queue.clear_color fun.
                 cmd.setViewportAndScissor target.extent
                 when draw_count > 0.
-                    cmd.withPipeline (@self.hot_pipe.active). fun bound.
+                    cmd.withPipeline (@self.hot_pipe.active) fun bound.
                         bound.pushConstants {
                             .instances = inst_buf_ptr
                             .camera = cam_ptr

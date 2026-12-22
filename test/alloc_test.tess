@@ -14,12 +14,12 @@ private xorshift64 = fun state: ptr $R U64 -> U64 with [/mem/ReadWrite R].
     state.* <- x
     x
 
-test tlsf_split_coalesce_and_alignment = fun () -> () with [
+test tlsf_split_coalesce_and_alignment = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         tlsf = local Alloc/TlsfAllocator.init 65536
         defer tlsf.deinit ()
         tlsf.validateInvariants ()
@@ -64,12 +64,12 @@ test tlsf_split_coalesce_and_alignment = fun () -> () with [
         tlsf.validateInvariants ()
         /testing/expect. tlsf.isEmpty ()
 
-test tlsf_randomized_stress_invariants = fun () -> () with [
+test tlsf_randomized_stress_invariants = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         tlsf = local Alloc/TlsfAllocator.init 4_194_304
         defer tlsf.deinit ()
 
@@ -105,12 +105,12 @@ test tlsf_randomized_stress_invariants = fun () -> () with [
         /testing/expect. tlsf.isEmpty ()
         /testing/expectEqual (U64 0) tlsf.used_bytes
 
-test vulkan_allocator_pools_dedicated_and_stats = fun () -> () with [
+test vulkan_allocator_pools_dedicated_and_stats = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         empty_exts = local [null : /c/CStr]
         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_alloc_test" /mosaic/api/engine_version empty_exts[0 ..< 0]
         defer inst.deinit ()

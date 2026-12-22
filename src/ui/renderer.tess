@@ -283,7 +283,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
     ;;; Discharge `effect TextShaper` against this renderer's `FontRegistry`.
     runTextShaper = fun
         self: ptr $RS Self
-        body: fun () -> $O with [st/TextShaper, ...$Rest]
+        body: fun -> $O with [st/TextShaper, ...$Rest]
     -> O with [/mem/Read RS, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err, ...Rest].
         (@self.fonts).run body
 
@@ -709,7 +709,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         inst_buf_ptr = (@self.instances).deviceBuf frame_id
         uni_ptr = (@self.uniforms).devicePtr frame_id
 
-        cmd.withPipeline (@self.hot_pipe.active). fun bound.
+        cmd.withPipeline (@self.hot_pipe.active) fun bound.
             bound.pushConstants ut/UiPushConstants{
                 .quads = inst_buf_ptr
                 .uniforms = uni_ptr
@@ -749,6 +749,6 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
         /ctrl/Err
     ].
         stats = self.uploadAndPrepare gpu cmd frame_id target.extent viewport_w viewport_h scale_factor commands shaped_glyphs
-        cmd.withRendering target clear_color. fun ().
+        cmd.withRendering target clear_color fun.
             self.drawOverlay frame_id cmd target.extent
         stats

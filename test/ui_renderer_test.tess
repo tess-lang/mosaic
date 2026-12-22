@@ -9,12 +9,12 @@ mui = /mosaic/ui
 sc = /slate/core
 sw = /slate/widgets
 
-test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () -> () with [
+test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         empty_exts = local [null : /c/CStr]
         ext_sl = empty_exts[0 ..< 0]
         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_ui_renderer_test" /mosaic/api/engine_version ext_sl
@@ -45,7 +45,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () 
         inp = local sc/FrameInput.init 640.0 480.0
         clear_col : /math/Vec4 = [0.06, 0.07, 0.10, 1.0]
 
-        build_ui = fun () -> () with [sc/Ui, /ctrl/Err].
+        build_ui = fun -> () with [sc/Ui, /ctrl/Err].
             _ = sc/col {
                 .class = sc/class_card
                 .sizing = sc/fixed2 420.0 320.0
@@ -58,18 +58,18 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () 
                         .blur = 12.0
                     }
                 }
-            }. fun ().
+            } fun.
                 sw/label "Mosaic Vulkan SDF UI" { .class = sc/class_heading }
                 sw/button "Primary Button" { .id = "btn_1", .class = sc/class_button_primary }
                 sw/scrollView {
                     .id = "sv_1"
                     .sizing = sc/fixed2 360.0 120.0
-                }. fun ().
+                } fun.
                     sw/label "Scissored Item One" {}
                     sw/label "Scissored Item Two" {}
 
         ;; Frame 1: warmup rasterizes glyphs into `R8_UNORM` atlas, uploads dirty sub-rect once, draws >=2 scissor batches.
-        ren.runTextShaper. fun ().
+        ren.runTextShaper fun.
             ui_ctx.runFrame @inp build_ui
         /testing/expect. sc/validateCommandStream (ui_ctx.commands ()) (ui_ctx.shapedGlyphs ()).len
 
@@ -95,7 +95,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () 
         /testing/expectEqual (U32 1) st1.atlas_uploads
 
         ;; Frame 2: steady-state frame reuses cached glyphs with zero GPU atlas uploads.
-        ren.runTextShaper. fun ().
+        ren.runTextShaper fun.
             ui_ctx.runFrame @inp build_ui
 
         cmd.reset ()
@@ -118,12 +118,12 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun () 
         /testing/expectEqual (U32 0) st2.atlas_uploads
         /testing/expectEqual (U32 0) (inst.validationErrors ())
 
-test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun () -> () with [
+test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         ;; Verify direct `WindowState` + `InputState` bridging (chars, repeats, scroll, modifiers, mouse edges).
         ws = local KW/WindowState.fromConfig KW/WindowConfig{
             .title = "Bridge"

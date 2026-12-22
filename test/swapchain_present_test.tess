@@ -13,9 +13,9 @@ runPresentScenario = fun
     expected_platform: opt KW/WindowPlatform
     exercise_recreate: Bool
 -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
-    /thread/onMainThread. fun ().
-        /c/c_allocator.run. fun ().
-            (/fs/hostFsRead 'C).run. fun ().
+    /thread/onMainThread fun.
+        /c/c_allocator.run fun.
+            (/fs/hostFsRead 'C).run fun.
                 runPresentScenarioInner render_doc_compat expected_platform exercise_recreate
 
 runPresentScenarioInner = fun
@@ -121,10 +121,10 @@ runPresentScenarioInner = fun
                 dyn_ring.write fid { .offset = [0.0, 0.0], .time = 0.016 }
                 dyn_ptr = dyn_ring.devicePtr fid
 
-                did_present = mw.withFrame fid cmd. fun tgt.
-                    cmd.withRendering tgt.target clear_col. fun ().
+                did_present = mw.withFrame fid cmd fun tgt.
+                    cmd.withRendering tgt.target clear_col fun.
                         cmd.setViewportAndScissor tgt.extent
-                        cmd.withPipeline (@pipe). fun bound.
+                        cmd.withPipeline (@pipe) fun bound.
                             bound.pushConstants {
                                 .vbo = vbo_ptr
                                 .dyn_data = dyn_ptr
@@ -144,12 +144,12 @@ runPresentScenarioInner = fun
             /ctrl/assert 'ValidationError (client.validationErrors () == 0).
                 "Vulkan validation layer reported errors during live SwapChain presentation"
 
-test client_present_loop_and_recreate_x11 = fun () -> () with [
+test client_present_loop_and_recreate_x11 = fun -> () with [
     /mem/ReadWrite 'C
     /host/Interop
     /ctrl/Err
 ].
     runPresentScenario true (val .x11) true
 
-test client_present_loop_wayland = fun () -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+test client_present_loop_wayland = fun -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
     runPresentScenario false null true

@@ -102,7 +102,7 @@ public tileTint : Ev/HandlerFn ST/Tile ST/GetDisplayTint = fun _entity, tile, ev
         ev.color <- [c[0] * 0.78, c[1] * 0.94, /math/min (c[2] * 1.15) 1.0, c[3]]
     .continue
 
-public registerV1 = fun () -> ST/SandboxHandles
+public registerV1 = fun -> ST/SandboxHandles
     with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
         h = ST/registerHandles ()
         g_handles <- h
@@ -114,7 +114,7 @@ public registerV1 = fun () -> ST/SandboxHandles
         Ev/on h.tile_c h.tint_ev Ev/priority_late tileTint
         h
 
-public registerV2 = fun () -> ST/SandboxHandles
+public registerV2 = fun -> ST/SandboxHandles
     with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
         h = ST/registerHandles ()
         g_handles <- h
@@ -128,20 +128,20 @@ public registerV2 = fun () -> ST/SandboxHandles
 
 ;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
-public mod_wire = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     Ev/resetHandlers ()
     _ = registerV1 ()
 
-public mod_ready = fun () -> () with [/mem/Read 'Shared].
+public mod_ready = fun -> () with [/mem/Read 'Shared].
     ()
 
-public on_reload = fun () -> () with [/mem/Read 'Shared].
+public on_reload = fun -> () with [/mem/Read 'Shared].
     ()
 
-public on_unload = fun () -> (). ()
+public on_unload = fun -> (). ()
 
 ;;; Re-entrant Layer 1 `around` Hook Chain interceptor (`effect [/attr/abi "tess.hook"]`).
 public hook_damage_scale = fun tok: U32, base_dmg: I32 -> I32 with [/ext/HookNext].

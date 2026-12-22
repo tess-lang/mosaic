@@ -71,11 +71,11 @@ public Render = effect [/attr/abi "mosaic.render"].
     setClearColor : fun r: F32, g: F32, b: F32, a: F32 -> ()
     setCamera : fun x: F32, y: F32, zoom: F32 -> ()
     submitQuadRaw : fun q_bytes: ptr $R slice U8 -> () with [/mem/Read R]
-    viewportWidth : fun () -> U32
-    viewportHeight : fun () -> U32
-    atlasImage : fun () -> U32
-    whiteImage : fun () -> U32
-    defaultSampler : fun () -> U32
+    viewportWidth : fun -> U32
+    viewportHeight : fun -> U32
+    atlasImage : fun -> U32
+    whiteImage : fun -> U32
+    defaultSampler : fun -> U32
 
 public setClearColor = fun c: Color -> () with [Render].
     Render.setClearColor c[0] c[1] c[2] c[3]
@@ -87,16 +87,16 @@ public submitQuad = fun q: QuadCmd -> () with [Render].
     loc = local q
     Render.submitQuadRaw (/unsafe/eraseAction (/mem/asBytes @loc))
 
-public viewportSize = fun () -> Vec2u with [Render].
+public viewportSize = fun -> Vec2u with [Render].
     [Render.viewportWidth (), Render.viewportHeight ()]
 
-public atlasImage = fun () -> U32 with [Render].
+public atlasImage = fun -> U32 with [Render].
     Render.atlasImage ()
 
-public whiteImage = fun () -> U32 with [Render].
+public whiteImage = fun -> U32 with [Render].
     Render.whiteImage ()
 
-public defaultSampler = fun () -> U32 with [Render].
+public defaultSampler = fun -> U32 with [Render].
     Render.defaultSampler ()
 
 ;;; Emit a solid untextured rectangle at `pos`, `size`, layer `z`, and `color`.
@@ -113,7 +113,7 @@ public submitRect = fun pos: Vec2, size: Vec2, z: F32, color: Color -> () with [
 ;;; Discharge `Render` directly against a host `RenderQueue 'C`.
 public runRender = fun
     rq: ptr 'C (RenderQueue 'C)
-    body: fun () -> $O with [Render, ...$Rest]
+    body: fun -> $O with [Render, ...$Rest]
 -> O with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
     do body () where
         Render.setClearColor r g b a => rq.clear_color <- [r, g, b, a]

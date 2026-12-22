@@ -102,8 +102,8 @@ private initNativeMods = fun nr: ptr 'C KH/NativeHostRunner -> NativeHandles
     ].
         gp_h = local ST/SandboxHandles undefined
         rp_h = local ST/SandboxHandles undefined
-        nr.runWorld. fun ().
-            nr.runEvents. fun ().
+        nr.runWorld fun.
+            nr.runEvents fun.
                 Ecs/resetSdkHandlers ()
                 gp_h <- GP/onInit ()
                 _ = BM/registerV1 ()
@@ -122,11 +122,11 @@ private tickNativeMods = fun
     /host/Interop
     /ctrl/Err
 ].
-    host.runAllNative. fun ().
+    host.runAllNative fun.
         GP/onTickWith nh.gp
         RP/onTickWith nh.rp
 
-private runSandbox = fun () -> () with [
+private runSandbox = fun -> () with [
     /mem/ReadWrite 'Shared, /mem/ReadWrite 'C, /mem/ReadWrite Ecs/EcsMem, /mem/Alloc 'C
     /fs/FsRead 'C, /fs/FsWrite 'C, /time/Clock, /process/Process 'C, /thread/Affinity 'Main, /host/Interop, /ctrl/Err
 ].
@@ -379,7 +379,7 @@ private runSandbox = fun () -> () with [
 
         ;; Poll watched `.asset.tess` files via Layer 2 `/grout/reload/AssetReloader`.
         unless no_watch.
-            _ = inproc.runAssetCompiler. fun ().
+            _ = inproc.runAssetCompiler fun.
                 host.pollAssetReloads @asset_evs
             ai = local USize 0
             while ai < asset_evs.len ().
@@ -410,9 +410,9 @@ private runSandbox = fun () -> () with [
             asset_evs.clear ()
 
         unless native_mode or no_watch.
-            _ = inproc.runGuestCompiler. fun ().
-                Reload/runNoopMigrationHook 'C. fun ().
-                    Reload/runNoopShaderSwapper 'C. fun ().
+            _ = inproc.runGuestCompiler fun.
+                Reload/runNoopMigrationHook 'C fun.
+                    Reload/runNoopShaderSwapper 'C fun.
                         host.pollHotReloads @reload_evs
             ei = local USize 0
             while ei < reload_evs.len ().
@@ -470,7 +470,7 @@ private runSandbox = fun () -> () with [
         when overlay_enabled and overlay_pass.loaded.
             _ = overlay_pass.execute rq dt_sec
         drawn_quads = local U32 0
-        _ = mw.withFrame fid cmd. fun tgt.
+        _ = mw.withFrame fid cmd fun tgt.
             drawn_quads <- renderer.renderQueue fid cmd tgt.target rq elapsed_sec
             ()
         host.endFrame drawn_quads (gpu.allocatorStats ()).used_bytes
@@ -481,19 +481,19 @@ private runSandbox = fun () -> () with [
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during sandbox run"
 
-public main = fun () -> I32 with [
+public main = fun -> I32 with [
     /mem/ReadWrite 'Shared
     /mem/ReadWrite 'C
     /mem/ReadWrite Ecs/EcsMem
     /host/Interop
 ].
     do
-        /thread/onMainThread. fun ().
-            /c/c_allocator.run. fun ().
-                /time/host_clock.run. fun ().
-                    (/fs/hostFsRead 'C).run. fun ().
-                        (/fs/hostFsWrite 'C).run. fun ().
-                            (/process/hostProcess 'C).run. fun ().
+        /thread/onMainThread fun.
+            /c/c_allocator.run fun.
+                /time/host_clock.run fun.
+                    (/fs/hostFsRead 'C).run fun.
+                        (/fs/hostFsWrite 'C).run fun.
+                            (/process/hostProcess 'C).run fun.
                                 runSandbox ()
         0
     where

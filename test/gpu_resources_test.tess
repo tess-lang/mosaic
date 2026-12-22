@@ -8,7 +8,7 @@ DynData = struct {
     .pad: F32
 }
 
-test canon_float_and_sample_count = fun () -> () with [/ctrl/Err].
+test canon_float_and_sample_count = fun -> () with [/ctrl/Err].
     z_pos = /mosaic/gpu/util/CanonFloat.fromF32 0.0
     z_neg = /mosaic/gpu/util/CanonFloat.fromF32 -0.0
     /testing/expectEqual (U32 0) z_pos.bits
@@ -22,12 +22,12 @@ test canon_float_and_sample_count = fun () -> () with [/ctrl/Err].
     back = /mosaic/gpu/util/sampleCountFromVk sc4
     /testing/expectEqual (/mosaic/gpu/util/sampleCountToVk back) sc4
 
-test gpu_headless_resources_and_dedup = fun () -> () with [
+test gpu_headless_resources_and_dedup = fun -> () with [
     /ctrl/Err
     /mem/ReadWrite 'C
     /host/Interop
 ].
-    /c/c_allocator.run. fun ().
+    /c/c_allocator.run fun.
         empty_exts = local [null : /c/CStr]
         ext_sl = empty_exts[0 ..< 0]
         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_gpu_resources_test" /mosaic/api/engine_version ext_sl

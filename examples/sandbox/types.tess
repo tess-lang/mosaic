@@ -173,7 +173,7 @@ public SandboxHandles = struct {
 }
 
 ;;; Idempotently register or re-bind all sandbox ECS components, resources, events, and relations.
-public registerHandles = fun () -> SandboxHandles with [GroutEcs, /ctrl/Err].
+public registerHandles = fun -> SandboxHandles with [GroutEcs, /ctrl/Err].
     SandboxHandles{
         .tile_c = Ecs/sdkRegisterComponent Tile "sandbox.Tile"
         .grid_c = Ecs/sdkRegisterComponent GridPos "sandbox.GridPos"

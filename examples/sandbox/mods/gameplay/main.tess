@@ -81,7 +81,7 @@ private findTileEntity = fun
 -> struct { .ent: EntityId, .kind: U32 } with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem].
     found = local EntityId.null_entity
     fkind = local ST/tile_wall
-    Ecs/sdkQuery1 h.tile_c. fun ents, tiles.
+    Ecs/sdkQuery1 h.tile_c fun ents, tiles.
         i = local USize 0
         while i < ents.len.
             t = tiles[i]
@@ -97,7 +97,7 @@ private findActorAt = fun
     ignore: EntityId
 -> EntityId with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem].
     found = local EntityId.null_entity
-    Ecs/sdkQuery2 h.grid_c h.actor_c. fun ents, gpos, _acts.
+    Ecs/sdkQuery2 h.grid_c h.actor_c fun ents, gpos, _acts.
         i = local USize 0
         while i < ents.len.
             e = ents[i]
@@ -113,7 +113,7 @@ private findHero = fun h: ST/SandboxHandles -> EntityId with [
     /mem/Read EcsMem
 ].
     found = local EntityId.null_entity
-    Ecs/sdkQuery1 h.actor_c. fun ents, acts.
+    Ecs/sdkQuery1 h.actor_c fun ents, acts.
         i = local USize 0
         while i < ents.len.
             when acts[i].kind == ST/actor_hero.
@@ -243,7 +243,7 @@ private toggleHeroStatus = fun
     power: I32
 -> () with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem, /ctrl/Err].
     existing = local EntityId.null_entity
-    Ecs/sdkQuery1 h.status_c. fun ents, stats.
+    Ecs/sdkQuery1 h.status_c fun ents, stats.
         i = local USize 0
         while i < ents.len.
             e = ents[i]
@@ -263,7 +263,7 @@ private toggleHeroStatus = fun
         Ecs/sdkLink eff h.effect_of hero
 
 ;;; Populate the initial 20x14 dungeon world, hero + iron plate armor, monsters, and `SandboxStats` resource.
-public onInit = fun () -> ST/SandboxHandles
+public onInit = fun -> ST/SandboxHandles
     with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
         h = ST/registerHandles ()
         g_handles <- h
@@ -395,7 +395,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
 
         ;; smooth visual interpolation (WorldPos -> GridPos)
         lerp_t = /math/clamp (dt * 14.0) 0.0 1.0
-        Ecs/sdkQuery2 h.grid_c h.pos_c. fun ents, gpos, wpos.
+        Ecs/sdkQuery2 h.grid_c h.pos_c fun ents, gpos, wpos.
             i = local USize 0
             while i < ents.len.
                 gp = gpos[i]
@@ -405,7 +405,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 i <- i + 1
 
         ;; particle velocity, spin, fade, and deferred despawn
-        Ecs/sdkQuery4 h.pos_c h.vel_c h.part_c h.sprite_c. fun ents, wpos, vel, parts, sprs.
+        Ecs/sdkQuery4 h.pos_c h.vel_c h.part_c h.sprite_c fun ents, wpos, vel, parts, sprs.
             i = local USize 0
             while i < ents.len.
                 pt = parts[i]
@@ -429,7 +429,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 i <- i + 1
 
         ;; projectile flight, wall hit, and enemy damage cascade
-        Ecs/sdkQuery3 h.pos_c h.vel_c h.proj_c. fun ents, wpos, vel, projs.
+        Ecs/sdkQuery3 h.pos_c h.vel_c h.proj_c fun ents, wpos, vel, projs.
             i = local USize 0
             while i < ents.len.
                 pr = projs[i]
@@ -455,7 +455,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         ;; enemy patrol/chase AI
         when not hero.isNull (), Ecs/sdkGet hero h.grid_c is val hgp.
             hpos = hgp.*
-            Ecs/sdkQuery2 h.grid_c h.actor_c. fun ents, gpos, acts.
+            Ecs/sdkQuery2 h.grid_c h.actor_c fun ents, gpos, acts.
                 i = local USize 0
                 while i < ents.len.
                     a = acts[i]
@@ -484,7 +484,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         cur_stats = Ecs/sdkReadResource h.stats_r orelse ST/SandboxStats{}
         hero_hp = local cur_stats.hero_hp
         enemies = local U32 0
-        Ecs/sdkQuery2 h.actor_c h.hp_c. fun _es, acts, hps.
+        Ecs/sdkQuery2 h.actor_c h.hp_c fun _es, acts, hps.
             i = local USize 0
             while i < acts.len.
                 if acts[i].kind == ST/actor_hero.
@@ -500,20 +500,20 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
 
 ;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
-public mod_wire = fun () -> () with [/mem/Read 'Shared].
+public mod_wire = fun -> () with [/mem/Read 'Shared].
     ()
 
-public mod_ready = fun () -> ()
+public mod_ready = fun -> ()
     with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
         _ = onInit ()
 
-public on_reload = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public on_reload = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
-public on_unload = fun () -> (). ()
+public on_unload = fun -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [

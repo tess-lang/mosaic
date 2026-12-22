@@ -21,7 +21,7 @@ out_color = shared 'Output [/attr/location 0] (vec 4 F32)
 global_images = shared 'UniformConstant [/attr/binding 0 0] (buffer /gpu/Image2D)
 global_samplers = shared 'UniformConstant [/attr/binding 0 1] (buffer /gpu/Sampler)
 
-public vert = fun () -> () with [
+public vert = fun -> () with [
     /attr/stage .vertex
     /mem/Read 'PushConstant
     /mem/Read 'Device
@@ -40,7 +40,7 @@ public vert = fun () -> () with [
     vs_img <- v.img.index ()
     vs_samp <- v.samp.index ()
 
-public frag = fun () -> () with [
+public frag = fun -> () with [
     /attr/stage .fragment
     /mem/Read 'Input
     /mem/Read 'UniformConstant

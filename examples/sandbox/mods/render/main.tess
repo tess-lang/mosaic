@@ -24,7 +24,7 @@ private g_handles : ST/SandboxHandles = shared undefined
 private g_cam : Vec2 = shared [10.0, 7.0]
 private g_cam_init : Bool = shared false
 
-public onInit = fun () -> ST/SandboxHandles with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public onInit = fun -> ST/SandboxHandles with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     h = ST/registerHandles ()
     g_handles <- h
     h
@@ -51,7 +51,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         ;; smoothly follow the hero with the 2d camera (zoom is scaled by `SandboxConfigAsset.camera_zoom`)
         target = local Vec2 [10.0, 7.0]
         found_hero = local false
-        Ecs/sdkQuery2 h.pos_c h.actor_c. fun ents, wpos, acts.
+        Ecs/sdkQuery2 h.pos_c h.actor_c fun ents, wpos, acts.
             i = local USize 0
             while i < ents.len.
                 when acts[i].kind == ST/actor_hero.
@@ -68,7 +68,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         R/setCamera g_cam 1.0
 
         ;; batch-render dungeon tiles (z = 0.0)
-        Ecs/sdkQuery1 h.tile_c. fun ents, tiles.
+        Ecs/sdkQuery1 h.tile_c fun ents, tiles.
             i = local USize 0
             while i < ents.len.
                 tl = tiles[i]
@@ -86,7 +86,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 i <- i + 1
 
         ;; batch-render sprites and actors (firing `GetDisplayTint` cascades for actors)
-        Ecs/sdkQuery2 h.pos_c h.sprite_c. fun ents, wpos, sprs.
+        Ecs/sdkQuery2 h.pos_c h.sprite_c fun ents, wpos, sprs.
             i = local USize 0
             while i < ents.len.
                 e = ents[i]
@@ -133,7 +133,7 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 i <- i + 1
 
         ;; floating health bars above actors (z = 2.0)
-        Ecs/sdkQuery2 h.pos_c h.hp_c. fun ents, wpos, hps.
+        Ecs/sdkQuery2 h.pos_c h.hp_c fun ents, wpos, hps.
             i = local USize 0
             while i < ents.len.
                 p = wpos[i]
@@ -152,19 +152,19 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
 
 ;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle entry points
 
-public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
 
-public mod_wire = fun () -> () with [/mem/Read 'Shared].
+public mod_wire = fun -> () with [/mem/Read 'Shared].
     ()
 
-public mod_ready = fun () -> () with [/mem/Read 'Shared].
+public mod_ready = fun -> () with [/mem/Read 'Shared].
     ()
 
-public on_reload = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public on_reload = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
 
-public on_unload = fun () -> (). ()
+public on_unload = fun -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [

@@ -40,7 +40,7 @@ public SimHandles = struct {
     .effect_of: Relation
 }
 
-public registerHandles = fun () -> SimHandles with [GroutEcs, /ctrl/Err].
+public registerHandles = fun -> SimHandles with [GroutEcs, /ctrl/Err].
     SimHandles{
         .pos_c = Ecs/sdkRegisterComponent Position "sim.Position"
         .vel_c = Ecs/sdkRegisterComponent Velocity "sim.Velocity"
@@ -121,7 +121,7 @@ public registerHandlersV2 = fun h: SimHandles -> () with [
     Ev/onGlobal g_eng_events.frame_begin priority_normal onFrameBegin
 
 ;;; Initial world population: spawns hero, attacker, and equipped iron plate armor.
-public onInit = fun () -> SimHandles with [
+public onInit = fun -> SimHandles with [
     GroutEcs
     GroutEvents
     /mem/ReadWrite 'Shared
@@ -147,7 +147,7 @@ public onInit = fun () -> SimHandles with [
     h
 
 ;;; Hot-reload lifecycle: re-bind existing handles and register v2 handlers without duplicating entities.
-public onReloadV2 = fun () -> SimHandles with [
+public onReloadV2 = fun -> SimHandles with [
     GroutEcs
     GroutEvents
     /mem/ReadWrite 'Shared
@@ -169,7 +169,7 @@ public onTickV1 = fun h: SimHandles -> ()
         /ctrl/Err
     ].
         dt = App/deltaSeconds ()
-        Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
+        Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
             i = local USize 0
             while i < ents.len.
                 p = Vec2 pos[i]
@@ -179,7 +179,7 @@ public onTickV1 = fun h: SimHandles -> ()
 
         hero_ent = local EntityId.null_entity
         attacker_ent = local EntityId.null_entity
-        Ecs/sdkQuery1 h.hp_c. fun ents, _hps.
+        Ecs/sdkQuery1 h.hp_c fun ents, _hps.
             i = local USize 0
             while i < ents.len.
                 e = ents[i]
@@ -198,7 +198,7 @@ public onTickV1 = fun h: SimHandles -> ()
             res = Ev/fireDown2 h.dmg_ev hero_ent @dmg h.equipped_by h.effect_of
             when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
                 hp_ptr.hp <- hp_ptr.hp - dmg.amount
-            _ = Ev/read h.counter_ev @g_counter_cursor. fun cev.
+            _ = Ev/read h.counter_ev @g_counter_cursor fun cev.
                 g_queued_counter_sum <- g_queued_counter_sum + cev.thorns_damage
 
 ;;; v2 hot-reloaded tick: 2x velocity boost and updated `DamageEvent` cascade.
@@ -213,7 +213,7 @@ public onTickV2 = fun h: SimHandles -> ()
         /ctrl/Err
     ].
         dt = App/deltaSeconds ()
-        Ecs/sdkQuery2 h.pos_c h.vel_c. fun ents, pos, vel.
+        Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
             i = local USize 0
             while i < ents.len.
                 p = Vec2 pos[i]
@@ -222,7 +222,7 @@ public onTickV2 = fun h: SimHandles -> ()
                 i <- i + 1
 
         hero_ent = local EntityId.null_entity
-        Ecs/sdkQuery2 h.pos_c h.hp_c. fun ents, _ps, _hps.
+        Ecs/sdkQuery2 h.pos_c h.hp_c fun ents, _ps, _hps.
             when ents.len > 0.
                 hero_ent <- ents[0]
 
@@ -235,20 +235,20 @@ public onTickV2 = fun h: SimHandles -> ()
             res = Ev/fireDown2 h.dmg_ev hero_ent @dmg h.equipped_by h.effect_of
             when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
                 hp_ptr.hp <- hp_ptr.hp - dmg.amount
-            _ = Ev/read h.counter_ev @g_counter_cursor. fun cev.
+            _ = Ev/read h.counter_ev @g_counter_cursor fun cev.
                 g_queued_counter_sum <- g_queued_counter_sum + cev.thorns_damage
 
 ;; Direct Tier-2 `/grout/mod` Wasm32 + native lifecycle exports (v1)
 
-public mod_declare = fun () -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- registerHandles ()
     g_eng_events <- Ev/register ()
 
-public mod_wire = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_wire = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     Ev/resetHandlers ()
     registerHandlersV1 (registerHandles ())
 
-public mod_ready = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_ready = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
     when Ecs/sdkEntityCount () == 0.
         h = g_handles
         hero = Ecs/sdkSpawn ()
@@ -264,10 +264,10 @@ public mod_ready = fun () -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Sha
         Ecs/sdkLink iron_plate h.equipped_by hero
         Ecs/sdkFlush ()
 
-public on_reload = fun () -> () with [/mem/Read 'Shared].
+public on_reload = fun -> () with [/mem/Read 'Shared].
     ()
 
-public on_unload = fun () -> (). ()
+public on_unload = fun -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
     with [
@@ -281,11 +281,11 @@ public on_tick = fun _dt: F32 -> ()
     ].
         onTickV1 g_handles
 
-public get_gen = fun () -> I32. 101
+public get_gen = fun -> I32. 101
 
-public get_frame_begin_seen = fun () -> I32 with [/mem/Read 'Shared]. g_frame_begin_seen
+public get_frame_begin_seen = fun -> I32 with [/mem/Read 'Shared]. g_frame_begin_seen
 
-public get_queued_counter_sum = fun () -> I32 with [/mem/Read 'Shared]. g_queued_counter_sum
+public get_queued_counter_sum = fun -> I32 with [/mem/Read 'Shared]. g_queued_counter_sum
 
 public probe_health = fun h: Health -> I32. h.hp
 
