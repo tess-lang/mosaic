@@ -15,9 +15,9 @@ st = /slate/text
 sw = /slate/widgets
 sfonts = /slate_fonts
 
-private tab_labels : array 3 (ptr 'Constant slice U8) = ["Overview", "BiDi & Inline", "Overlays & Scroll"]
-private dropdown_opts : array 4 (ptr 'Constant slice U8) = ["Vulkan 1.3 BDA", "Portable WebGPU", "Freestanding Native", "Wasm32 Sandbox"]
-private chip_tags : array 6 (ptr 'Constant slice U8) = ["Flex", "Flex-Wrap", "BiDi UAX #9", "OpenType", "SDF Shadows", "Scissor Batch"]
+private tab_labels : array _ str 'Constant = ["Overview", "BiDi & Inline", "Overlays & Scroll"]
+private dropdown_opts : array _ str 'Constant = ["Vulkan 1.3 BDA", "Portable WebGPU", "Freestanding Native", "Wasm32 Sandbox"]
+private chip_tags : array _ str 'Constant = ["Flex", "Flex-Wrap", "BiDi UAX #9", "OpenType", "SDF Shadows", "Scissor Batch"]
 
 private ShowcaseState = struct {
     .dark_theme: Bool = true
