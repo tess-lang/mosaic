@@ -33,7 +33,7 @@ private ShowcaseState = struct {
     .dd_selected: USize = 0
     .popover_open: Bool = false
     .modal_open: Bool = false
-    .latin_font: st/FontId = st/FontId.default
+    .latin_font: st/FontId = .default
     .last_stats: mui/UiRenderStats = mui/UiRenderStats{}
 }
 
@@ -86,7 +86,7 @@ private buildShowcase = fun
 ].
     sheet = if s.dark_theme. sc/StyleSheetId.default else sc/StyleSheetId.light
     dir : sc/Direction = if s.rtl. .rtl else .ltr
-    base_size : F32 = if s.latin_font == st/FontId.default. 14.0 else 15.0
+    base_size : F32 = if s.latin_font == .default. 14.0 else 15.0
     card_shadow : opt sc/ShadowDesc = if s.show_shadows.
         {
             .color = sc/rgba 0.0 0.0 0.0 0.55
@@ -342,7 +342,10 @@ private buildShowcase = fun
                         .style = { .padding = sc/padXY 12.0 6.0 }
                     } fun.
                         sw/label "Esc: Quit · Tab / Shift+Tab: Focus Navigation" { .class = sc/class_caption }
-                        sw/label (if s.latin_font == st/FontId.default. "Font: Embedded 8x8" else "Font: TrueType Analytical Rasterizer") { .class = sc/class_caption }
+                        sw/label
+                            if s.latin_font == .default. "Font: Embedded 8x8"
+                            else "Font: TrueType Analytical Rasterizer"
+                            { .class = sc/class_caption }
 
 private runShowcase = fun with [
     /mem/ReadWrite 'C
