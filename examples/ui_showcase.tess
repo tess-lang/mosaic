@@ -103,249 +103,264 @@ private buildShowcase = fun
     lnk_buf = local [U8 0] ** 40
     lnk_label = formatCount "clickable inline links" s.link_clicks lnk_buf[0 ..< 40]
 
-    _ = sc/withStyleSheet sheet fun.
-        sc/withDirection dir fun.
-            sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size } fun.
-                sc/col {
-                    .class = sc/class_root
-                    .sizing = sc/grow2 ()
-                    .style = { .padding = sc/pad 18.0, .gap = 14.0 }
-                } fun.
-                    ;; Top header bar with theme toggle, RTL direction toggle, and tab strip.
-                    sc/row {
-                        .class = sc/class_card
-                        .sizing = sc/growW ()
-                        .align_items = .center
-                        .justify = .space_between
-                        .style = {
-                            .padding = sc/padXY 16.0 12.0
-                            .gap = 12.0
-                            .shadow = card_shadow
-                        }
-                    } fun.
-                        sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
-                            sw/label "Slate + Mosaic Vulkan 1.3 Showcase" { .class = sc/class_heading }
-                            sc/inlineBox {
-                                .class = sc/class_badge_ok
-                                .style = { .padding = sc/padXY 8.0 3.0 }
-                            } fun.
-                                sc/text "SDF" {}
+    using sc/withStyleSheet sheet
+    using sc/withDirection dir
+    using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
 
-                        sc/row { .align_items = .center, .style = { .gap = 8.0 } } fun.
-                            b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
-                            when b_th.clicked. s.dark_theme <- not s.dark_theme
-                            b_dir = sw/button (if s.rtl. "Direction: RTL" else "Direction: LTR") { .id = "btn_dir" }
-                            when b_dir.clicked. s.rtl <- not s.rtl
-                            b_mod = sw/button "Open Modal" { .id = "btn_modal", .class = sc/class_button_primary }
-                            when b_mod.clicked. s.modal_open <- true
+    using sc/col {
+        .class = sc/class_root
+        .sizing = sc/grow2 ()
+        .style = { .padding = sc/pad 18.0, .gap = 14.0 }
+    }
 
-                    sw/tabBar tab_labels[0 ..< 3] @s.active_tab { .id = "main_tabs" }
+    ;; Top header bar with theme toggle, RTL direction toggle, and tab strip.
+    sc/row {
+        .class = sc/class_card
+        .sizing = sc/growW ()
+        .align_items = .center
+        .justify = .space_between
+        .style = {
+            .padding = sc/padXY 16.0 12.0
+            .gap = 12.0
+            .shadow = card_shadow
+        }
+    } fun.
+        sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
+            sw/label "Slate + Mosaic Vulkan 1.3 Showcase" { .class = sc/class_heading }
+            sc/inlineBox {
+                .class = sc/class_badge_ok
+                .style = { .padding = sc/padXY 8.0 3.0 }
+            } fun.
+                sc/text "SDF" {}
 
-                    ;; Main tab body.
-                    if s.active_tab == 0.
-                        _ = sc/row {
-                            .sizing = sc/grow2 ()
-                            .style = { .gap = 14.0 }
-                        } fun.
-                            ;; Left card: interactive widgets & BiDi textInput.
-                            sc/col {
-                                .class = sc/class_card
-                                .sizing = sc/sizing (sc/growWeight 1.3) (sc/grow ())
-                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
-                            } fun.
-                                sw/label "Interactive Controls" { .class = sc/class_heading }
-                                sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } } fun.
-                                    bp = sw/button pri_label { .id = "btn_pri", .class = sc/class_button_primary }
-                                    when bp.clicked. s.clicks <- s.clicks + 1
-                                    bd = sw/button "Reset" { .id = "btn_rst", .class = sc/class_button_danger }
-                                    when bd.clicked.
-                                        s.clicks <- 0
-                                        s.show_shadows <- true
-                                        s.show_border <- true
-                                        s.radio_choice <- 0
-                                        s.chip_mask <- 0b010101
-                                        s.slider_val <- 0.5
-                                    sw/button "Disabled" { .id = "btn_dis", .disabled = true }
+        sc/row { .align_items = .center, .style = { .gap = 8.0 } } fun.
+            b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
+            when b_th.clicked. s.dark_theme <- not s.dark_theme
+            b_dir = sw/button (if s.rtl. "Direction: RTL" else "Direction: LTR") { .id = "btn_dir" }
+            when b_dir.clicked. s.rtl <- not s.rtl
+            b_mod = sw/button "Open Modal" { .id = "btn_modal", .class = sc/class_button_primary }
+            when b_mod.clicked. s.modal_open <- true
 
-                                sc/row { .wrap = true, .style = { .gap = 16.0, .cross_gap = 8.0 }, .align_items = .center } fun.
-                                    sw/checkbox "Card drop shadows" @s.show_shadows { .id = "chk_shadows" }
-                                    sw/toggle "Accent border" @s.show_border { .id = "tog_border" }
+    sw/tabBar tab_labels[0 ..< 3] @s.active_tab { .id = "main_tabs" }
 
-                                sc/row { .wrap = true, .style = { .gap = 14.0, .cross_gap = 8.0 } } fun.
-                                    sw/radio "Sky" @s.radio_choice 0 { .id = "rad_0" }
-                                    sw/radio "Emerald" @s.radio_choice 1 { .id = "rad_1" }
-                                    sw/radio "Amber" @s.radio_choice 2 { .id = "rad_2" }
+    ;; Main tab body.
+    if s.active_tab == 0.
+        using sc/row {
+            .sizing = sc/grow2 ()
+            .style = { .gap = 14.0 }
+        }
 
-                                sw/divider false
-                                sw/slider @s.slider_val {
-                                    .id = "sl_main"
-                                    .min_val = 0.0
-                                    .max_val = 1.0
-                                    .sizing = sc/sizing (sc/grow ()) (sc/fixed 24.0)
-                                }
-                                sw/progressBar s.slider_val {
-                                    .sizing = sc/sizing (sc/grow ()) (sc/fixed 10.0)
-                                }
+        ;; Left card: interactive widgets & BiDi textInput.
+        sc/col {
+            .class = sc/class_card
+            .sizing = sc/sizing (sc/growWeight 1.3) (sc/grow ())
+            .style = { .padding = sc/pad 16.0, .gap = 12.0 }
+        } fun.
+            sw/label "Interactive Controls" { .class = sc/class_heading }
+            sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } } fun.
+                bp = sw/button pri_label { .id = "btn_pri", .class = sc/class_button_primary }
+                when bp.clicked. s.clicks <- s.clicks + 1
+                bd = sw/button "Reset" { .id = "btn_rst", .class = sc/class_button_danger }
+                when bd.clicked.
+                    s.clicks <- 0
+                    s.show_shadows <- true
+                    s.show_border <- true
+                    s.radio_choice <- 0
+                    s.chip_mask <- 0b010101
+                    s.slider_val <- 0.5
+                sw/button "Disabled" { .id = "btn_dis", .disabled = true }
 
-                                sw/label "Editable BiDi Text Input (supports Ctrl+A/C/X/V & selection):" { .class = sc/class_caption }
-                                sw/textInput text_buf {
-                                    .id = "ti_main"
-                                    .placeholder = "Type Latin or RTL text..."
-                                    .sizing = sc/growW ()
-                                }
+            sc/row { .wrap = true, .style = { .gap = 16.0, .cross_gap = 8.0 }, .align_items = .center } fun.
+                sw/checkbox "Card drop shadows" @s.show_shadows { .id = "chk_shadows" }
+                sw/toggle "Accent border" @s.show_border { .id = "tog_border" }
 
-                            ;; Right card: flex-wrap chips & aspect-ratio card.
-                            sc/col {
-                                .class = sc/class_card
-                                .sizing = sc/grow2 ()
-                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
-                            } fun.
-                                sw/label "Flex-Wrap Chip Gallery" { .class = sc/class_heading }
-                                sc/row {
-                                    .sizing = sc/growW ()
-                                    .wrap = true
-                                    .style = { .gap = 8.0, .cross_gap = 8.0 }
-                                } fun.
-                                    ci = local USize 0
-                                    while ci < 6.
-                                        sc/idScope (U64 ci) fun.
-                                            bit = U8 1 bshl /instr/castWrap U8 ci
-                                            sel = s.chip_mask band bit != 0
-                                            ch = sw/chip chip_tags[ci] sel {}
-                                            when ch.clicked.
-                                                s.chip_mask <- s.chip_mask bxor bit
-                                        ci <- ci + 1
+            sc/row { .wrap = true, .style = { .gap = 14.0, .cross_gap = 8.0 } } fun.
+                sw/radio "Sky" @s.radio_choice 0 { .id = "rad_0" }
+                sw/radio "Emerald" @s.radio_choice 1 { .id = "rad_1" }
+                sw/radio "Amber" @s.radio_choice 2 { .id = "rad_2" }
 
-                                sw/divider false
-                                sw/label "16:9 Aspect-Ratio Elevated Box" { .class = sc/class_caption }
-                                sc/box {
-                                    .class = sc/class_panel
-                                    .sizing = sc/sizing (sc/fixed 220.0) (sc/fit ())
-                                    .aspect_ratio = 16.0 / 9.0
-                                    .align_items = .center
-                                    .justify = .center
-                                    .style = {
-                                        .corner_radii = sc/radiiAll 12.0
-                                        .border_widths = if s.show_border. sc/borderAll 1.5 else sc/border_zero
-                                        .border_color = accent_color
-                                        .shadow = card_shadow
-                                    }
-                                } fun.
-                                    sw/label "16:9 SDF Card" {}
-                    else if s.active_tab == 1.
-                        ;; Tab 1: Rich BiDi inline flow with mixed scripts, inline badges, links, and decorations.
-                        _ = sc/col {
-                            .class = sc/class_card
-                            .sizing = sc/grow2 ()
-                            .style = { .padding = sc/pad 18.0, .gap = 14.0 }
-                        } fun.
-                            sw/label "Rich BiDi & Complex-Script Inline Flow" { .class = sc/class_heading }
-                            sc/flow { .sizing = sc/growW () } fun.
-                                sc/span "Slate shapes mixed paragraphs natively in pure Tess with " {}
-                                sc/inlineBox {
-                                    .class = sc/class_badge_accent
-                                    .style = { .padding = sc/padXY 6.0 2.0 }
-                                } fun.
-                                    sc/text "UAX #9 BiDi" {}
-                                sc/span " + " {}
-                                sc/inlineBox {
-                                    .class = sc/class_badge_ok
-                                    .style = { .padding = sc/padXY 6.0 2.0 }
-                                } fun.
-                                    sc/text "OpenType GSUB/GPOS" {}
-                                sc/span ", supporting " {}
-                                lnk = sw/link lnk_label { .id = "inl_link" }
-                                when lnk.clicked. s.link_clicks <- s.link_clicks + 1
-                                sc/span ", " {}
-                                sc/span "underlined" { .text_style = { .underline = true } }
-                                sc/span " and " {}
-                                sc/span "strikethrough" { .text_style = { .strikethrough = true } }
-                                sc/span " spans." {}
-                                sc/lineBreak ()
-                                sc/span "Automatic fallback (Arabic, Hebrew, Devanagari, Thai): " {}
-                                sc/span "مرحبا بالعالم · שלום · नमस्ते दुनिया · สวัสดี" { .text_style = { .font_size = 18.0 } }
-                                sc/lineBreak ()
-                                sc/span "Han Unification (JP vs SC): " {}
-                                sc/span "直 骨 海 (ja)" { .text_style = { .language = sc/otLanguageFromBcp47 "ja", .font_size = 18.0 } }
-                                sc/span "  /  " {}
-                                sc/span "直 骨 海 (zh-Hans)" { .text_style = { .language = sc/otLanguageFromBcp47 "zh-Hans", .font_size = 18.0 } }
-                                sc/lineBreak ()
-                                sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: " {}
-                                sc/span "\u{1F680} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{1F1FA}\u{1F1F8} \u{1F44B}\u{1F3FD}" { .text_style = { .font_size = 20.0 } }
-                    else
-                        ;; Tab 2: Floating overlays (tooltip, popover, dropdown, modal) + hardware-scissored scrollView.
-                        _ = sc/row {
-                            .sizing = sc/grow2 ()
-                            .style = { .gap = 14.0 }
-                        } fun.
-                            sc/col {
-                                .class = sc/class_card
-                                .sizing = sc/grow2 ()
-                                .style = { .padding = sc/pad 16.0, .gap = 12.0 }
-                            } fun.
-                                sw/label "Floating Overlays & Anchors" { .class = sc/class_heading }
-                                tt_btn = sw/button "Hover for Delayed Tooltip" { .id = "btn_tt" }
-                                sw/tooltip tt_btn "Anchored floating tooltip with viewport collision!" { .delay_sec = 0.25 }
+            sw/divider false
+            sw/slider @s.slider_val {
+                .id = "sl_main"
+                .min_val = 0.0
+                .max_val = 1.0
+                .sizing = sc/sizing (sc/grow ()) (sc/fixed 24.0)
+            }
+            sw/progressBar s.slider_val {
+                .sizing = sc/sizing (sc/grow ()) (sc/fixed 10.0)
+            }
 
-                                pop_btn = sw/button "Toggle Popover" { .id = "btn_pop" }
-                                when pop_btn.clicked. s.popover_open <- not s.popover_open
-                                sw/popover pop_btn.id @s.popover_open { .id = "pop_demo" } fun.
-                                    sc/col { .style = { .gap = 6.0 } } fun.
-                                        sw/label "Floating Popover" { .class = sc/class_heading }
-                                        sw/label "Press Escape or click outside to dismiss." { .class = sc/class_caption }
+            sw/label "Editable BiDi Text Input (supports Ctrl+A/C/X/V & selection):" { .class = sc/class_caption }
+            sw/textInput text_buf {
+                .id = "ti_main"
+                .placeholder = "Type Latin or RTL text..."
+                .sizing = sc/growW ()
+            }
 
-                                sw/label "Keyboard-Navigable Dropdown:" { .class = sc/class_caption }
-                                sw/dropdown dropdown_opts[0 ..< 4] @s.dd_selected { .id = "dd_backend" }
+        ;; Right card: flex-wrap chips & aspect-ratio card.
+        sc/col {
+            .class = sc/class_card
+            .sizing = sc/grow2 ()
+            .style = { .padding = sc/pad 16.0, .gap = 12.0 }
+        } fun.
+            sw/label "Flex-Wrap Chip Gallery" { .class = sc/class_heading }
+            sc/row {
+                .sizing = sc/growW ()
+                .wrap = true
+                .style = { .gap = 8.0, .cross_gap = 8.0 }
+            } fun.
+                ci = local USize 0
+                while ci < 6.
+                    do
+                        using sc/idScope (U64 ci)
+                        bit = U8 1 bshl /instr/castWrap U8 ci
+                        sel = s.chip_mask band bit != 0
+                        ch = sw/chip chip_tags[ci] sel {}
+                        when ch.clicked. s.chip_mask <- s.chip_mask bxor bit
+                    ci <- ci + 1
 
-                            sc/col {
-                                .class = sc/class_card
-                                .sizing = sc/grow2 ()
-                                .style = { .padding = sc/pad 16.0, .gap = 10.0 }
-                            } fun.
-                                sw/label "Hardware-Scissored ScrollView" { .class = sc/class_heading }
-                                sw/scrollView {
-                                    .id = "sv_showcase"
-                                    .sizing = sc/grow2 ()
-                                    .style = { .gap = 6.0 }
-                                } fun.
-                                    ri = local U32 0
-                                    while ri < 24.
-                                        sc/idScope (U64 ri) fun.
-                                            sc/row {
-                                                .class = sc/class_panel
-                                                .sizing = sc/growW ()
-                                                .justify = .space_between
-                                                .style = { .padding = sc/padXY 12.0 8.0 }
-                                            } fun.
-                                                sw/label "Scrollable Card Item" {}
-                                                sc/inlineBox {
-                                                    .class = if ri % 2 == 0. sc/class_badge_ok else sc/class_badge
-                                                    .style = { .padding = sc/padXY 8.0 2.0 }
-                                                } fun.
-                                                    sc/text (if ri % 2 == 0. "Active" else "Idle") {}
-                                        ri <- ri + 1
+            sw/divider false
+            sw/label "16:9 Aspect-Ratio Elevated Box" { .class = sc/class_caption }
+            sc/box {
+                .class = sc/class_panel
+                .sizing = sc/sizing (sc/fixed 220.0) (sc/fit ())
+                .aspect_ratio = 16.0 / 9.0
+                .align_items = .center
+                .justify = .center
+                .style = {
+                    .corner_radii = sc/radiiAll 12.0
+                    .border_widths = if s.show_border. sc/borderAll 1.5 else sc/border_zero
+                    .border_color = accent_color
+                    .shadow = card_shadow
+                }
+            } fun.
+                sw/label "16:9 SDF Card" {}
 
-                    ;; Modal dialog with backdrop & focus trap.
-                    sw/modal @s.modal_open { .id = "showcase_modal" } fun.
-                        sc/col { .style = { .gap = 12.0 } } fun.
-                            sw/label "Slate Modal Dialog" { .class = sc/class_heading }
-                            sw/label "Focus is trapped inside this modal. Press Escape or click Close." {}
-                            sc/row { .justify = .end, .style = { .gap = 8.0 } } fun.
-                                b_close = sw/button "Close Modal" { .id = "btn_close_modal", .class = sc/class_button_primary }
-                                when b_close.clicked. s.modal_open <- false
+        ()
+    else if s.active_tab == 1.
+        ;; Tab 1: Rich BiDi inline flow with mixed scripts, inline badges, links, and decorations.
+        using sc/col {
+            .class = sc/class_card
+            .sizing = sc/grow2 ()
+            .style = { .padding = sc/pad 18.0, .gap = 14.0 }
+        }
+        sw/label "Rich BiDi & Complex-Script Inline Flow" { .class = sc/class_heading }
 
-                    ;; Footer status bar.
-                    sc/row {
+        using sc/flow { .sizing = sc/growW () }
+        sc/span "Slate shapes mixed paragraphs natively in pure Tess with " {}
+        sc/inlineBox {
+            .class = sc/class_badge_accent
+            .style = { .padding = sc/padXY 6.0 2.0 }
+        } fun. sc/text "UAX #9 BiDi" {}
+        sc/span " + " {}
+        sc/inlineBox {
+            .class = sc/class_badge_ok
+            .style = { .padding = sc/padXY 6.0 2.0 }
+        } fun. sc/text "OpenType GSUB/GPOS" {}
+        sc/span ", supporting " {}
+        lnk = sw/link lnk_label { .id = "inl_link" }
+        when lnk.clicked. s.link_clicks <- s.link_clicks + 1
+        sc/span ", " {}
+        sc/span "underlined" { .text_style = { .underline = true } }
+        sc/span " and " {}
+        sc/span "strikethrough" { .text_style = { .strikethrough = true } }
+        sc/span " spans." {}
+        sc/lineBreak ()
+        sc/span "Automatic fallback (Arabic, Hebrew, Devanagari, Thai): " {}
+        sc/span "مرحبا بالعالم · שלום · नमस्ते दुनिया · สวัสดี" { .text_style = { .font_size = 18.0 } }
+        sc/lineBreak ()
+        sc/span "Han Unification (JP vs SC): " {}
+        sc/span "直 骨 海 (ja)" { .text_style = { .language = sc/otLanguageFromBcp47 "ja", .font_size = 18.0 } }
+        sc/span "  /  " {}
+        sc/span "直 骨 海 (zh-Hans)" { .text_style = { .language = sc/otLanguageFromBcp47 "zh-Hans", .font_size = 18.0 } }
+        sc/lineBreak ()
+        sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: " {}
+        sc/span "\u{1F680} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{1F1FA}\u{1F1F8} \u{1F44B}\u{1F3FD}" { .text_style = { .font_size = 20.0 } }
+
+        ()
+    else
+        ;; Tab 2: Floating overlays (tooltip, popover, dropdown, modal) + hardware-scissored scrollView.
+        using sc/row {
+            .sizing = sc/grow2 ()
+            .style = { .gap = 14.0 }
+        }
+
+        sc/col {
+            .class = sc/class_card
+            .sizing = sc/grow2 ()
+            .style = { .padding = sc/pad 16.0, .gap = 12.0 }
+        } fun.
+            sw/label "Floating Overlays & Anchors" { .class = sc/class_heading }
+            tt_btn = sw/button "Hover for Delayed Tooltip" { .id = "btn_tt" }
+            sw/tooltip tt_btn "Anchored floating tooltip with viewport collision!" { .delay_sec = 0.25 }
+
+            pop_btn = sw/button "Toggle Popover" { .id = "btn_pop" }
+            when pop_btn.clicked. s.popover_open <- not s.popover_open
+            sw/popover pop_btn.id @s.popover_open { .id = "pop_demo" } fun.
+                sc/col { .style = { .gap = 6.0 } } fun.
+                    sw/label "Floating Popover" { .class = sc/class_heading }
+                    sw/label "Press Escape or click outside to dismiss." { .class = sc/class_caption }
+
+            sw/label "Keyboard-Navigable Dropdown:" { .class = sc/class_caption }
+            sw/dropdown dropdown_opts[0 ..< 4] @s.dd_selected { .id = "dd_backend" }
+
+        sc/col {
+            .class = sc/class_card
+            .sizing = sc/grow2 ()
+            .style = { .padding = sc/pad 16.0, .gap = 10.0 }
+        } fun.
+            sw/label "Hardware-Scissored ScrollView" { .class = sc/class_heading }
+
+            using sw/scrollView {
+                .id = "sv_showcase"
+                .sizing = sc/grow2 ()
+                .style = { .gap = 6.0 }
+            }
+
+            ri = local U32 0
+
+            while ri < 24.
+                do
+                    using sc/idScope (U64 ri)
+                    using sc/row {
                         .class = sc/class_panel
                         .sizing = sc/growW ()
                         .justify = .space_between
-                        .style = { .padding = sc/padXY 12.0 6.0 }
-                    } fun.
-                        sw/label "Esc: Quit · Tab / Shift+Tab: Focus Navigation" { .class = sc/class_caption }
-                        sw/label
-                            if s.latin_font == .default. "Font: Embedded 8x8"
-                            else "Font: TrueType Analytical Rasterizer"
-                            { .class = sc/class_caption }
+                        .style = { .padding = sc/padXY 12.0 8.0 }
+                    }
+                    sw/label "Scrollable Card Item" {}
+
+                    using sc/inlineBox {
+                        .class = if ri % 2 == 0. sc/class_badge_ok else sc/class_badge
+                        .style = { .padding = sc/padXY 8.0 2.0 }
+                    }
+                    sc/text (if ri % 2 == 0. "Active" else "Idle") {}
+                ri <- ri + 1
+        ()
+
+    ;; Modal dialog with backdrop & focus trap.
+    sw/modal @s.modal_open { .id = "showcase_modal" } fun.
+        sc/col { .style = { .gap = 12.0 } } fun.
+            sw/label "Slate Modal Dialog" { .class = sc/class_heading }
+            sw/label "Focus is trapped inside this modal. Press Escape or click Close." {}
+            sc/row { .justify = .end, .style = { .gap = 8.0 } } fun.
+                b_close = sw/button "Close Modal" { .id = "btn_close_modal", .class = sc/class_button_primary }
+                when b_close.clicked. s.modal_open <- false
+
+    ;; Footer status bar.
+    using sc/row {
+        .class = sc/class_panel
+        .sizing = sc/growW ()
+        .justify = .space_between
+        .style = { .padding = sc/padXY 12.0 6.0 }
+    }
+    sw/label "Esc: Quit · Tab / Shift+Tab: Focus Navigation" { .class = sc/class_caption }
+    sw/label
+        if s.latin_font == .default. "Font: Embedded 8x8"
+        else "Font: TrueType Analytical Rasterizer"
+        { .class = sc/class_caption }
+
+    ()
 
 private runShowcase = fun with [
     /mem/ReadWrite 'C
@@ -420,9 +435,11 @@ private runShowcase = fun with [
 
         bridge.feedFromWindow mw @grout_inp dt @frame_inp
 
-        renderer.runTextShaper fun.
-            ui_ctx.runFrame @frame_inp fun.
-                buildShowcase @state @text_buf
+        _ = do
+            buildShowcase @state @text_buf
+        where
+            renderer.runTextShaper
+            ui_ctx.runFrame @frame_inp
 
         out_hints = local ui_ctx.frameOutput ()
         bridge.applyFrameOutput mw @out_hints
@@ -459,14 +476,13 @@ private runShowcase = fun with [
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during UI showcase run"
 
 public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-    do
-        /thread/onMainThread fun.
-            /c/c_allocator.run fun.
-                /time/host_clock.run fun.
-                    (/fs/hostFsRead 'C).run fun.
-                        runShowcase ()
+        runShowcase ()
         0
     where
         /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
             /io/println err.msg
             1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C

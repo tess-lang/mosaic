@@ -488,15 +488,15 @@ public main = fun -> I32 with [
     /host/Interop
 ].
     do
-        /thread/onMainThread fun.
-            /c/c_allocator.run fun.
-                /time/host_clock.run fun.
-                    (/fs/hostFsRead 'C).run fun.
-                        (/fs/hostFsWrite 'C).run fun.
-                            (/process/hostProcess 'C).run fun.
-                                runSandbox ()
+        runSandbox ()
         0
     where
         /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
             /io/println err.msg
             1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C
+        /fs/hostFsWrite 'C
+        /process/hostProcess 'C
