@@ -37,42 +37,6 @@ private ShowcaseState = struct {
     .last_stats: mui/UiRenderStats = mui/UiRenderStats{}
 }
 
-private formatCount = fun
-    prefix: str 'Constant
-    n_in: U32
-    buf: str $Rb
--> str Rb with [/mem/ReadWrite Rb].
-    pos = local USize 0
-    pi = local USize 0
-    while pi < prefix.len and pos < buf.len.
-        buf[pos] <- prefix[pi]
-        pos <- pos + 1
-        pi <- pi + 1
-    when pos + 2 < buf.len.
-        buf[pos] <- ' '
-        buf[pos + 1] <- '('
-        pos <- pos + 2
-        if n_in == 0.
-            when pos < buf.len.
-                buf[pos] <- '0'
-                pos <- pos + 1
-        else
-            tmp = local [U8 0] ** 12
-            dn = local USize 0
-            v = local n_in
-            while v > 0 and dn < 12.
-                tmp[dn] <- /instr/castWrap U8 ('0' + (v % 10))
-                dn <- dn + 1
-                v <- v / 10
-            while dn > 0 and pos < buf.len.
-                dn <- dn - 1
-                buf[pos] <- tmp[dn]
-                pos <- pos + 1
-        when pos < buf.len.
-            buf[pos] <- ')'
-            pos <- pos + 1
-    buf[0 ..< pos]
-
 private buildShowcase = fun
     s: ptr $Rs ShowcaseState
     text_buf: ptr $Rt (/mem/ArrayList 'C U8)
@@ -99,9 +63,9 @@ private buildShowcase = fun
         else if s.radio_choice == 2. sc/hex 0xFBBF24
         else sc/hex 0x38BDF8
     pri_buf = local [U8 0] ** 40
-    pri_label = formatCount "Primary Action" s.clicks pri_buf[0 ..< 40]
+    pri_label = /io/bufFmt pri_buf[0 ..< 40] "Primary Action ({})" s.clicks
     lnk_buf = local [U8 0] ** 40
-    lnk_label = formatCount "clickable inline links" s.link_clicks lnk_buf[0 ..< 40]
+    lnk_label = /io/bufFmt lnk_buf[0 ..< 40] "clickable inline links ({})" s.link_clicks
 
     using sc/withStyleSheet sheet
     using sc/withDirection dir
