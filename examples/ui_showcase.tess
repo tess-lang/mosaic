@@ -131,7 +131,7 @@ private buildShowcase = fun
                 .class = sc/class_badge_ok
                 .style = { .padding = sc/padXY 8.0 3.0 }
             } fun.
-                sc/text "SDF" {}
+                sc/text "SDF"
 
         sc/row { .align_items = .center, .style = { .gap = 8.0 } } fun.
             b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
@@ -215,7 +215,7 @@ private buildShowcase = fun
                         using sc/idScope (U64 ci)
                         bit = U8 1 bshl /instr/castWrap U8 ci
                         sel = s.chip_mask band bit != 0
-                        ch = sw/chip chip_tags[ci] sel {}
+                        ch = sw/chip chip_tags[ci] sel
                         when ch.clicked. s.chip_mask <- s.chip_mask bxor bit
                     ci <- ci + 1
 
@@ -234,7 +234,7 @@ private buildShowcase = fun
                     .shadow = card_shadow
                 }
             } fun.
-                sw/label "16:9 SDF Card" {}
+                sw/label "16:9 SDF Card"
 
         ()
     else if s.active_tab == 1.
@@ -247,34 +247,34 @@ private buildShowcase = fun
         sw/label "Rich BiDi & Complex-Script Inline Flow" { .class = sc/class_heading }
 
         using sc/flow { .sizing = sc/growW () }
-        sc/span "Slate shapes mixed paragraphs natively in pure Tess with " {}
+        sc/span "Slate shapes mixed paragraphs natively in pure Tess with "
         sc/inlineBox {
             .class = sc/class_badge_accent
             .style = { .padding = sc/padXY 6.0 2.0 }
-        } fun. sc/text "UAX #9 BiDi" {}
-        sc/span " + " {}
+        } fun. sc/text "UAX #9 BiDi"
+        sc/span " + "
         sc/inlineBox {
             .class = sc/class_badge_ok
             .style = { .padding = sc/padXY 6.0 2.0 }
-        } fun. sc/text "OpenType GSUB/GPOS" {}
-        sc/span ", supporting " {}
+        } fun. sc/text "OpenType GSUB/GPOS"
+        sc/span ", supporting "
         lnk = sw/link lnk_label { .id = "inl_link" }
         when lnk.clicked. s.link_clicks <- s.link_clicks + 1
-        sc/span ", " {}
+        sc/span ", "
         sc/span "underlined" { .text_style = { .underline = true } }
-        sc/span " and " {}
+        sc/span " and "
         sc/span "strikethrough" { .text_style = { .strikethrough = true } }
-        sc/span " spans." {}
+        sc/span " spans."
         sc/lineBreak ()
-        sc/span "Automatic fallback (Arabic, Hebrew, Devanagari, Thai): " {}
+        sc/span "Automatic fallback (Arabic, Hebrew, Devanagari, Thai): "
         sc/span "مرحبا بالعالم · שלום · नमस्ते दुनिया · สวัสดี" { .text_style = { .font_size = 18.0 } }
         sc/lineBreak ()
-        sc/span "Han Unification (JP vs SC): " {}
+        sc/span "Han Unification (JP vs SC): "
         sc/span "直 骨 海 (ja)" { .text_style = { .language = sc/otLanguageFromBcp47 "ja", .font_size = 18.0 } }
-        sc/span "  /  " {}
+        sc/span "  /  "
         sc/span "直 骨 海 (zh-Hans)" { .text_style = { .language = sc/otLanguageFromBcp47 "zh-Hans", .font_size = 18.0 } }
         sc/lineBreak ()
-        sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: " {}
+        sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: "
         sc/span "\u{1F680} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{1F1FA}\u{1F1F8} \u{1F44B}\u{1F3FD}" { .text_style = { .font_size = 20.0 } }
 
         ()
@@ -328,13 +328,13 @@ private buildShowcase = fun
                         .justify = .space_between
                         .style = { .padding = sc/padXY 12.0 8.0 }
                     }
-                    sw/label "Scrollable Card Item" {}
+                    sw/label "Scrollable Card Item"
 
                     using sc/inlineBox {
                         .class = if ri % 2 == 0. sc/class_badge_ok else sc/class_badge
                         .style = { .padding = sc/padXY 8.0 2.0 }
                     }
-                    sc/text (if ri % 2 == 0. "Active" else "Idle") {}
+                    sc/text (if ri % 2 == 0. "Active" else "Idle")
                 ri <- ri + 1
         ()
 
@@ -342,7 +342,7 @@ private buildShowcase = fun
     sw/modal @s.modal_open { .id = "showcase_modal" } fun.
         sc/col { .style = { .gap = 12.0 } } fun.
             sw/label "Slate Modal Dialog" { .class = sc/class_heading }
-            sw/label "Focus is trapped inside this modal. Press Escape or click Close." {}
+            sw/label "Focus is trapped inside this modal. Press Escape or click Close."
             sc/row { .justify = .end, .style = { .gap = 8.0 } } fun.
                 b_close = sw/button "Close Modal" { .id = "btn_close_modal", .class = sc/class_button_primary }
                 when b_close.clicked. s.modal_open <- false
