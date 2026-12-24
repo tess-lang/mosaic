@@ -4,6 +4,8 @@
 public ShaderModule = newtype struct {
     .handle: ~/ffi/vk/VkShaderModule = null
 } with
+    ;; C FFI `vkCreateShaderModule` reads `bytecode.ptr` through a raw pointer cast.
+    ;; tess-lint: allow(unused_effect)
     init = fun
         dev: ~/ffi/vk/VkDevice
         bytecode: ptr $R slice U32
@@ -21,6 +23,8 @@ public ShaderModule = newtype struct {
         ~/gpu/util/checkVk rc "vkCreateShaderModule failed"
         Self{ .handle = h }
 
+    ;; C FFI `vkCreateShaderModule` reads `bytes.ptr` through a raw pointer cast.
+    ;; tess-lint: allow(unused_effect)
     initBytes = fun
         dev: ~/ffi/vk/VkDevice
         bytes: str $R
@@ -530,7 +534,8 @@ public RingBuffer = fun T: Type -> Type.
             self.base_device_address + (/instr/castWrap U64 frame_id * /instr/castWrap U64 elem_size)
 
         devicePtr = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ~/gpu/shader_types/DevicePtr T with [/mem/Read R].
-            /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DevicePtr T) (self.getDeviceAddress frame_id)
+            addr = self.getDeviceAddress frame_id
+            /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DevicePtr T) addr
 
 ;;; Generic per-frame persistently mapped BDA array ring buffer for zero-copy instanced GPU batches.
 public SliceRingBuffer = fun T: Type -> Type.
@@ -593,4 +598,5 @@ public SliceRingBuffer = fun T: Type -> Type.
 
         deviceBuf = fun self: ptr $R Self, frame_id: ../frame/FrameId -> ~/gpu/shader_types/DeviceBuf T
             with [/mem/Read R].
-                /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DeviceBuf T) (self.getDeviceAddress frame_id)
+                addr = self.getDeviceAddress frame_id
+                /unsafe/eraseAction. /refl/bitCast (~/gpu/shader_types/DeviceBuf T) addr

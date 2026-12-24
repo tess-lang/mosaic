@@ -293,7 +293,7 @@ public SwapChain = newtype struct {
 
     destroySwapResources = fun self: ptr $R Self, dev: ~/ffi/vk/VkDevice -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /mem/Alloc 'C
         /host/Interop
     ].
@@ -320,7 +320,7 @@ public SwapChain = newtype struct {
 
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /mem/Alloc 'C
         /host/Interop
     ].

@@ -13,7 +13,6 @@ private fl_shift_min : U32 = 8
 private sl_log2 : U32 = 4
 private sl_count : U32 = 16
 private fl_count : U32 = 24
-private bin_count : USize = 384
 private invalid_node : U32 = 0xffff_ffff
 
 ;;; Default device-local memory pool block size (64 MiB).
@@ -106,7 +105,7 @@ public TlsfAllocator = newtype struct {
         self
 
     ;;; Release host metadata buffers owned by this TLSF allocator.
-    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C].
+    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc 'C].
         self.nodes.deinit ()
         self.recycled.deinit ()
         self.capacity <- 0
@@ -223,7 +222,7 @@ public TlsfAllocator = newtype struct {
             when chosen == invalid_node. return null
 
             self.removeFree chosen
-            blk_idx = local chosen
+            blk_idx = chosen
 
             ;; Split front alignment padding back into the free pool when needed.
             cur_off = (self.nodes.getPtr (USize blk_idx) catch unreachable).offset
@@ -698,7 +697,7 @@ public VulkanAllocator = newtype struct {
         i = local USize 0
         while i < self.blocks.len ().
             bp = self.blocks.getPtr i catch unreachable
-            when not bp.alive.
+            unless bp.alive.
                 bp.* <- blk
                 self.reserved_bytes <- self.reserved_bytes + block_size
                 return /instr/castWrap U32 i

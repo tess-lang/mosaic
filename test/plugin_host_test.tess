@@ -55,6 +55,8 @@ private makeSimManifest = fun id: str $Ri -> Mod/ModManifest 'C
         m
 
 ;;; Native handler with priority `-200` (runs before Wasm's `-100` armor handler) to test mixed-boundary priority.
+;; Callback signature is fixed by `World.onEvent`.
+;; tess-lint: allow(unused_effect)
 private onNativePreBoostDamage = fun
     _ctx: ptr 'C EventContext
     _entity: EntityId
@@ -460,10 +462,13 @@ private bgCall = fun
             _ => 3
         GenBind/WasmCallOut{ .status = st_u8, .exn_tag = out.exn_tag, .exn_nfields = /instr/castWrap U32 ef_sl.len }
 
+;; Callback signatures are fixed by generated `WasmBridge`.
+;; tess-lint: allow(unused_effect)
 private bgSaveScratch = fun ctx_p: ptr 'C Opaque -> U32 with [/mem/Read 'C, /host/Interop].
     bc = bgFromCtx ctx_p
     bc.scratch_cursor
 
+;; tess-lint: allow(unused_effect)
 private bgResetScratch = fun ctx_p: ptr 'C Opaque, mark: U32 -> () with [
     /mem/ReadWrite 'C
     /host/Interop
@@ -471,6 +476,7 @@ private bgResetScratch = fun ctx_p: ptr 'C Opaque, mark: U32 -> () with [
     bc = bgFromCtx ctx_p
     bc.scratch_cursor <- mark
 
+;; tess-lint: allow(unused_effect)
 private bgAllocScratch = fun ctx_p: ptr 'C Opaque, byte_len: U32, align: U32 -> U32
     with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
         bc = bgFromCtx ctx_p

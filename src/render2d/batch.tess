@@ -132,7 +132,6 @@ public Renderer2D = fun R: Region -> Type.
             /mem/ReadWrite R
             /mem/Alloc R
             /mem/ReadWrite 'C
-            /mem/Alloc 'C
             /host/Interop
             /ctrl/Err
         ].

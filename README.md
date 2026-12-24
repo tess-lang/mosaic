@@ -1,12 +1,12 @@
 # Mosaic
 
-Mosaic is a pure-Tess **Vulkan 1.3 + Wasmtime + ECS** 2D/3D engine (Layer 3 on top of `tess/` and `grout/`), with zero C++ dependencies.
+Mosaic is a pure-Tess **Vulkan 1.3 + Wasmtime + ECS** 2D/3D engine (Layer 3 on top of `tess/`, `grout/`, and `slate/`).
 
 ## Highlights
 
-- **Pure-Tess Vulkan 1.3 Sub-Allocator (`src/gpu/alloc.tess`):** O(1) TLSF bitmap pools separated by linear vs. optimal resource granularity (`bufferImageGranularity`), dedicated large-block fallback, BDA flag chaining, persistent host mapping, and live allocator telemetry—zero C++ / VMA / `libstdc++`.
-- **Bindless Vulkan 1.3 Renderer (`src/gpu/`, `src/render2d/`):** Dynamic rendering, Buffer Device Address (BDA), single global descriptor set for images/samplers, inline `shader [/attr/target .spirv64].` shaders, `/grout/gfx` backend with atomic shader hot-swap & rollback, and single-draw-call instanced `Renderer2D`.
-- **Reworked Unified Events (`src/events.tess`, `src/plugin/host.tess`):** Identical native and Wasm32 ergonomics across synchronous hierarchical cascades (`Ev/onWith`, `Ev/fireDown2`), world-level global handlers (`Ev/onGlobal`, `Ev/fireGlobal`), double-buffered cursor-tracked queued channels (`Ev/send`, `Ev/EventReader`), and automatic `EngineEvents` (`FrameBeginEvent`, `FrameEndEvent`, `WindowResizeEvent`, `KeyEvent`, `MouseButtonEvent`, `MouseScrollEvent`, `ModReloadedEvent`, `AssetReloadedEvent`).
+- **Pure-Tess Vulkan 1.3 Sub-Allocator (`src/gpu/alloc.tess`):** O(1) TLSF bitmap pools separated by linear vs. optimal resource granularity (`bufferImageGranularity`), dedicated large-block fallback, BDA flag chaining, persistent host mapping, and live allocator telemetry.
+- **Bindless Vulkan 1.3 Renderer (`src/gpu/`, `src/render2d/`, `src/ui/`):** Dynamic rendering, Buffer Device Address (BDA), single global descriptor set for images/samplers, inline `shader [/attr/target .spirv64].` shaders, `/grout/gfx` backend with atomic shader hot-swap & rollback, single-draw-call instanced `Renderer2D`, and `/mosaic/ui` SDF UI rendering for Slate.
+- **Unified Host & Guest Events (`src/events.tess`, `src/plugin/host.tess`):** Identical native and Wasm32 ergonomics across synchronous hierarchical cascades (`Ev/onWith`, `Ev/fireDown2`), world-level global handlers (`Ev/onGlobal`, `Ev/fireGlobal`), double-buffered cursor-tracked queued channels (`Ev/send`, `Ev/EventReader`), and automatic `EngineEvents` (`FrameBeginEvent`, `FrameEndEvent`, `WindowResizeEvent`, `KeyEvent`, `MouseButtonEvent`, `MouseScrollEvent`, `ModReloadedEvent`, `AssetReloadedEvent`).
 - **Capability-Isolated Wasm32 & Native Mods (`src/plugin/host.tess`, `src/sdk/render.tess`):** `PluginHost` wraps `/grout/host/WasmHost` with Mosaic's `"mosaic.render"` 2D quad capability, orchestrated via `/grout/mod` and live-recompiled in-process via `/grout/host/EmbedCompiler` + `/grout/reload/GuestReloader`.
 - **Declarative `.asset.tess` / `.tesspack` & Native `.so` Passes:** Zero-copy typed assets (`/grout/asset`, `AssetReloader`) and `--emit=sharedlib` custom render passes (`HotRenderPass` / `NativeReloader`) with `export_state` → `on_reload` state handoff.
 
@@ -53,13 +53,14 @@ Set `MOSAIC_VALIDATION=1` to enable Vulkan validation layers during interactive 
 
 ```text
 mosaic/
-├── package.tess                  # Pure Mosaic engine library manifest (zero C++ / VMA)
+├── package.tess                  # Mosaic engine library manifest
 ├── build.tess                    # Build DAG (deps, shaders, assets, plugins, test, demo, sandbox)
 ├── src/                          # Engine modules (no game-specific code)
-│   ├── api.tess, client.tess, events.tess, frame.tess, window.tess, lib.tess
+│   ├── api.tess, client.tess, events.tess, frame.tess, ui.tess, window.tess, lib.tess
 │   ├── gpu.tess, gpu/            # Pure-Tess TLSF Vulkan allocator, bindless layer & /grout/gfx backend
 │   ├── plugin/                   # PluginHost wrapping /grout/host/WasmHost with "mosaic.render" & EngineEvents
 │   ├── render2d.tess, render2d/  # Renderer2D, Camera2D, SpriteAtlas, HotRenderPass, inline shader
+│   ├── ui/                       # Single-draw-call bindless Vulkan 1.3 SDF renderer for /slate/*
 │   └── sdk/                      # Mosaic 2D Render ABI effect ("mosaic.render") + RenderQueue
 ├── test/                         # Engine unit & integration tests + test fixtures (suite.tess)
 └── examples/

@@ -95,7 +95,6 @@ private initNativeMods = fun nr: ptr 'C KH/NativeHostRunner -> NativeHandles
     with [
         /mem/ReadWrite 'Shared
         /mem/ReadWrite 'C
-        /mem/ReadWrite Ecs/EcsMem
         /mem/Alloc 'C
         /host/Interop
         /ctrl/Err

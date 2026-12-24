@@ -8,13 +8,11 @@
 ;;;   with `export_state` -> `on_reload` state handoff and compile-error rollback.
 
 Gfx = /grout/gfx
-Asset = /grout/asset
 Reload = /grout/reload
 World = /grout/ecs/World 'C 'C
 GroutGfxVk = /mosaic/gpu/grout_gfx
 HotPass = /mosaic/render2d/hot_pass
 PH = /mosaic/plugin/host
-R2DShader = /mosaic/render2d/shader
 Atlas = /mosaic/render2d/atlas
 Ren = /mosaic/sdk/render
 

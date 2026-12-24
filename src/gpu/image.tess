@@ -221,7 +221,7 @@ public ImageStore = newtype struct {
 
     ;;; Update the tracked `VkImageLayout` after a pipeline barrier.
     setLayout = fun self: ptr $R Self, img: Image, new_layout: ~/ffi/vk/VkImageLayout -> () with [
-        /mem/ReadWrite R
+        /mem/Read R
         /mem/ReadWrite 'C
         /ctrl/Err
     ].

@@ -229,7 +229,7 @@ public SamplerStore = newtype struct {
 
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /mem/Alloc 'C
         /host/Interop
     ].

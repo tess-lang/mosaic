@@ -75,7 +75,6 @@ public Window = newtype struct {
     -> () with [
         /mem/ReadWrite R
         /mem/Read RI
-        /mem/ReadWrite 'C
         /mem/Alloc 'C
         /thread/Affinity 'Main
         /host/Interop
@@ -107,7 +106,7 @@ public Window = newtype struct {
     ;;; Full teardown: destroys swapchain, Vulkan surface, and GLFW window.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /mem/Alloc 'C
         /thread/Affinity 'Main
         /host/Interop
@@ -203,7 +202,7 @@ public Window = newtype struct {
         entity: /grout/ecs/EntityId
     -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite Rm
+        /mem/Read Rm
         /mem/ReadWrite RM
         /mem/Alloc RM
         /host/Interop

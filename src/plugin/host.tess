@@ -60,16 +60,22 @@ public appPluginPolicy = fun -> /ext/PolicySpec 'C with [
 private rqFromEnv = fun env: opt ptr 'C Opaque -> ptr 'C RenderQueue.
     /unsafe/eraseAction. /refl/bitCast (ptr 'C RenderQueue) (env orelse unreachable)
 
+;; `/unsafe/eraseAction` erases both `/unsafe/Transmute` and `/mem/Read 'C` on unchecked buffer indexing.
+;; tess-lint: allow(unused_effect)
 private argU32 = fun args: opt ptr 'C buffer WT/TessVal, idx: USize -> U32 with [/mem/Read 'C].
     match args.
         val a => WRT/asU32 (WRT/fromRawVal (/unsafe/eraseAction a[idx]))
         null => 0
 
+;; `/unsafe/eraseAction` erases both `/unsafe/Transmute` and `/mem/Read 'C` on unchecked buffer indexing.
+;; tess-lint: allow(unused_effect)
 private argF32 = fun args: opt ptr 'C buffer WT/TessVal, idx: USize -> F32 with [/mem/Read 'C].
     match args.
         val a => WRT/asF32 (WRT/fromRawVal (/unsafe/eraseAction a[idx]))
         null => 0.0
 
+;; `/unsafe/eraseAction` erases both `/unsafe/Transmute` and `/mem/Write 'C` on unchecked buffer indexing.
+;; tess-lint: allow(unused_effect)
 private setRes0 = fun results: opt ptr 'C buffer WT/TessVal, v: WRT/WasmVal -> () with [/mem/Write 'C].
     when results is val r.
         /unsafe/eraseAction. do
@@ -223,7 +229,7 @@ public PluginHost = newtype struct {
         Self{ .grout_host = kh, .render = rq, .ev_tracker = trk }
 
     deinit = fun self: ptr $R Self -> ()
-        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop].
             (@self.grout_host).deinit ()
             when self.ev_tracker is val trk.
                 /mem/destroy trk
@@ -589,7 +595,6 @@ public PluginHost = newtype struct {
             /mem/Read R
             /mem/Read Rm
             /mem/Read Re
-            /mem/ReadWrite 'Shared
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -601,7 +606,6 @@ public PluginHost = newtype struct {
         with [
             /mem/Read R
             /mem/Read Rm
-            /mem/ReadWrite 'Shared
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -614,7 +618,6 @@ public PluginHost = newtype struct {
             /mem/Read R
             /mem/Read Rm
             /mem/Read Re
-            /mem/ReadWrite 'Shared
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -625,7 +628,6 @@ public PluginHost = newtype struct {
     tickAllWasmMods = fun self: ptr $R Self, dt: F32 -> ()
         with [
             /mem/Read R
-            /mem/ReadWrite 'Shared
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -636,7 +638,6 @@ public PluginHost = newtype struct {
     stepAppFrame = fun self: ptr $R Self, dt: F32 -> U32
         with [
             /mem/Read R
-            /mem/ReadWrite 'Shared
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -690,7 +691,6 @@ public PluginHost = newtype struct {
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /fs/FsRead 'C
-        /time/Clock
         Reload/GuestCompiler 'C
         Reload/ReloadMigrationHook 'C
         Reload/ShaderPipelineSwapper 'C

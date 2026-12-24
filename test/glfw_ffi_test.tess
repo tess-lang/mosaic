@@ -4,7 +4,7 @@
 KW = /grout/window
 
 test glfw_init_and_vulkan_extensions = fun -> () with [
-    /mem/ReadWrite 'C
+    /mem/Read 'C
     /host/Interop
     /ctrl/Err
 ].

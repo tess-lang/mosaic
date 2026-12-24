@@ -28,7 +28,7 @@ test window_two_phase_init_and_swapchain = fun -> () with [
 
             win = local /mosaic/window/Window.beginPreinit @inst win_cfg
             win_finalized = local false
-            defer (when not win_finalized. win.destroyPreinit @inst)
+            defer (unless win_finalized. win.destroyPreinit @inst)
 
             /ctrl/assert 'AssertionFailed (win.grout_win.handle != null and win.surface != null). "Window.beginPreinit returned null handle or surface"
             /ctrl/assert 'AssertionFailed (not win.shouldClose ()). "fresh window should not report shouldClose"

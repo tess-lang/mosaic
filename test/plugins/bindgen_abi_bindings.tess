@@ -132,7 +132,7 @@ asF64 = fun v: WasmVal -> F64.
     /refl/bitCast v.bits
 
 asBool = fun v: WasmVal -> Bool.
-    /instr/castWrap U32 v.bits != 0
+    (/instr/castWrap U32 v.bits) != 0
 
 zeroBytes = fun raw: ptr 'C buffer U8, byte_len: USize -> () with [/mem/Write 'C].
     i = local USize 0
@@ -151,7 +151,7 @@ readAtomU32 = fun raw: ptr 'C buffer U8, off: U32, width: U32, signed: Bool -> U
     when signed, width < 4, width > 0.
         sign_bit = /instr/shlWrap U32 1 (width * 8 - 1)
         when acc band sign_bit != 0.
-            mask = bnot /instr/shlWrap U32 1 (width * 8) - 1
+            mask = bnot (/instr/shlWrap U32 1 (width * 8) - 1)
             acc <- acc bor mask
     acc
 
@@ -221,15 +221,9 @@ checkCallOutcome = fun
 -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
     when out.status == 0. return
     when out.status == 2.
-        when
-            (bridge.resolve_tag_fn) bridge.ctx "__tag_Reject" is val tid
-            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
-        .
+        when (bridge.resolve_tag_fn) bridge.ctx "__tag_Reject" is val tid, (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid.
             /ctrl/fail 'WasmException "Reject"
-        when
-            (bridge.resolve_tag_fn) bridge.ctx "__tag_1" is val tid
-            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
-        .
+        when (bridge.resolve_tag_fn) bridge.ctx "__tag_1" is val tid, (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid.
             /ctrl/fail 'WasmException "__tag_1"
         /ctrl/fail 'WasmException "uncaught Wasm exception"
     when out.status == 1.

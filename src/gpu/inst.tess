@@ -38,7 +38,7 @@ public deviceTypeRank = fun ty: ~/ffi/vk/VkPhysicalDeviceType -> U32.
 
 debugCallback = fun
     message_severity: ~/ffi/vk/VkDebugUtilsMessageSeverityFlagBitsEXT
-    message_types: ~/ffi/vk/VkDebugUtilsMessageTypeFlagsEXT
+    _message_types: ~/ffi/vk/VkDebugUtilsMessageTypeFlagsEXT
     p_callback_data: opt ptr 'C ~/ffi/vk/VkDebugUtilsMessengerCallbackDataEXT
     p_user_data: opt ptr 'C Opaque
 -> ~/ffi/vk/VkBool32 with [/host/Interop].
@@ -200,7 +200,7 @@ public Instance = newtype struct {
         self: ptr $R Self
         pdev: ~/ffi/vk/VkPhysicalDevice
         req: RequiredFeatures
-    -> Bool with [/mem/Read R, /host/Interop].
+    -> Bool with [/host/Interop].
         f12 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan12Features
         f12.sType <- ~/ffi/vk/VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES
 
@@ -249,7 +249,6 @@ public Instance = newtype struct {
         pdev: ~/ffi/vk/VkPhysicalDevice
         required_exts: ptr $RE slice /c/CStr
     -> Bool with [
-        /mem/Read R
         /mem/Read RE
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -290,7 +289,7 @@ public Instance = newtype struct {
         self: ptr $R Self
         pdev: ~/ffi/vk/VkPhysicalDevice
         surface: ~/ffi/vk/VkSurfaceKHR
-    -> Bool with [/mem/Read R, /host/Interop, /ctrl/Err].
+    -> Bool with [/host/Interop, /ctrl/Err].
         fmt_count = local U32 0
         rc0 = ~/ffi/vk/vkGetPhysicalDeviceSurfaceFormatsKHR pdev surface (~/util/asCPtr @fmt_count) null
         ~/gpu/util/checkVk rc0 "vkGetPhysicalDeviceSurfaceFormatsKHR failed"
@@ -306,7 +305,6 @@ public Instance = newtype struct {
         pdev: ~/ffi/vk/VkPhysicalDevice
         surface: opt ~/ffi/vk/VkSurfaceKHR
     -> opt QueueAllocation with [
-        /mem/Read R
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /host/Interop

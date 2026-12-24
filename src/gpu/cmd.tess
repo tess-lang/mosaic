@@ -173,7 +173,7 @@ public CommandBuffer = newtype struct {
 
     reset = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /host/Interop
         /ctrl/Err
     ].
@@ -206,7 +206,7 @@ public CommandBuffer = newtype struct {
         self.staging.reset ()
         self.flushed <- false
 
-    flush = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop].
+    flush = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /host/Interop].
         when self.flushed. return
         self.flushed <- true
         mem_bar = local ~/ffi/vk/VkMemoryBarrier{
@@ -288,6 +288,8 @@ public CommandBuffer = newtype struct {
         vp = local viewport
         ~/ffi/vk/vkCmdSetViewport self.handle 0 1 (~/util/asCPtr @vp)
 
+    ;; C FFI `vkCmdSetViewport` reads `viewports.ptr` through a raw pointer cast.
+    ;; tess-lint: allow(unused_effect)
     setViewports = fun self: ptr $R Self, viewports: ptr $RV slice ~/ffi/vk/VkViewport -> () with [
         /mem/Read R
         /mem/Read RV
@@ -317,6 +319,8 @@ public CommandBuffer = newtype struct {
         self.setViewport (~/gpu/types/Viewport.fromExtent extent)
         self.setScissor (~/gpu/types/Rect2D.fromExtent extent)
 
+    ;; C FFI `vkCmdSetScissor` reads `scissors.ptr` through a raw pointer cast.
+    ;; tess-lint: allow(unused_effect)
     setScissors = fun self: ptr $R Self, scissors: ptr $RS slice ~/ffi/vk/VkRect2D -> () with [
         /mem/Read R
         /mem/Read RS
@@ -392,7 +396,7 @@ public CommandBuffer = newtype struct {
         area: ~/ffi/vk/VkRect2D
         clear_color: opt /math/Vec4
         clear_depth_stencil: opt ~/ffi/vk/VkClearDepthStencilValue
-    -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err].
+    -> () with [/mem/ReadWrite R, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidState (self.area == null). "beginRendering called while already rendering"
         self.flush ()
 
@@ -486,7 +490,7 @@ public CommandBuffer = newtype struct {
         pipeline: ptr $RP ~/gpu/pipeline/RawPipeline
     -> () with [/mem/ReadWrite R, /mem/Read RP, /mem/Read 'C, /host/Interop, /ctrl/Err].
         is_compute = pipeline.kind == .compute
-        when not is_compute.
+        unless is_compute.
             /ctrl/assert 'InvalidState (self.area != null). "bindPipeline requires active beginRendering"
         /ctrl/assert 'InvalidState (self.pipeline == null). "pipeline already bound"
         gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
@@ -535,7 +539,7 @@ public CommandBuffer = newtype struct {
     unbindRawPipeline = fun
         self: ptr $R Self
         pipeline: ptr $RP ~/gpu/pipeline/RawPipeline
-    -> () with [/mem/ReadWrite R, /mem/Read RP, /ctrl/Err].
+    -> () with [/mem/ReadWrite R, /ctrl/Err].
         bp = self.pipeline orelse /ctrl/fail 'InvalidState "no pipeline currently bound"
         expected = /unsafe/eraseAction. /refl/bitCast USize (~/util/asCPtr pipeline)
         actual = /unsafe/eraseAction. /refl/bitCast USize bp.state
@@ -557,6 +561,8 @@ public CommandBuffer = newtype struct {
         }
         body bound
 
+    ;; C FFI `vkCmdPushConstants` reads `data` through an opaque pointer cast.
+    ;; tess-lint: allow(unused_effect)
     pushConstantsRaw = fun
         self: ptr $R Self
         data: ptr $RD $T

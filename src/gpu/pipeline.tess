@@ -623,7 +623,7 @@ public HotPipeline = fun PC: Type -> Type.
         deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
             /mem/ReadWrite R
             /mem/Read RG
-            /mem/ReadWrite 'C
+            /mem/Read 'C
             /mem/Alloc 'C
             /host/Interop
         ].

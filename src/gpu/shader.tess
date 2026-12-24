@@ -42,7 +42,7 @@ public ShaderManifest = newtype struct {
     .uses_bindless_images: Bool = false
     .uses_bindless_samplers: Bool = false
 } with
-    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C].
+    deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc 'C].
         self.vert_entry.deinit ()
         self.frag_entry.deinit ()
         self.comp_entry.deinit ()
@@ -50,17 +50,17 @@ public ShaderManifest = newtype struct {
         self.has_fragment <- false
         self.has_compute <- false
 
-    vertEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
+    vertEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /ctrl/Err].
         /ctrl/assert 'ShaderManifestMismatch self.has_vertex. "shader manifest has no vertex stage"
         sl = self.vert_entry.slice ()
         /unsafe/eraseAction. /refl/bitCast /c/CStr sl.ptr
 
-    fragEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
+    fragEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /ctrl/Err].
         /ctrl/assert 'ShaderManifestMismatch self.has_fragment. "shader manifest has no fragment stage"
         sl = self.frag_entry.slice ()
         /unsafe/eraseAction. /refl/bitCast /c/CStr sl.ptr
 
-    compEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
+    compEntryCStr = fun self: ptr $R Self -> /c/CStr with [/mem/Read R, /ctrl/Err].
         /ctrl/assert 'ShaderManifestMismatch self.has_compute. "shader manifest has no compute stage"
         sl = self.comp_entry.slice ()
         /unsafe/eraseAction. /refl/bitCast /c/CStr sl.ptr
@@ -349,7 +349,7 @@ public ShaderProgram = newtype struct {
     deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
         /mem/ReadWrite R
         /mem/Read RG
-        /mem/ReadWrite 'C
+        /mem/Read 'C
         /mem/Alloc 'C
         /host/Interop
     ].

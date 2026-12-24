@@ -151,6 +151,8 @@ public Device = newtype struct {
         rc = ~/ffi/vk/vkDeviceWaitIdle self.handle
         ~/gpu/util/checkVk rc "vkDeviceWaitIdle failed"
 
+    ;; C FFI `/c/strlen` reads `self.props.deviceName` through a raw pointer cast.
+    ;; tess-lint: allow(unused_effect)
     nameLen = fun self: ptr $R Self -> USize with [/mem/Read R, /host/Interop].
         name_ptr: /c/CStr = /unsafe/eraseAction. /refl/bitCast /c/CStr @self.props.deviceName
         /c/strlen name_ptr

@@ -38,7 +38,6 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         R/Render
         /mem/ReadWrite 'Shared
         /mem/Read EcsMem
-        /ctrl/Err
     ].
         dt = /math/clamp (App/deltaSeconds ()) 0.001 0.1
         elapsed : F32 = /refl/convert (App/elapsedSeconds ())
@@ -155,11 +154,9 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
 public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
 
-public mod_wire = fun -> () with [/mem/Read 'Shared].
-    ()
+public mod_wire = fun -> (). ()
 
-public mod_ready = fun -> () with [/mem/Read 'Shared].
-    ()
+public mod_ready = fun -> (). ()
 
 public on_reload = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     _ = onInit ()
@@ -175,6 +172,5 @@ public on_tick = fun _dt: F32 -> ()
         R/Render
         /mem/ReadWrite 'Shared
         /mem/Read EcsMem
-        /ctrl/Err
     ].
         onTickWith g_handles

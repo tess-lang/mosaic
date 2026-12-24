@@ -4,7 +4,7 @@ Ecs = /grout/ecs
 BM = ~/mods/behavior/main
 ST = ~/types
 
-public mod_declare = fun -> () with [Ecs/GroutEcs, /mem/Write 'Shared, /ctrl/Err].
+public mod_declare = fun -> () with [Ecs/GroutEcs, /ctrl/Err].
     _ = ST/registerHandles ()
 
 public mod_wire = fun -> () with [
@@ -16,11 +16,9 @@ public mod_wire = fun -> () with [
     Ecs/resetSdkHandlers ()
     _ = BM/registerV2 ()
 
-public mod_ready = fun -> () with [/mem/Read 'Shared].
-    ()
+public mod_ready = fun -> (). ()
 
-public on_reload = fun -> () with [/mem/Read 'Shared].
-    ()
+public on_reload = fun -> (). ()
 
 public on_unload = fun -> (). ()
 

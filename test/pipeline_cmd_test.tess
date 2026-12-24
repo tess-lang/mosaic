@@ -11,7 +11,7 @@ BadPushConstants = struct [/attr/scalar] {
     .vbo: /mosaic/gpu/shader_types/DeviceBuf Vertex
 }
 
-test swap_chain_helpers = fun -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err].
+test swap_chain_helpers = fun -> () with [/ctrl/Err].
     ;; findActualExtent with fixed currentExtent
     caps_fixed = local /mem/zeroes /mosaic/ffi/vk/VkSurfaceCapabilitiesKHR
     caps_fixed.currentExtent <- { .width = 800, .height = 600 }

@@ -166,7 +166,6 @@ public onTickV1 = fun h: SimHandles -> ()
         App/GroutTime
         /mem/ReadWrite 'Shared
         /mem/ReadWrite EcsMem
-        /ctrl/Err
     ].
         dt = App/deltaSeconds ()
         Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
@@ -210,7 +209,6 @@ public onTickV2 = fun h: SimHandles -> ()
         App/GroutTime
         /mem/ReadWrite 'Shared
         /mem/ReadWrite EcsMem
-        /ctrl/Err
     ].
         dt = App/deltaSeconds ()
         Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
@@ -248,7 +246,7 @@ public mod_wire = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared,
     Ev/resetHandlers ()
     registerHandlersV1 (registerHandles ())
 
-public mod_ready = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared, /ctrl/Err].
+public mod_ready = fun -> () with [GroutEcs, /mem/Read 'Shared].
     when Ecs/sdkEntityCount () == 0.
         h = g_handles
         hero = Ecs/sdkSpawn ()
@@ -264,8 +262,7 @@ public mod_ready = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared
         Ecs/sdkLink iron_plate h.equipped_by hero
         Ecs/sdkFlush ()
 
-public on_reload = fun -> () with [/mem/Read 'Shared].
-    ()
+public on_reload = fun -> (). ()
 
 public on_unload = fun -> (). ()
 
@@ -277,7 +274,6 @@ public on_tick = fun _dt: F32 -> ()
         App/GroutTime
         /mem/ReadWrite 'Shared
         /mem/ReadWrite EcsMem
-        /ctrl/Err
     ].
         onTickV1 g_handles
 

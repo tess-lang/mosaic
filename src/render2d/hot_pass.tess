@@ -125,7 +125,7 @@ public HotRenderPass = newtype struct {
         /ctrl/Err
     ].
         /fs/mkdir 'C cache_dir
-        desc = local (Reload/NativeModuleDesc 'C){
+        desc = (Reload/NativeModuleDesc 'C){
             .name = dupC (self.pass_name.slice ())
             .source_path = dupC source_path
             .cache_dir = dupC cache_dir
@@ -141,7 +141,7 @@ public HotRenderPass = newtype struct {
         queue: ptr 'C (Ren/RenderQueue 'C)
         dt: F32
     -> I32 with [
-        /mem/ReadWrite R
+        /mem/Read R
         /mem/ReadWrite 'C
         /mem/Alloc 'C
         /host/Interop

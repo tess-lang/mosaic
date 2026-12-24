@@ -135,11 +135,9 @@ public mod_wire = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared,
     Ev/resetHandlers ()
     _ = registerV1 ()
 
-public mod_ready = fun -> () with [/mem/Read 'Shared].
-    ()
+public mod_ready = fun -> (). ()
 
-public on_reload = fun -> () with [/mem/Read 'Shared].
-    ()
+public on_reload = fun -> (). ()
 
 public on_unload = fun -> (). ()
 

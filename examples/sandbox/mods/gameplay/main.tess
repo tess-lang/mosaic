@@ -31,7 +31,7 @@ private spawnSpark = fun
     vel: Vec2
     rgb: /math/Vec3
     life: F32
--> () with [GroutEcs, /ctrl/Err].
+-> () with [GroutEcs].
     p = Ecs/sdkSpawn ()
     Ecs/sdkAdd p h.pos_c pos
     Ecs/sdkAdd p h.vel_c vel
@@ -53,7 +53,7 @@ private spawnBurst = fun
     h: ST/SandboxHandles
     pos: Vec2
     rgb: /math/Vec3
--> () with [GroutEcs, /ctrl/Err].
+-> () with [GroutEcs].
     spawnSpark h pos [2.2, -1.4] rgb 0.45
     spawnSpark h pos [-2.1, -1.6] rgb 0.45
     spawnSpark h pos [1.8, 1.9] rgb 0.40
@@ -130,7 +130,7 @@ private spawnActor = fun
     hp: I32
     atk: I32
     tile_ent: EntityId
--> EntityId with [GroutEcs, /ctrl/Err].
+-> EntityId with [GroutEcs].
     e = Ecs/sdkSpawn ()
     Ecs/sdkAdd e h.grid_c g
     Ecs/sdkAdd e h.pos_c [/refl/convert g[0], /refl/convert g[1]]
@@ -158,7 +158,7 @@ private applyDamageCascade = fun
     attacker: EntityId
     defender: EntityId
     base_amount: I32
--> () with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+-> () with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem].
     ev = local ST/BeforeApplyDamage{
         .attacker_raw = attacker.raw ()
         .amount = base_amount
@@ -191,7 +191,7 @@ private tryStepActor = fun
     h: ST/SandboxHandles
     actor: EntityId
     delta: Vec2i
--> Bool with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem, /ctrl/Err].
+-> Bool with [GroutEcs, GroutEcsSlab, GroutEvents, /mem/ReadWrite EcsMem].
     gp_ptr = Ecs/sdkGet actor h.grid_c orelse return false
     act_ptr = Ecs/sdkGet actor h.actor_c orelse return false
     act_ptr.facing <- delta
@@ -241,7 +241,7 @@ private toggleHeroStatus = fun
     hero: EntityId
     status_kind: U32
     power: I32
--> () with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem, /ctrl/Err].
+-> () with [GroutEcs, GroutEcsSlab, /mem/Read EcsMem].
     existing = local EntityId.null_entity
     Ecs/sdkQuery1 h.status_c fun ents, stats.
         i = local USize 0
@@ -264,7 +264,7 @@ private toggleHeroStatus = fun
 
 ;;; Populate the initial 20x14 dungeon world, hero + iron plate armor, monsters, and `SandboxStats` resource.
 public onInit = fun -> ST/SandboxHandles
-    with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, /mem/ReadWrite 'Shared, /ctrl/Err].
         h = ST/registerHandles ()
         g_handles <- h
 
@@ -329,7 +329,6 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
         App/GroutTime
         Win/GroutInput
         /mem/ReadWrite EcsMem
-        /ctrl/Err
     ].
         dt = /math/clamp (App/deltaSeconds ()) 0.001 0.1
         hero = findHero h
@@ -503,11 +502,10 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
 public mod_declare = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
     g_handles <- ST/registerHandles ()
 
-public mod_wire = fun -> () with [/mem/Read 'Shared].
-    ()
+public mod_wire = fun -> (). ()
 
 public mod_ready = fun -> ()
-    with [GroutEcs, GroutEcsSlab, /mem/ReadWrite 'Shared, /mem/ReadWrite EcsMem, /ctrl/Err].
+    with [GroutEcs, /mem/ReadWrite 'Shared, /ctrl/Err].
         _ = onInit ()
 
 public on_reload = fun -> () with [GroutEcs, /mem/Write 'Shared, /ctrl/Err].
@@ -524,6 +522,5 @@ public on_tick = fun _dt: F32 -> ()
         Win/GroutInput
         /mem/Read 'Shared
         /mem/ReadWrite EcsMem
-        /ctrl/Err
     ].
         onTickWith g_handles
