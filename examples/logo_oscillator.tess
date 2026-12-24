@@ -26,21 +26,20 @@ PushConstants = struct [/attr/scalar] {
 }
 
 osc_shader = shader [/attr/target .spirv64].
+    Varyings = struct {
+        .local_uv: vec 2 F32
+        .color: vec 4 F32
+        .fill: vec 4 F32
+        .kind [/attr/flat]: U32
+        .aa: F32
+    }
+
     pc = shared 'PushConstant PushConstants
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
     instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
     position = shared 'Output [/attr/builtin .position] vec 4 F32
-    vs_local = shared 'Output [/attr/location 0] vec 2 F32
-    vs_color = shared 'Output [/attr/location 1] vec 4 F32
-    vs_fill = shared 'Output [/attr/location 2] vec 4 F32
-    vs_kind = shared 'Output [/attr/location 3, /attr/flat] U32
-    vs_aa = shared 'Output [/attr/location 4] F32
-
-    fs_local = shared 'Input [/attr/location 0] vec 2 F32
-    fs_color = shared 'Input [/attr/location 1] vec 4 F32
-    fs_fill = shared 'Input [/attr/location 2] vec 4 F32
-    fs_kind = shared 'Input [/attr/location 3, /attr/flat] U32
-    fs_aa = shared 'Input [/attr/location 4] F32
+    vs_out = shared 'Output Varyings
+    fs_in = shared 'Input Varyings
     out_color = shared 'Output [/attr/location 0] vec 4 F32
 
     public vert = fun -> () with [
@@ -68,44 +67,47 @@ osc_shader = shader [/attr/target .spirv64].
 
         ndc_x = world_p[0] / u.aspect
         ndc_y = world_p[1]
-        position <- /math/vec4 ndc_x ndc_y 0.0 1.0
-        vs_local <- local_uv
-        vs_color <- q.color
-        vs_fill <- q.fill
-        vs_kind <- q.kind
         min_half = if q.half_size[0] < q.half_size[1]. q.half_size[0] else q.half_size[1]
-        vs_aa <- if min_half > 0.0001. u.px_scale / min_half else 0.02
+        position <- /math/vec4 ndc_x ndc_y 0.0 1.0
+        vs_out <- Varyings{
+            .local_uv = local_uv
+            .color = q.color
+            .fill = q.fill
+            .kind = q.kind
+            .aa = if min_half > 0.0001. u.px_scale / min_half else 0.02
+        }
 
     public frag = fun -> () with [
         /attr/stage .fragment
         /mem/Read 'Input
         /mem/Write 'Output
     ].
-        aa = /math/clamp fs_aa 0.004 0.15
-        if fs_kind == 0.
+        v: Varyings = fs_in
+        aa = /math/clamp v.aa 0.004 0.15
+        if v.kind == 0.
             ;; Hairline triangle edge with soft analytical edge anti-aliasing.
-            dy = /math/abs fs_local[1]
+            dy = /math/abs v.local_uv[1]
             cov = 1.0 - /math/smoothstep (1.0 - aa * 2.0) 1.0 dy
-            a = fs_color[3] * cov
-            out_color <- /math/vec4 (fs_color[0] * a) (fs_color[1] * a) (fs_color[2] * a) a
+            a = v.color[3] * cov
+            out_color <- /math/vec4 (v.color[0] * a) (v.color[1] * a) (v.color[2] * a) a
         else
             ;; Hollow square/diamond control-point handle (rotated 45 deg in world space)
             ;; with dark interior masking the hairline triangle and a crisp center vertex pip.
-            d = /math/max (/math/abs fs_local[0]) (/math/abs fs_local[1])
+            d = /math/max (/math/abs v.local_uv[0]) (/math/abs v.local_uv[1])
             outer_a = 1.0 - /math/smoothstep (1.0 - aa * 2.0) 1.0 d
             inner_t = 1.0 - /math/smoothstep (0.64 - aa * 2.0) (0.64 + aa * 0.5) d
             pip_t = 1.0 - /math/smoothstep (0.24 - aa * 2.0) (0.24 + aa * 0.5) d
 
             ;; Layer stroke -> dark interior fill -> crisp white center pip.
-            base_r = fs_color[0] * (1.0 - inner_t) + fs_fill[0] * inner_t
-            base_g = fs_color[1] * (1.0 - inner_t) + fs_fill[1] * inner_t
-            base_b = fs_color[2] * (1.0 - inner_t) + fs_fill[2] * inner_t
+            base_r = v.color[0] * (1.0 - inner_t) + v.fill[0] * inner_t
+            base_g = v.color[1] * (1.0 - inner_t) + v.fill[1] * inner_t
+            base_b = v.color[2] * (1.0 - inner_t) + v.fill[2] * inner_t
 
             pip_r = base_r * (1.0 - pip_t) + 0.973 * pip_t
             pip_g = base_g * (1.0 - pip_t) + 0.973 * pip_t
             pip_b = base_b * (1.0 - pip_t) + 0.949 * pip_t
 
-            a = fs_color[3] * outer_a
+            a = v.color[3] * outer_a
             out_color <- /math/vec4 (pip_r * a) (pip_g * a) (pip_b * a) a
 
 private lerpF32 = fun a: F32, b: F32, t: F32 -> F32.

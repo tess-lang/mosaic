@@ -63,9 +63,9 @@ private buildShowcase = fun
         else if s.radio_choice == 2. sc/hex 0xFBBF24
         else sc/hex 0x38BDF8
     pri_buf = local [U8 0] ** 40
-    pri_label = /io/bufFmt pri_buf[0 ..< 40] "Primary Action ({})" s.clicks
+    pri_label = /io/bufFmt pri_buf[..] "Primary Action ({})" s.clicks
     lnk_buf = local [U8 0] ** 40
-    lnk_label = /io/bufFmt lnk_buf[0 ..< 40] "clickable inline links ({})" s.link_clicks
+    lnk_label = /io/bufFmt lnk_buf[..] "clickable inline links ({})" s.link_clicks
 
     using sc/withStyleSheet sheet
     using sc/withDirection dir
@@ -105,7 +105,7 @@ private buildShowcase = fun
             b_mod = sw/button "Open Modal" { .id = "btn_modal", .class = sc/class_button_primary }
             when b_mod.clicked. s.modal_open <- true
 
-    sw/tabBar tab_labels[0 ..< 3] @s.active_tab { .id = "main_tabs" }
+    sw/tabBar tab_labels[..] @s.active_tab { .id = "main_tabs" }
 
     ;; Main tab body.
     if s.active_tab == 0.
@@ -199,8 +199,6 @@ private buildShowcase = fun
                 }
             } fun.
                 sw/label "16:9 SDF Card"
-
-        ()
     else if s.active_tab == 1.
         ;; Tab 1: Rich BiDi inline flow with mixed scripts, inline badges, links, and decorations.
         using sc/col {
@@ -240,8 +238,6 @@ private buildShowcase = fun
         sc/lineBreak ()
         sc/span "RGBA8 Color Emoji + U+FE0F/U+FE0E: "
         sc/span "\u{1F680} \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466} \u{2764}\u{FE0F} \u{2764}\u{FE0E} \u{1F1FA}\u{1F1F8} \u{1F44B}\u{1F3FD}" { .text_style = { .font_size = 20.0 } }
-
-        ()
     else
         ;; Tab 2: Floating overlays (tooltip, popover, dropdown, modal) + hardware-scissored scrollView.
         using sc/row {
@@ -266,7 +262,7 @@ private buildShowcase = fun
                     sw/label "Press Escape or click outside to dismiss." { .class = sc/class_caption }
 
             sw/label "Keyboard-Navigable Dropdown:" { .class = sc/class_caption }
-            sw/dropdown dropdown_opts[0 ..< 4] @s.dd_selected { .id = "dd_backend" }
+            sw/dropdown dropdown_opts[..] @s.dd_selected { .id = "dd_backend" }
 
         sc/col {
             .class = sc/class_card
@@ -300,7 +296,6 @@ private buildShowcase = fun
                     }
                     sc/text (if ri % 2 == 0. "Active" else "Idle")
                 ri <- ri + 1
-        ()
 
     ;; Modal dialog with backdrop & focus trap.
     sw/modal @s.modal_open { .id = "showcase_modal" } fun.
@@ -323,8 +318,6 @@ private buildShowcase = fun
         if s.latin_font == .default. "Font: Embedded 8x8"
         else "Font: TrueType Analytical Rasterizer"
         { .class = sc/class_caption }
-
-    ()
 
 private runShowcase = fun with [
     /mem/ReadWrite 'C
