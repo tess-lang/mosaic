@@ -192,3 +192,14 @@ public UiRenderStats = ~/ui/types/UiRenderStats
 public ui_shader = ~/ui/shader/ui_shader
 public UiInputBridge = ~/ui/input_bridge/UiInputBridge
 public MosaicUiRenderer = ~/ui/renderer/MosaicUiRenderer
+
+public audio = ~/audio
+public MosaicAudio = ~/audio/MosaicAudio
+public GroutAudio = ~/audio/GroutAudio
+public AudioConfig = ~/audio/AudioConfig
+public AudioStats = ~/audio/AudioStats
+public ClipId = ~/audio/ClipId
+public VoiceId = ~/audio/VoiceId
+public BusId = ~/audio/BusId
+public PlayParams = ~/audio/PlayParams
+public Listener3D = ~/audio/Listener3D

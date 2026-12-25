@@ -1,0 +1,138 @@
+;;; Mosaic Layer 3 audio facade (`/mosaic/audio`) built directly on Layer 2 `/grout/audio`.
+;;;
+;;; Re-exports portable audio handles, codecs (WAV, streaming QOA, Ogg Vorbis I), and the
+;;; `"grout.audio"` boundary effect, and provides `MosaicAudio` — an RAII desktop wrapper
+;;; owning a heap-pinned `AudioEngine 'C` and a live vendored `miniaudio` `NativeAudioDevice`.
+
+GA = /grout/audio
+
+public ClipId = GA/ClipId
+public VoiceId = GA/VoiceId
+public BusId = GA/BusId
+public bus_master = GA/bus_master
+public bus_sfx = GA/bus_sfx
+public bus_music = GA/bus_music
+public bus_ui = GA/bus_ui
+public AttenuationModel = GA/AttenuationModel
+public AudioFormat = GA/AudioFormat
+public AudioBackendKind = GA/AudioBackendKind
+public AudioConfig = GA/AudioConfig
+public PlayParams = GA/PlayParams
+public Listener3D = GA/Listener3D
+public AudioStats = GA/AudioStats
+public DecodedPcm = GA/DecodedPcm
+
+public decodeWav = GA/decodeWav
+public encodeWavPcm16 = GA/encodeWavPcm16
+public QoaHeader = GA/QoaHeader
+public QoaStream = GA/QoaStream
+public parseQoaHeader = GA/parseQoaHeader
+public decodeQoa = GA/decodeQoa
+public encodeQoa = GA/encodeQoa
+public decodeOgg = GA/decodeOgg
+
+public AudioEngine = GA/AudioEngine
+public NativeAudioDevice = GA/NativeAudioDevice
+public GroutAudio = GA/GroutAudio
+public loadWav = GA/loadWav
+public loadQoa = GA/loadQoa
+public loadOgg = GA/loadOgg
+public loadAssetClip = GA/loadAssetClip
+public playWithParams = GA/playWithParams
+public playClip = GA/playClip
+public setListener = GA/setListener
+public runWithAudioEngine = GA/runWithAudioEngine
+public runWithNativeAudioEngine = GA/runWithNativeAudioEngine
+
+;;; Scoped Layer 3 native audio runtime owning a heap-pinned `AudioEngine 'C` and `NativeAudioDevice`.
+public MosaicAudio = newtype struct {
+    ;;; Heap-pinned `AudioEngine 'C` (`1`-element slice so OS callback pointers never move).
+    .engine_box: opt ptr 'C slice (GA/AudioEngine 'C) = null
+    ;;; Active vendored `miniaudio` playback device.
+    .device: GA/NativeAudioDevice = GA/NativeAudioDevice{}
+} with
+    ;;; Open and start a live desktop audio device using `cfg` (defaults to `.auto` at 48 kHz stereo).
+    init = fun cfg: GA/AudioConfig = GA/AudioConfig{} -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        ebox = /mem/alloc 'C (GA/AudioEngine 'C) 1
+        unwind defer /mem/free ebox
+        ep = @ebox[0]
+        ep.* <- (GA/AudioEngine 'C).init cfg.sample_rate
+        unwind defer ep.deinit ()
+
+        dev = local GA/NativeAudioDevice.open ep cfg
+        unwind defer dev.close ()
+        dev.start ()
+
+        Self{
+            .engine_box = ebox
+            .device = dev
+        }
+
+    ;;; Open a headless `ma_backend_null` audio runtime suitable for CI tests without sound hardware.
+    initHeadless = fun sample_rate: U32 = 48000 -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        init GA/AudioConfig{
+            .sample_rate = sample_rate
+            .channels = 2
+            .period_frames = 256
+            .backend = .null_headless
+        }
+
+    ;;; Stop the hardware device cleanly before releasing all clip buffers and engine storage.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        (@self.device).close ()
+        when self.engine_box is val ebox.
+            (@ebox[0]).deinit ()
+            /mem/free ebox
+            self.engine_box <- null
+
+    ;;; Borrow a stable pointer to the underlying `AudioEngine 'C` (for `PluginHost.attachAudio`).
+    enginePtr = fun self: ptr $R Self -> ptr 'C (GA/AudioEngine 'C) with [
+        /mem/Read R
+        /ctrl/Err
+    ].
+        ebox = self.engine_box orelse /ctrl/fail 'InvalidState "MosaicAudio is closed"
+        @ebox[0]
+
+    ;;; Discharge `GroutAudio` operations against this live multi-threaded native audio engine.
+    run = fun
+        self: ptr $R Self
+        body: fun -> $Out with [GA/GroutAudio, ...$Rest]
+    -> Out with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err, ...Rest].
+        ep = self.enginePtr ()
+        GA/runWithNativeAudioEngine ep body
+
+    ;;; Reclaim retired clip buffers already drained by the audio thread (call once per frame).
+    collectRetired = fun self: ptr $R Self -> USize with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        match self.engine_box.
+            val ebox => (@ebox[0]).collectRetiredAtomic ()
+            null => 0
+
+    ;;; Return the negotiated hardware sample rate in Hz.
+    sampleRate = fun self: ptr $R Self -> U32 with [/mem/Read R].
+        (@self.device).sampleRate ()
+
+    ;;; Snapshot live mixer telemetry (active voices, clips loaded, frames rendered, peak meters).
+    stats = fun self: ptr $R Self -> GA/AudioStats with [/mem/Read R, /mem/Read 'C].
+        match self.engine_box.
+            val ebox => (@ebox[0]).stats ()
+            null => GA/AudioStats{}

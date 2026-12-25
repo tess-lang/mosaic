@@ -12,6 +12,7 @@ Mod = /grout/mod
 Reload = /grout/reload
 Asset = /grout/asset
 Win = /grout/window
+Aud = /grout/audio
 
 Ren = ~/sdk/render
 Ev = ~/events
@@ -317,6 +318,14 @@ public PluginHost = newtype struct {
 
     input = fun self: ptr $R Self -> ptr 'C Win/InputState with [/mem/Read R, /ctrl/Err].
         (@self.grout_host).input ()
+
+    ;;; Attach (or detach with `null`) a host-owned `/grout/audio/AudioEngine 'C` to bridge `"grout.audio"` for Wasm plugins.
+    attachAudio = fun self: ptr $R Self, engine: opt ptr 'C (Aud/AudioEngine 'C) -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /ctrl/Err
+    ].
+        (self.hostContext ()).audio <- engine
 
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"

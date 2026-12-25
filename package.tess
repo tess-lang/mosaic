@@ -28,6 +28,7 @@
     ]
     .libs = [
         "glfw"
+        "grout_audio"
         "tess_wasmtime"
         "vulkan"
         "m"

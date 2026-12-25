@@ -1,0 +1,61 @@
+;;; Headless Mosaic audio integration tests verifying `/mosaic/audio` (`MosaicAudio`)
+;;; and `PluginHost.attachAudio` against `ma_backend_null`.
+
+ma = /mosaic/audio
+ph = /mosaic/plugin/host
+
+private fixture_tone_ogg : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/tone_stereo.ogg"
+
+test mosaic_audio_headless_playback_ogg_and_plugin_host_attach = fun -> () with [
+    /mem/ReadWrite 'C
+    /mem/ReadWrite 'Shared
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run fun -> () with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /mem/ReadWrite 'Shared
+        /host/Interop
+        /ctrl/Err
+    ].
+        audio = local ma/MosaicAudio.initHeadless 48000
+        defer audio.deinit ()
+        /testing/expectEqual (U32 48000) (audio.sampleRate ())
+
+        ;; Verify PluginHost can attach and detach the live audio engine cleanly.
+        host = local ph/PluginHost.init ()
+        defer (host.deinit () catch ())
+        ep = audio.enginePtr ()
+        host.attachAudio ep
+        /testing/expect. (host.hostContext ()).audio != null
+        host.attachAudio null
+        /testing/expect. (host.hostContext ()).audio == null
+
+        ;; Load real libvorbis stereo Ogg Vorbis clip and verify headless audio thread renders audible stereo output.
+        cid = local ma/ClipId.invalid
+        audio.run fun.
+            cid <- ma/loadOgg fixture_tone_ogg
+            _ = ma/GroutAudio.play cid ma/BusId.music 0.8 1.0 0.0 true
+        /testing/expect. cid.isValid ()
+
+        base_frames = (audio.stats ()).frames_rendered
+        waited = local U32 0
+        while waited < 200, (audio.stats ()).frames_rendered < base_frames + 1024.
+            /time/sleepMs 5
+            waited <- waited + 1
+
+        st = audio.stats ()
+        /testing/expect. st.frames_rendered >= base_frames + 1024
+        /testing/expectEqual (U64 0) st.commands_dropped
+        /testing/expect. st.peak_l > 0.05 and st.peak_r > 0.05
+
+        audio.run fun.
+            ma/GroutAudio.unloadClip cid
+        reclaimed = local USize 0
+        w2 = local U32 0
+        while w2 < 200, reclaimed < 1.
+            /time/sleepMs 5
+            reclaimed <- reclaimed + audio.collectRetired ()
+            w2 <- w2 + 1
+        /testing/expectEqual (USize 1) reclaimed
