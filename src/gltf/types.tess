@@ -26,7 +26,7 @@ public mat_flag_unlit : U32 = 1 bshl 6
 public mat_flag_double_sided : U32 = 1 bshl 7
 
 ;;; 64-byte static `DEVICE_LOCAL` BDA vertex stored in `GpuModel.vertices`.
-public GpuVertex = struct {
+public GpuVertex = struct [/attr/scalar] {
     ;;; Local-space position `[x, y, z]`.
     .position: /math/Vec3 = [0.0, 0.0, 0.0]
     ;;; Primary texture coordinate U.
@@ -50,7 +50,7 @@ public GpuSkinVertex = struct {
 }
 
 ;;; 96-byte static `DEVICE_LOCAL` BDA PBR metallic-roughness material stored in `GpuModel.materials`.
-public GpuMaterial = struct {
+public GpuMaterial = struct [/attr/scalar] {
     ;;; Linear RGBA base color multiplier.
     .base_color_factor: /math/Vec4 = [1.0, 1.0, 1.0, 1.0]
     ;;; Linear RGB emissive factor (pre-multiplied by `emissive_strength`).
