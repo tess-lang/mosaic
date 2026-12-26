@@ -349,7 +349,7 @@ public CommandBuffer = newtype struct {
             ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
         gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
 
-    transitionImageLayout = fun
+    transitionImageLayoutRange = fun
         self: ptr $R Self
         image: ~/ffi/vk/VkImage
         old_layout: ~/ffi/vk/VkImageLayout
@@ -358,7 +358,9 @@ public CommandBuffer = newtype struct {
         src_access: ~/ffi/vk/VkAccessFlags
         dst_stage: ~/ffi/vk/VkPipelineStageFlags
         dst_access: ~/ffi/vk/VkAccessFlags
+        level_count: U32
     -> () with [/mem/Read R, /host/Interop].
+        eff_levels = if level_count == 0. U32 1 else level_count
         barrier = local ~/ffi/vk/VkImageMemoryBarrier{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
             .pNext = null
@@ -372,7 +374,7 @@ public CommandBuffer = newtype struct {
             .subresourceRange = {
                 .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
                 .baseMipLevel = 0
-                .levelCount = 1
+                .levelCount = eff_levels
                 .baseArrayLayer = 0
                 .layerCount = 1
             }
@@ -388,6 +390,18 @@ public CommandBuffer = newtype struct {
             null
             1
             (~/util/asCPtr @barrier)
+
+    transitionImageLayout = fun
+        self: ptr $R Self
+        image: ~/ffi/vk/VkImage
+        old_layout: ~/ffi/vk/VkImageLayout
+        new_layout: ~/ffi/vk/VkImageLayout
+        src_stage: ~/ffi/vk/VkPipelineStageFlags
+        src_access: ~/ffi/vk/VkAccessFlags
+        dst_stage: ~/ffi/vk/VkPipelineStageFlags
+        dst_access: ~/ffi/vk/VkAccessFlags
+    -> () with [/mem/Read R, /host/Interop].
+        self.transitionImageLayoutRange image old_layout new_layout src_stage src_access dst_stage dst_access 1
 
     beginRendering = fun
         self: ptr $R Self
@@ -593,9 +607,10 @@ public CommandBuffer = newtype struct {
         /ctrl/assert 'InvalidState (self.pipeline != null). "draw requires bound pipeline"
         ~/ffi/vk/vkCmdDraw self.handle vertex_count instance_count first_vertex first_instance
 
-    syncImageRegion = fun
+    syncImageMipRegion = fun
         self: ptr $R Self
         image: ~/gpu/image/Image
+        mip_level: U32
         bytes: str $RB
         dest_pos: /math/UVec2
         dest_dims: /math/UVec2
@@ -612,11 +627,12 @@ public CommandBuffer = newtype struct {
         slot = gpu.images.getSlot image
         img_handle = slot.state.handle
         old_layout = slot.state.layout
+        eff_mips = if slot.mip_levels == 0. U32 1 else slot.mip_levels
 
         start_offset = self.staging.pushAligned 16 bytes
 
         unless self.hasQueuedBarrier image.
-            self.transitionImageLayout
+            self.transitionImageLayoutRange
                 img_handle
                 old_layout
                 ~/ffi/vk/VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
@@ -624,6 +640,7 @@ public CommandBuffer = newtype struct {
                 0
                 ~/ffi/vk/VK_PIPELINE_STAGE_TRANSFER_BIT
                 ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
+                eff_mips
 
             post_barrier = ~/ffi/vk/VkImageMemoryBarrier{
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
@@ -638,7 +655,7 @@ public CommandBuffer = newtype struct {
                 .subresourceRange = {
                     .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
                     .baseMipLevel = 0
-                    .levelCount = 1
+                    .levelCount = eff_mips
                     .baseArrayLayer = 0
                     .layerCount = 1
                 }
@@ -653,7 +670,7 @@ public CommandBuffer = newtype struct {
             .bufferImageHeight = 0
             .imageSubresource = {
                 .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
-                .mipLevel = 0
+                .mipLevel = mip_level
                 .baseArrayLayer = 0
                 .layerCount = 1
             }
@@ -677,6 +694,38 @@ public CommandBuffer = newtype struct {
             (~/util/asCPtr @region)
 
         self.flushed <- false
+
+    syncImageMip = fun
+        self: ptr $R Self
+        image: ~/gpu/image/Image
+        mip_level: U32
+        bytes: str $RB
+        dest_dims: /math/UVec2
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RB
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.syncImageMipRegion image mip_level bytes [0, 0] dest_dims
+
+    syncImageRegion = fun
+        self: ptr $R Self
+        image: ~/gpu/image/Image
+        bytes: str $RB
+        dest_pos: /math/UVec2
+        dest_dims: /math/UVec2
+    -> () with [
+        /mem/ReadWrite R
+        /mem/Read RB
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.syncImageMipRegion image 0 bytes dest_pos dest_dims
 
     syncImage = fun
         self: ptr $R Self

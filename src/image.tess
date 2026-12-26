@@ -1,0 +1,226 @@
+;;; Mosaic Layer 3 image facade (`/mosaic/image`) built directly on Layer 2 `/grout/image`.
+;;;
+;;; Re-exports portable image types, pure-Tess codecs (BMP, PNG, JPEG, KTX2), CPU mipmap
+;;; generation, pluggable `CodecRegistry`, and `"grout.image"`, and provides:
+;;; - `MosaicImage` — an RAII desktop wrapper owning a heap-pinned `ImageStore 'C` (for `PluginHost.attachImages`)
+;;; - `uploadImage`, `uploadMipSlice`, and `MosaicImage.uploadHostImage` — direct multi-mip uploads
+;;;   into Mosaic's bindless Vulkan 1.3 `ImageStore` via `Gpu.createImageWithMips` + `CommandBuffer.syncImageMip`.
+
+GI = /grout/image
+
+public max_images = GI/max_images
+public max_image_dim = GI/max_image_dim
+public PixelFormat = GI/PixelFormat
+public ColorSpace = GI/ColorSpace
+public AlphaMode = GI/AlphaMode
+public ImageKind = GI/ImageKind
+public MipFilter = GI/MipFilter
+public JpegSubsampling = GI/JpegSubsampling
+public Ktx2Supercompression = GI/Ktx2Supercompression
+public EncodeOptions = GI/EncodeOptions
+public ImageInfo = GI/ImageInfo
+public MipLevel = GI/MipLevel
+public ImageId = GI/ImageId
+public Image = GI/Image
+public pixelFormatIsCompressed = GI/pixelFormatIsCompressed
+public pixelFormatRowStride = GI/pixelFormatRowStride
+public pixelFormatSurfaceBytes = GI/pixelFormatSurfaceBytes
+public mipDimension = GI/mipDimension
+public maxMipLevels = GI/maxMipLevels
+
+public convertFormat = GI/convertFormat
+public generateMipmaps = GI/generateMipmaps
+public generateMipmapsMax = GI/generateMipmapsMax
+
+public probeBmp = GI/probeBmp
+public probeBmpInfo = GI/probeBmpInfo
+public decodeBmp = GI/decodeBmp
+public encodeBmp = GI/encodeBmp
+
+public probePng = GI/probePng
+public probePngInfo = GI/probePngInfo
+public decodePng = GI/decodePng
+public encodePng = GI/encodePng
+
+public probeJpeg = GI/probeJpeg
+public probeJpegInfo = GI/probeJpegInfo
+public decodeJpeg = GI/decodeJpeg
+public encodeJpeg = GI/encodeJpeg
+
+public probeKtx2 = GI/probeKtx2
+public probeKtx2Info = GI/probeKtx2Info
+public decodeKtx2 = GI/decodeKtx2
+public encodeKtx2 = GI/encodeKtx2
+
+public ProbeFn = GI/ProbeFn
+public DecodeInfoFn = GI/DecodeInfoFn
+public DecodeFn = GI/DecodeFn
+public EncodeFn = GI/EncodeFn
+public ImageCodec = GI/ImageCodec
+public bmpCodec = GI/bmpCodec
+public pngCodec = GI/pngCodec
+public jpegCodec = GI/jpegCodec
+public ktx2Codec = GI/ktx2Codec
+public CodecRegistry = GI/CodecRegistry
+public ImageStore = GI/ImageStore
+
+public GroutImage = GI/GroutImage
+public loadAssetImage = GI/loadAssetImage
+public uploadImageToGfx = GI/uploadImageToGfx
+public uploadHostImageToGfx = GI/uploadHostImageToGfx
+public runWithImageStore = GI/runWithImageStore
+
+;;; Map `(PixelFormat, ColorSpace)` to a native Mosaic Vulkan `Format`, or `null` when conversion is needed.
+public pixelFormatToMosaic = fun fmt: GI/PixelFormat, cs: GI/ColorSpace -> opt ~/gpu/types/Format.
+    is_srgb = cs == .srgb
+    match fmt.
+        .r8_unorm => .r8_unorm
+        .rg8_unorm => .r8g8_unorm
+        .rgba8_unorm => if is_srgb. .r8g8b8a8_srgb else .r8g8b8a8_unorm
+        .bgra8_unorm => if is_srgb. .b8g8r8a8_srgb else .b8g8r8a8_unorm
+        .rgba16_float => .r16g16b16a16_sfloat
+        .rgba32_float => .r32g32b32a32_sfloat
+        .bc1_rgba_unorm => if is_srgb. .bc1_rgba_srgb else .bc1_rgba_unorm
+        .bc3_rgba_unorm => if is_srgb. .bc3_srgb else .bc3_unorm
+        .bc4_r_unorm => .bc4_unorm
+        .bc5_rg_unorm => .bc5_unorm
+        .bc7_rgba_unorm => if is_srgb. .bc7_srgb else .bc7_unorm
+        _ => null
+
+;;; Upload every mip level of a CPU `/grout/image/Image` into a bindless Vulkan 1.3 `~/gpu/image/Image`.
+;;;
+;;; Automatically promotes `.rgb8_unorm` or 16-bit integer formats to `.rgba8_unorm` for universal
+;;; sampled Vulkan texture compatibility.
+public uploadImage = fun
+    gpu: ptr $RG ~/gpu/gpu/Gpu
+    cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    img: ptr $Ri (GI/Image $Rm)
+-> ~/gpu/image/Image with [
+    /mem/ReadWrite RG
+    /mem/ReadWrite RC
+    /mem/Read Ri
+    /mem/Read Rm
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /ctrl/assert 'InvalidImage (img.isValid ()). "cannot upload empty image to Mosaic Gpu"
+    usage = ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
+
+    match pixelFormatToMosaic img.format img.color_space.
+        val vk_fmt => do
+            gpu_img = gpu.createImageWithMips img.width img.height img.mip_levels vk_fmt usage ~/gpu/types/MemoryFlags.device_local
+            lvl = local U32 0
+            while lvl < img.mip_levels.
+                ml = img.mipInfo lvl
+                sl = img.mipSlice lvl
+                cmd.syncImageMip gpu_img lvl sl [ml.width, ml.height]
+                lvl <- lvl + 1
+            gpu_img
+        null => do
+            when img.isCompressed ().
+                /ctrl/fail 'UnsupportedFormat "compressed PixelFormat has no Mosaic Vulkan Format mapping"
+            conv = local GI/convertFormat 'C img .rgba8_unorm img.color_space img.alpha_mode
+            defer conv.deinit ()
+            vk_fmt: ~/gpu/types/Format = if conv.color_space == .srgb. .r8g8b8a8_srgb else .r8g8b8a8_unorm
+            gpu_img = gpu.createImageWithMips conv.width conv.height conv.mip_levels vk_fmt usage ~/gpu/types/MemoryFlags.device_local
+            lvl = local U32 0
+            while lvl < conv.mip_levels.
+                ml = conv.mipInfo lvl
+                sl = conv.mipSlice lvl
+                cmd.syncImageMip gpu_img lvl sl [ml.width, ml.height]
+                lvl <- lvl + 1
+            gpu_img
+
+;;; Upload a single mip level `level` of `img` as a standalone 1-mip bindless Vulkan `Image`
+;;; (useful for explicit per-level mipmap visualization in UI tools).
+public uploadMipSlice = fun
+    gpu: ptr $RG ~/gpu/gpu/Gpu
+    cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+    img: ptr $Ri (GI/Image $Rm)
+    level: U32
+-> ~/gpu/image/Image with [
+    /mem/ReadWrite RG
+    /mem/ReadWrite RC
+    /mem/Read Ri
+    /mem/Read Rm
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /host/Interop
+    /ctrl/Err
+].
+    ml = img.mipInfo level
+    sl = img.mipSlice level
+    single = local (GI/Image 'C).fromPixels2D ml.width ml.height img.format sl img.color_space img.alpha_mode
+    defer single.deinit ()
+    uploadImage gpu cmd @single
+
+;;; Scoped Layer 3 native image runtime owning a heap-pinned `/grout/image/ImageStore 'C`.
+public MosaicImage = newtype struct {
+    ;;; Heap-pinned `ImageStore 'C` (`1`-element slice so `PluginHost` pointers stay stable).
+    .store_box: opt ptr 'C slice (GI/ImageStore 'C) = null
+} with
+    ;;; Initialize a new `MosaicImage` store pre-populated with BMP, PNG, JPEG, and KTX2 codecs.
+    init = fun -> Self with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        sbox = /mem/alloc 'C (GI/ImageStore 'C) 1
+        unwind defer /mem/free sbox
+        sp = @sbox[0]
+        sp.* <- (GI/ImageStore 'C).init ()
+        Self{ .store_box = sbox }
+
+    ;;; Release all resident images, codec registry, and store allocation.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+    ].
+        when self.store_box is val sbox.
+            (@sbox[0]).deinit ()
+            /mem/free sbox
+            self.store_box <- null
+
+    ;;; Borrow a stable pointer to the underlying `ImageStore 'C` (for `PluginHost.attachImages`).
+    storePtr = fun self: ptr $R Self -> ptr 'C (GI/ImageStore 'C) with [/mem/Read R, /ctrl/Err].
+        sbox = self.store_box orelse /ctrl/fail 'InvalidState "MosaicImage is closed"
+        @sbox[0]
+
+    ;;; Borrow a mutable pointer to the underlying `CodecRegistry 'C` to register custom codecs.
+    registryPtr = fun self: ptr $R Self -> ptr 'C (GI/CodecRegistry 'C) with [
+        /mem/Read R
+        /ctrl/Err
+    ].
+        (self.storePtr ()).registryPtr ()
+
+    ;;; Discharge `GroutImage` operations directly against this host `ImageStore 'C`.
+    run = fun
+        self: ptr $R Self
+        body: fun -> $Out with [GI/GroutImage, ...$Rest]
+    -> Out with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
+        sp = self.storePtr ()
+        GI/runWithImageStore sp body
+
+    ;;; Upload all mip levels of a host-resident `ImageId` directly into a bindless Vulkan `Image`.
+    uploadHostImage = fun
+        self: ptr $R Self
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        cmd: ptr $RC ~/gpu/cmd/CommandBuffer
+        id: GI/ImageId
+    -> ~/gpu/image/Image with [
+        /mem/Read R
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        sp = self.storePtr ()
+        ip = sp.getPtr id orelse /ctrl/fail 'InvalidHandle "unknown or stale ImageId"
+        uploadImage gpu cmd ip
+
+    ;;; Return the number of currently resident images in the store.
+    activeCount = fun self: ptr $R Self -> U32 with [/mem/Read R, /mem/Read 'C].
+        match self.store_box.
+            val sbox => (@sbox[0]).activeCount ()
+            null => 0

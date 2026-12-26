@@ -48,8 +48,10 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
     .has_color_atlas_img: Bool = false
     ;;; Last uploaded `color_atlas.generation` to detect color atlas resizes.
     .color_atlas_gpu_gen: U32 = 0
-    ;;; Clamp-to-edge linear sampler used for TTF glyphs, color glyphs, and images.
+    ;;; Clamp-to-edge trilinear sampler used for TTF glyphs, color glyphs, and non-tiled images.
     .linear_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
+    ;;; Repeat trilinear sampler used for tiled UI images (`uv` outside `[0, 1]`).
+    .repeat_linear_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
     ;;; Clamp-to-edge nearest sampler used for crisp pixel bitmap fonts.
     .nearest_samp: ~/gpu/sampler/Sampler = { .storage_index = 0 }
     ;;; CPU skyline `R8` glyph atlas with dirty-rect tracking.
@@ -136,6 +138,17 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
             .address_mode_u = .clamp_to_edge
             .address_mode_v = .clamp_to_edge
             .address_mode_w = .clamp_to_edge
+            .max_lod = 1000.0
+            .../refl/defaults
+        }
+        rep_lin_cfg = ~/gpu/sampler/SamplerConfig{
+            .mag_filter = .linear
+            .min_filter = .linear
+            .mipmap_mode = .linear
+            .address_mode_u = .repeat
+            .address_mode_v = .repeat
+            .address_mode_w = .repeat
+            .max_lod = 1000.0
             .../refl/defaults
         }
         near_cfg = ~/gpu/sampler/SamplerConfig{
@@ -148,6 +161,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
             .../refl/defaults
         }
         out.linear_samp <- gpu.customSampler lin_cfg
+        out.repeat_linear_samp <- gpu.customSampler rep_lin_cfg
         out.nearest_samp <- gpu.customSampler near_cfg
         out
 
@@ -605,6 +619,8 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                             } cur_sc cap @dropped_quads
                 .image im => do
                     im_h = if im.texture_id == 0. white_h else ImageHandle.fromIndex im.texture_id
+                    is_tiled = im.uv[0] < 0.0 or im.uv[1] < 0.0 or im.uv[2] > 1.0 or im.uv[3] > 1.0
+                    im_samp = if is_tiled. self.repeat_linear_samp.handle () else lin_samp
                     iq = ut/UiQuadInstance{
                         .rect = [im.bounds.x, im.bounds.y, im.bounds.w, im.bounds.h]
                         .uv = im.uv
@@ -612,7 +628,7 @@ public MosaicUiRenderer = fun R: Region -> Type. newtype struct {
                         .corner_radii = ColorVec im.corner_radii
                         .params = [0.0, 0.0, 0.0, ut/kind_image]
                         .img = im_h
-                        .samp = lin_samp
+                        .samp = im_samp
                     }
                     self.pushQuad iq cur_sc cap @dropped_quads
                 .glyph_run gr => do

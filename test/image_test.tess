@@ -1,0 +1,119 @@
+;;; Headless Mosaic Vulkan 1.3 image integration tests verifying `/mosaic/image` (`MosaicImage`),
+;;; `PluginHost.attachImages`, custom user-defined codec registration, and multi-mip GPU uploads
+;;; of official Khronos KTX2, PNG, progressive JPEG, and BMP assets with zero validation errors.
+
+mi = /mosaic/image
+gpu_mod = /mosaic/gpu/gpu
+inst_mod = /mosaic/gpu/inst
+ph = /mosaic/plugin/host
+
+private sample_ktx2 : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_mip.ktx2"
+private sample_png : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_color_grid.png"
+private sample_jpg : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_iron_bars.jpg"
+private sample_bmp : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_iron_bars.bmp"
+
+private customProbe : mi/ProbeFn 'C = fun bytes, _ud.
+    bytes.len >= 8 and /mem/eql bytes[0 ..< 4] "MIMG"
+
+private customDecode : mi/DecodeFn 'C = fun bytes, _ud.
+    /ctrl/assert 'InvalidMimg (bytes.len >= 8 and /mem/eql bytes[0 ..< 4] "MIMG"). "invalid MIMG"
+    w = U32 (/bits/readLeU16 bytes 4)
+    h = U32 (/bits/readLeU16 bytes 6)
+    expected = USize w * USize h * 4
+    /ctrl/assert 'InvalidMimg (bytes.len >= 8 + expected). "truncated MIMG"
+    (mi/Image 'C).fromPixels2D w h .rgba8_unorm bytes[8 ..< 8 + expected] .srgb .straight
+
+test mosaic_image_headless_vulkan_mipmaps_khronos_ktx2_and_plugin_host = fun -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run fun.
+        images = local mi/MosaicImage.init ()
+        defer images.deinit ()
+
+        ;; Register a user-defined codec on the host `MosaicImage` registry.
+        (images.registryPtr ()).register (mi/ImageCodec 'C){
+            .name = "mimg"
+            .extensions = "mimg"
+            .priority = 5
+            .probe = customProbe
+            .decode = customDecode
+        }
+
+        ;; Verify PluginHost attachImages & detach.
+        host = local ph/PluginHost.init ()
+        defer (host.deinit () catch ())
+        host.attachImages (images.storePtr ())
+        /testing/expect. (host.hostContext ()).images != null
+        host.attachImages null
+        /testing/expect. (host.hostContext ()).images == null
+
+        ;; Create headless Vulkan 1.3 instance + Device + Gpu + CommandBuffer.
+        empty_exts = local [null : /c/CStr]
+        ext_sl = empty_exts[0 ..< 0]
+        inst = local inst_mod/Instance.init true "mosaic_image_test" /mosaic/api/engine_version ext_sl
+        defer inst.deinit ()
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+        gpu = local gpu_mod/Gpu.init @dev
+        defer gpu.deinit ()
+        cmd = local /mosaic/gpu/cmd/CommandBuffer.init @gpu
+        defer (cmd.deinit () catch ())
+        cmd.reset ()
+
+        ;; Decode official Khronos KTX2 (7 rainbow mips), PNG, JPEG, BMP, and custom MIMG via GroutImage.
+        id_ktx = local mi/ImageId.invalid
+        id_png = local mi/ImageId.invalid
+        id_jpg = local mi/ImageId.invalid
+        id_bmp = local mi/ImageId.invalid
+        id_custom = local mi/ImageId.invalid
+
+        custom_raw = local (/mem/ArrayList 'C U8).empty
+        defer custom_raw.deinit ()
+        custom_raw.appendSlice "MIMG"
+        /bits/appendLeU16 @custom_raw 4
+        /bits/appendLeU16 @custom_raw 4
+        k = local USize 0
+        while k < 16.
+            custom_raw.append 60
+            custom_raw.append 210
+            custom_raw.append 255
+            custom_raw.append 255
+            k <- k + 1
+
+        images.run fun.
+            id_ktx <- mi/GroutImage.decodeAuto sample_ktx2
+            id_png <- mi/GroutImage.decodeAuto sample_png
+            id_jpg <- mi/GroutImage.decodeAuto sample_jpg
+            id_bmp <- mi/GroutImage.decodeAuto sample_bmp
+            id_custom <- mi/GroutImage.decodeAuto (custom_raw.slice ())
+            /testing/expect. mi/GroutImage.generateMipmaps id_png .lanczos3
+            /testing/expect. mi/GroutImage.generateMipmaps id_jpg .lanczos3
+            /testing/expect. mi/GroutImage.generateMipmaps id_bmp .box
+            /testing/expect. mi/GroutImage.generateMipmaps id_custom .box
+
+        /testing/expectEqual (U32 5) (images.activeCount ())
+
+        ;; Upload all 5 multi-mip textures into Mosaic's bindless Vulkan 1.3 ImageStore.
+        vk_ktx = images.uploadHostImage @gpu @cmd id_ktx
+        vk_png = images.uploadHostImage @gpu @cmd id_png
+        vk_jpg = images.uploadHostImage @gpu @cmd id_jpg
+        vk_bmp = images.uploadHostImage @gpu @cmd id_bmp
+        vk_cust = images.uploadHostImage @gpu @cmd id_custom
+
+        /testing/expectEqual (U32 7) (gpu.images.getSlot vk_ktx).mip_levels
+        /testing/expectEqual (U32 8) (gpu.images.getSlot vk_png).mip_levels
+        /testing/expectEqual (U32 8) (gpu.images.getSlot vk_jpg).mip_levels
+        /testing/expectEqual (U32 7) (gpu.images.getSlot vk_bmp).mip_levels
+        /testing/expectEqual (U32 3) (gpu.images.getSlot vk_cust).mip_levels
+
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        gpu.destroyImage vk_ktx
+        gpu.destroyImage vk_png
+        gpu.destroyImage vk_jpg
+        gpu.destroyImage vk_bmp
+        gpu.destroyImage vk_cust
+        /testing/expectEqual (U32 0) (inst.validationErrors ())

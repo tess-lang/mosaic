@@ -26,10 +26,11 @@ public ImageState = struct {
     .allocation: Alloc/Allocation = Alloc/Allocation{}
 }
 
-;;; Stored image dimensions, format, and Vulkan state.
+;;; Stored image dimensions, mip count, format, and Vulkan state.
 public ImageEntry = struct {
     .width: U32 = 0
     .height: U32 = 0
+    .mip_levels: U32 = 1
     .format: ~/ffi/vk/VkFormat = 0
     .state: ImageState = ImageState{ .../refl/defaults }
 }
@@ -92,16 +93,18 @@ public ImageStore = newtype struct {
         self.pool.deinit ()
         self.allocator <- null
 
-    ;;; Create an optimal-tiling 2D image, image view, and bindless descriptor entry.
-    create = fun
+    ;;; Create an optimal-tiling 2D image with `mip_levels`, image view, and bindless descriptor entry.
+    createWithMips = fun
         self: ptr $R Self
         width: U32
         height: U32
+        mip_levels: U32
         format: ~/ffi/vk/VkFormat
         usage: ~/ffi/vk/VkImageUsageFlags
         mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
     -> Image with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "image dimensions must be > 0"
+        eff_mips = if mip_levels == 0. U32 1 else mip_levels
         alloc = self.allocator orelse /ctrl/fail 'InvalidState "ImageStore missing VulkanAllocator"
 
         storage_index = self.pool.reserveSlot self.max_images
@@ -114,7 +117,7 @@ public ImageStore = newtype struct {
             .imageType = ~/ffi/vk/VK_IMAGE_TYPE_2D
             .format = format
             .extent = { .width = width, .height = height, .depth = 1 }
-            .mipLevels = 1
+            .mipLevels = eff_mips
             .arrayLayers = 1
             .samples = ~/ffi/vk/VK_SAMPLE_COUNT_1_BIT
             .tiling = ~/ffi/vk/VK_IMAGE_TILING_OPTIMAL
@@ -140,7 +143,7 @@ public ImageStore = newtype struct {
             .subresourceRange = {
                 .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
                 .baseMipLevel = 0
-                .levelCount = 1
+                .levelCount = eff_mips
                 .baseArrayLayer = 0
                 .layerCount = 1
             }
@@ -174,6 +177,7 @@ public ImageStore = newtype struct {
         h = self.pool.commitSlot storage_index {
             .width = width
             .height = height
+            .mip_levels = eff_mips
             .format = format
             .state = {
                 .handle = res.image
@@ -186,6 +190,17 @@ public ImageStore = newtype struct {
             .storage_index = h.storage_index
             .generation = h.generation
         }
+
+    ;;; Create an optimal-tiling 2D single-mip image, image view, and bindless descriptor entry.
+    create = fun
+        self: ptr $R Self
+        width: U32
+        height: U32
+        format: ~/ffi/vk/VkFormat
+        usage: ~/ffi/vk/VkImageUsageFlags
+        mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
+    -> Image with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        self.createWithMips width height 1 format usage mem_flags
 
     ;;; Look up the stored `ImageEntry` for a live `Image`.
     getSlot = fun self: ptr $R Self, img: Image -> ImageEntry with [

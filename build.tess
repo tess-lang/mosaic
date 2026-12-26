@@ -433,6 +433,43 @@ private runAudioDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Na
         i <- i + 1
     ctx.runChecked @cmd "mosaic_audio_demo exited with error"
 
+private buildImageDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    man_p = local ctx.path "package.tess"
+    defer man_p.deinit ()
+    entry_p = local ctx.path "examples/image_demo.tess"
+    defer entry_p.deinit ()
+    out_bin = local ctx.outPath "mosaic_image_demo"
+    defer out_bin.deinit ()
+
+    ctx.log "Building mosaic_image_demo"
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--target=native"
+    when ctx.option "mode" is val m.
+        cmd.arg "--mode"
+        cmd.arg m
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "-o"
+    cmd.arg (out_bin.slice ())
+    cmd.arg (entry_p.slice ())
+    ctx.runChecked @cmd "failed to build mosaic_image_demo"
+
+private runImageDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    out_bin = local ctx.outPath "mosaic_image_demo"
+    defer out_bin.deinit ()
+    cmd = local (/process/Command R).init (out_bin.slice ())
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    ctx.runChecked @cmd "mosaic_image_demo exited with error"
+
 private buildSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     man_p = local ctx.path "examples/sandbox/package.tess"
     defer man_p.deinit ()
@@ -532,6 +569,14 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
 
     s_run_aud_demo = b.addNamedTask "run-audio-demo" "Build and run mosaic_audio_demo" runAudioDemo
     b.dependOn s_run_aud_demo s_aud_demo
+
+    s_img_demo = b.addNamedTask "image-demo" "Build mosaic_image_demo interactive Vulkan 1.3 + /grout/image demo" buildImageDemo
+    b.dependOn s_img_demo s_glfw
+    b.dependOn s_img_demo s_audio
+    b.dependOn s_img_demo s_wt
+
+    s_run_img_demo = b.addNamedTask "run-image-demo" "Build and run mosaic_image_demo" runImageDemo
+    b.dependOn s_run_img_demo s_img_demo
 
     s_sb = b.addNamedTask "sandbox" "Build mosaic_sandbox 2D engine executable" buildSandbox
     b.dependOn s_sb s_deps

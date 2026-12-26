@@ -161,6 +161,7 @@ public linear_config = SamplerConfig{
     .mag_filter = .linear
     .min_filter = .linear
     .mipmap_mode = .linear
+    .max_lod = 1000.0
     .max_anisotropy = 0.0
     .../refl/defaults
 }

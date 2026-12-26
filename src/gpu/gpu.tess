@@ -368,6 +368,23 @@ public Gpu = newtype struct {
     ].
         self.images.create width height ~/gpu/image/default_format ~/gpu/image/default_usage ~/gpu/image/default_mem_flags
 
+    createImageWithMips = fun
+        self: ptr $R Self
+        width: U32
+        height: U32
+        mip_levels: U32
+        format: ~/gpu/types/Format
+        usage: ~/gpu/types/ImageUsage
+        mem_flags: ~/gpu/types/MemoryFlags
+    -> ~/gpu/image/Image with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        self.images.createWithMips width height mip_levels (~/gpu/types/formatToVk format) (usage.toVk ()) (mem_flags.toVk ())
+
     createImageWith = fun
         self: ptr $R Self
         width: U32
@@ -382,7 +399,7 @@ public Gpu = newtype struct {
         /host/Interop
         /ctrl/Err
     ].
-        self.images.create width height (~/gpu/types/formatToVk format) (usage.toVk ()) (mem_flags.toVk ())
+        self.createImageWithMips width height 1 format usage mem_flags
 
     createImageAdvanced = fun
         self: ptr $R Self

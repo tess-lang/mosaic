@@ -13,6 +13,7 @@ Reload = /grout/reload
 Asset = /grout/asset
 Win = /grout/window
 Aud = /grout/audio
+Img = /grout/image
 
 Ren = ~/sdk/render
 Ev = ~/events
@@ -326,6 +327,14 @@ public PluginHost = newtype struct {
         /ctrl/Err
     ].
         (self.hostContext ()).audio <- engine
+
+    ;;; Attach (or detach with `null`) a host-owned `/grout/image/ImageStore 'C` to bridge `"grout.image"` for Wasm plugins.
+    attachImages = fun self: ptr $R Self, images: opt ptr 'C (Img/ImageStore 'C) -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /ctrl/Err
+    ].
+        (self.hostContext ()).images <- images
 
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"

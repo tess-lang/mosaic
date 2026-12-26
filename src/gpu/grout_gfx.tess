@@ -19,8 +19,17 @@ private mapTextureFormat = fun fmt: Gfx/TextureFormat, surf_fmt: ~/gpu/types/For
         .bgra8_unorm => .b8g8r8a8_unorm
         .bgra8_srgb => .b8g8r8a8_srgb
         .rgba16_float => .r16g16b16a16_sfloat
-        .rgba32_float => .r16g16b16a16_sfloat
+        .rgba32_float => .r32g32b32a32_sfloat
         .r8_unorm => .r8_unorm
+        .rg8_unorm => .r8g8_unorm
+        .bc1_rgba_unorm => .bc1_rgba_unorm
+        .bc1_rgba_srgb => .bc1_rgba_srgb
+        .bc3_rgba_unorm => .bc3_unorm
+        .bc3_rgba_srgb => .bc3_srgb
+        .bc4_r_unorm => .bc4_unorm
+        .bc5_rg_unorm => .bc5_unorm
+        .bc7_rgba_unorm => .bc7_unorm
+        .bc7_rgba_srgb => .bc7_srgb
         .depth32_float => .d32_sfloat
         .depth24_plus_stencil8 => .d24_unorm_s8_uint
         .surface_preferred => surf_fmt
@@ -519,7 +528,7 @@ public runGroutGfx = fun
             usage = local ~/gpu/types/ImageUsage.transfer_dst.\union ~/gpu/types/ImageUsage.sampled
             when desc.usage band Gfx/tex_usage_render_attachment != 0.
                 usage <- usage.\union ~/gpu/types/ImageUsage.color_attachment
-            img = bk.gpu.createImageWith w h fmt usage ~/gpu/types/MemoryFlags.device_local
+            img = bk.gpu.createImageWithMips w h (if desc.mip_levels == 0. U32 1 else desc.mip_levels) fmt usage ~/gpu/types/MemoryFlags.device_local
             hid = Gfx/TextureHandle bk.next_texture_id
             bk.next_texture_id <- bk.next_texture_id + 1
             bk.textures.append VkGfxTextureSlot{
@@ -541,6 +550,11 @@ public runGroutGfx = fun
             when bk.findTextureIdx handle is val tidx, bk.cmd is val cmd.
                 tp = bk.textures.getPtr tidx catch unreachable
                 cmd.syncImageRegion tp.image pixels [x, y] [w, h]
+
+        Gfx/GroutGfx.writeTextureMip handle mip_lvl w h _bpr pixels => do
+            when bk.findTextureIdx handle is val tidx, bk.cmd is val cmd.
+                tp = bk.textures.getPtr tidx catch unreachable
+                cmd.syncImageMip tp.image mip_lvl pixels [w, h]
 
         Gfx/GroutGfx.destroyTexture handle => do
             when bk.findTextureIdx handle is val tidx.
