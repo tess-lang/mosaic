@@ -1,0 +1,276 @@
+;;; Inline Vulkan 1.3 BDA (`.spirv64`) metallic-roughness PBR + GPU vertex skinning shader
+;;; and procedural ground stage grid shader for `/mosaic/gltf`.
+
+gt = ~/gltf/types
+
+;;; Inline `.spirv64` BDA + bindless PBR metallic-roughness shader with hardware GPU skeletal skinning.
+public mosaic_gltf_shader = shader [/attr/target .spirv64].
+    private acesToneMap = fun x: vec 3 F32 -> vec 3 F32.
+        a = /math/vec3 2.51 2.51 2.51
+        b = /math/vec3 0.03 0.03 0.03
+        c = /math/vec3 2.43 2.43 2.43
+        d = /math/vec3 0.59 0.59 0.59
+        e = /math/vec3 0.14 0.14 0.14
+        num = x * (a * x + b)
+        den = x * (c * x + d) + e
+        /math/clamp (num / den) (/math/vec3 0.0 0.0 0.0) (/math/vec3 1.0 1.0 1.0)
+
+    Varyings = struct {
+        .world_pos: vec 3 F32
+        .world_norm: vec 3 F32
+        .world_tan: vec 4 F32
+        .uv: vec 2 F32
+        .color: vec 4 F32
+        .mat_idx [/attr/flat]: U32
+    }
+
+    pc = shared 'PushConstant gt/GltfPushConstants
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    instance_index = shared 'Input [/attr/builtin .instanceIndex] U32
+
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    vs_out = shared 'Output Varyings
+    fs_in = shared 'Input Varyings
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
+
+    global_images = shared 'UniformConstant [/attr/binding 0 0] buffer /gpu/Image2D
+    global_samplers = shared 'UniformConstant [/attr/binding 0 1] buffer /gpu/Sampler
+
+    public vert = fun -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        p: gt/GltfPushConstants = pc
+        sc: gt/GpuSceneUniform = p.scene.*
+        dc: gt/GpuDrawCall = p.draws[instance_index]
+
+        v_rel = p.indices[dc.first_index + vertex_index]
+        v: gt/GpuVertex = p.vertices[dc.base_vertex + v_rel]
+
+        local_pos = local /math/vec4 v.position[0] v.position[1] v.position[2] 1.0
+        local_norm = local /math/vec4 v.normal[0] v.normal[1] v.normal[2] 0.0
+        local_tan = local /math/vec4 v.tangent[0] v.tangent[1] v.tangent[2] 0.0
+
+        ;; GPU-side 4-bone linear-blend skinning directly from BDA `skin_vertices` and `joints` ring.
+        when dc.skin_base != gt/unskinned_sentinel.
+            sv: gt/GpuSkinVertex = p.skin_vertices[dc.skin_vertex_offset + v_rel]
+            w0 = sv.weights[0]
+            w1 = sv.weights[1]
+            w2 = sv.weights[2]
+            w3 = sv.weights[3]
+            wsum = w0 + w1 + w2 + w3
+            when wsum > 0.0001.
+                m0: /math/Mat4 = p.joints[dc.skin_base + sv.joints[0]]
+                m1: /math/Mat4 = p.joints[dc.skin_base + sv.joints[1]]
+                m2: /math/Mat4 = p.joints[dc.skin_base + sv.joints[2]]
+                m3: /math/Mat4 = p.joints[dc.skin_base + sv.joints[3]]
+
+                c0 = m0.cols[0] * w0 + m1.cols[0] * w1 + m2.cols[0] * w2 + m3.cols[0] * w3
+                c1 = m0.cols[1] * w0 + m1.cols[1] * w1 + m2.cols[1] * w2 + m3.cols[1] * w3
+                c2 = m0.cols[2] * w0 + m1.cols[2] * w1 + m2.cols[2] * w2 + m3.cols[2] * w3
+                c3 = m0.cols[3] * w0 + m1.cols[3] * w1 + m2.cols[3] * w2 + m3.cols[3] * w3
+                sm = /math/Mat4.fromCols c0 c1 c2 c3
+
+                local_pos <- sm.mulVec local_pos
+                local_norm <- sm.mulVec local_norm
+                local_tan <- sm.mulVec local_tan
+
+        wp = dc.model.mulVec local_pos
+        wn = dc.normal_mat.mulVec local_norm
+        wt = dc.normal_mat.mulVec local_tan
+
+        clip = sc.view_proj.mulVec wp
+        position <- clip
+
+        wn_n = /math/normalize (/math/vec3 wn[0] wn[1] wn[2])
+        wt_n = /math/normalize (/math/vec3 wt[0] wt[1] wt[2])
+        vs_out <- Varyings{
+            .world_pos = /math/vec3 wp[0] wp[1] wp[2]
+            .world_norm = wn_n
+            .world_tan = /math/vec4 wt_n[0] wt_n[1] wt_n[2] v.tangent[3]
+            .uv = /math/vec2 v.u v.v
+            .color = v.color
+            .mat_idx = dc.material_index
+        }
+
+    public frag = fun -> () with [
+        /attr/stage .fragment
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Read 'UniformConstant
+        /mem/Write 'Output
+        /unsafe/Transmute
+    ].
+        p: gt/GltfPushConstants = pc
+        sc: gt/GpuSceneUniform = p.scene.*
+        v: Varyings = fs_in
+        m: gt/GpuMaterial = p.materials[v.mat_idx]
+
+        samp: /gpu/Sampler = global_samplers[m.sampler.index ()]
+        base_img: /gpu/Image2D = global_images[m.base_color_tex.index ()]
+        mr_img: /gpu/Image2D = global_images[m.mr_tex.index ()]
+        nrm_img: /gpu/Image2D = global_images[m.normal_tex.index ()]
+        em_img: /gpu/Image2D = global_images[m.emissive_tex.index ()]
+        occ_img: /gpu/Image2D = global_images[m.occlusion_tex.index ()]
+
+        base_sample = /gpu/sample2d base_img samp v.uv
+        mr_sample = /gpu/sample2d mr_img samp v.uv
+        nrm_sample = /gpu/sample2d nrm_img samp v.uv
+        em_sample = /gpu/sample2d em_img samp v.uv
+        occ_sample = /gpu/sample2d occ_img samp v.uv
+
+        has_base = m.flags band gt/mat_flag_base_tex != 0
+        has_mr = m.flags band gt/mat_flag_mr_tex != 0
+        has_nrm = m.flags band gt/mat_flag_normal_tex != 0
+        has_em = m.flags band gt/mat_flag_emissive_tex != 0
+        has_occ = m.flags band gt/mat_flag_occlusion_tex != 0
+        is_unlit = m.flags band gt/mat_flag_unlit != 0
+
+        bc = if has_base. base_sample else /math/vec4 1.0 1.0 1.0 1.0
+        albedo_a = m.base_color_factor * bc * v.color
+        albedo = /math/vec3 albedo_a[0] albedo_a[1] albedo_a[2]
+
+        ;; Debug view modes (`1` = world normals, `2` = base albedo).
+        dbg = sc.ambient_ground[3]
+        if dbg > 1.5.
+            out_color <- /math/vec4 albedo[0] albedo[1] albedo[2] 1.0
+            return
+        else when dbg > 0.5.
+            nn = /math/normalize v.world_norm * 0.5 + /math/vec3 0.5 0.5 0.5
+            out_color <- /math/vec4 nn[0] nn[1] nn[2] 1.0
+            return
+
+        when is_unlit.
+            out_color <- /math/vec4 albedo[0] albedo[1] albedo[2] albedo_a[3]
+            return
+
+        ;; Tangent-space normal perturbation when a normal map is bound.
+        ng = /math/normalize v.world_norm
+        n = if has_nrm.
+            t_raw = /math/vec3 v.world_tan[0] v.world_tan[1] v.world_tan[2]
+            t_ortho = /math/normalize (t_raw - ng * /math/splat 3 (/math/dot ng t_raw))
+            b_vec = /math/cross ng t_ortho * /math/splat 3 v.world_tan[3]
+            ts_x = (nrm_sample[0] * 2.0 - 1.0) * m.normal_scale
+            ts_y = (nrm_sample[1] * 2.0 - 1.0) * m.normal_scale
+            ts_z = nrm_sample[2] * 2.0 - 1.0
+            /math/normalize (t_ortho * ts_x + b_vec * ts_y + ng * ts_z)
+        else
+            ng
+
+        metallic = /math/clamp (if has_mr. m.metallic_factor * mr_sample[2] else m.metallic_factor) 0.0 1.0
+        rough = /math/clamp (if has_mr. m.roughness_factor * mr_sample[1] else m.roughness_factor) 0.06 1.0
+        ao = if has_occ. 1.0 + m.occlusion_strength * (occ_sample[0] - 1.0) else F32 1.0
+
+        emissive = if has_em.
+            m.emissive_factor * /math/vec3 em_sample[0] em_sample[1] em_sample[2]
+        else
+            m.emissive_factor
+
+        view_dir = /math/normalize (/math/vec3 sc.camera_pos[0] sc.camera_pos[1] sc.camera_pos[2] - v.world_pos)
+        l_dir = /math/normalize (/math/vec3 sc.light_dir[0] sc.light_dir[1] sc.light_dir[2])
+        half_v = /math/normalize (l_dir + view_dir)
+
+        ndotl = /math/max (/math/dot n l_dir) 0.0
+        ndotv = /math/max (/math/dot n view_dir) 0.001
+        ndoth = /math/max (/math/dot n half_v) 0.0
+        vdoth = /math/max (/math/dot view_dir half_v) 0.0
+
+        a = rough * rough
+        a2 = a * a
+        denom_d = ndoth * ndoth * (a2 - 1.0) + 1.0
+        ndf = a2 / (/math/max (3.14159265 * denom_d * denom_d) 0.0001)
+        k = (rough + 1.0) * (rough + 1.0) * 0.125
+        gv = ndotv / (ndotv * (1.0 - k) + k)
+        gl = ndotl / (ndotl * (1.0 - k) + k)
+        g_vis = gv * gl
+
+        f0 = /math/mix (/math/vec3 0.04 0.04 0.04) albedo (/math/splat 3 metallic)
+        om = 1.0 - vdoth
+        pow5 = om * om * om * om * om
+        fresnel = f0 + (/math/vec3 1.0 1.0 1.0 - f0) * /math/splat 3 pow5
+
+        spec = fresnel * /math/splat 3 (ndf * g_vis / /math/max (4.0 * ndotv * ndotl) 0.001)
+        kd = (/math/vec3 1.0 1.0 1.0 - fresnel) * /math/splat 3 (1.0 - metallic)
+        diff = kd * albedo * /math/splat 3 0.31830988
+
+        key_col = /math/vec3 sc.light_color[0] sc.light_color[1] sc.light_color[2]
+        direct = (diff + spec) * key_col * /math/splat 3 (ndotl * sc.light_dir[3])
+
+        ;; Secondary cool back-fill light so shadow sides remain sculptural.
+        fill_dir = /math/normalize (/math/vec3 (-l_dir[0]) 0.35 (-l_dir[2]))
+        fill_ndotl = /math/max (/math/dot n fill_dir) 0.0
+        sky = /math/vec3 sc.ambient_sky[0] sc.ambient_sky[1] sc.ambient_sky[2]
+        gnd = /math/vec3 sc.ambient_ground[0] sc.ambient_ground[1] sc.ambient_ground[2]
+        fill = diff * sky * /math/splat 3 (fill_ndotl * sc.light_color[3])
+
+        hemi_t = /math/clamp (n[1] * 0.5 + 0.5) 0.0 1.0
+        amb = /math/mix gnd sky (/math/splat 3 hemi_t) * albedo * /math/splat 3 ao
+        rim = /math/pow (1.0 - ndotv) 3.0 * sc.ambient_sky[3]
+
+        hdr = (direct + fill + amb + emissive + sky * /math/splat 3 rim) * /math/splat 3 sc.camera_pos[3]
+        ldr = acesToneMap hdr
+        alpha = /math/clamp albedo_a[3] 0.0 1.0
+        out_color <- /math/vec4 (ldr[0] * alpha) (ldr[1] * alpha) (ldr[2] * alpha) alpha
+
+;;; Procedural anti-aliased ground stage grid inline `.spirv64` shader for 3D model viewers.
+public stage_grid_shader = shader [/attr/target .spirv64].
+    Varyings = struct {
+        .world_pos: vec 3 F32
+    }
+
+    pc = shared 'PushConstant gt/GridPushConstants
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    vs_out = shared 'Output Varyings
+    fs_in = shared 'Input Varyings
+    out_color = shared 'Output [/attr/location 0] vec 4 F32
+
+    public vert = fun -> () with [
+        /attr/stage .vertex
+        /mem/Read 'PushConstant
+        /mem/Read 'Device
+        /mem/Read 'Input
+        /mem/Write 'Output
+    ].
+        p: gt/GridPushConstants = pc
+        sc: gt/GpuSceneUniform = p.scene.*
+        vi = vertex_index
+        sx: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else -1.0
+        sz: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else -1.0
+        wx = sx * p.half_extent
+        wz = sz * p.half_extent
+        wp = /math/vec4 wx p.ground_y wz 1.0
+        position <- sc.view_proj.mulVec wp
+        vs_out <- Varyings{ .world_pos = /math/vec3 wx p.ground_y wz }
+
+    public frag = fun -> () with [
+        /attr/stage .fragment
+        /mem/Read 'PushConstant
+        /mem/Read 'Input
+        /mem/Write 'Output
+    ].
+        p: gt/GridPushConstants = pc
+        wp = fs_in.world_pos
+        step = /math/max p.grid_step 0.1
+        gx = /math/abs (/math/fract (wp[0] / step + 0.5) - 0.5) * step
+        gz = /math/abs (/math/fract (wp[2] / step + 0.5) - 0.5) * step
+        d_minor = /math/min gx gz
+        line_minor = 1.0 - /math/smoothstep 0.012 0.032 d_minor
+
+        ax_x = 1.0 - /math/smoothstep 0.016 0.04 (/math/abs wp[2])
+        ax_z = 1.0 - /math/smoothstep 0.016 0.04 (/math/abs wp[0])
+
+        dist = /math/sqrt (wp[0] * wp[0] + wp[2] * wp[2])
+        fade = 1.0 - /math/smoothstep (p.half_extent * 0.25) (p.half_extent * 0.92) dist
+
+        base = /math/vec3 0.09 0.12 0.18
+        col_x = /math/vec3 0.72 0.24 0.30
+        col_z = /math/vec3 0.22 0.48 0.85
+        col = base * line_minor + col_x * ax_x * 0.7 + col_z * ax_z * 0.7
+        a = /math/clamp (/math/max line_minor (/math/max ax_x ax_z)) 0.0 1.0 * fade * 0.65
+        out_color <- /math/vec4 (col[0] * a) (col[1] * a) (col[2] * a) a

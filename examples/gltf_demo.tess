@@ -1,0 +1,477 @@
+;;; Interactive Mosaic Vulkan 1.3 BDA + Slate SDF UI + `/mosaic/gltf` 3D model viewer.
+;;;
+;;; Renders Raylib's `greenman.glb` (CC0 1.0 by `@iP`) using:
+;;; - Static `DEVICE_LOCAL` BDA vertex, skin-influence, index, and PBR material mega-buffers
+;;; - Bindless mipmapped Vulkan 1.3 textures decoded via `/grout/image` + `/mosaic/image`
+;;; - Per-frame persistently mapped BDA `RingBuffer` / `SliceRingBuffer` for scene uniforms,
+;;;   draw calls, and 12-joint skeletal skinning palettes evaluated on the GPU (`.spirv64`)
+;;; - Smooth drag/pan/scroll `OrbitCamera` + `D32_SFLOAT` depth-buffered dynamic rendering
+;;; - Slate SDF UI overlay (`loadOp = LOAD`) with animation selector (`0_pose`, `1_idle`, `2_move`,
+;;;   `3_attack`), playback/speed/scrubber controls, shading modes, and live BDA telemetry.
+
+KW = /grout/window
+mg = ~/gltf
+mi = ~/image
+mui = ~/ui
+sc = /slate/core
+st = /slate/text
+sw = /slate/widgets
+
+private greenman_glb : str 'Constant = /comptime/embedFile "../assets/models/greenman.glb"
+
+private ViewerState = struct {
+    .latin_font: st/FontId = .default
+    .anim_count: U32 = 0
+    .active_anim: I32 = 1
+    .playing: Bool = true
+    .looping: Bool = true
+    .speed: F32 = 1.0
+    .time_sec: F32 = 0.0
+    .duration: F32 = 1.0
+    .scrub_norm: F32 = 0.0
+    .light_yaw: F32 = 0.68
+    .auto_orbit: Bool = true
+    .show_grid: Bool = true
+    .debug_mode: U32 = 0
+    .pending_anim: opt I32 = null
+    .pending_scrub: opt F32 = null
+    .pending_reset_cam: Bool = false
+    .gpu_stats: mg/GltfGpuStats = mg/GltfGpuStats{}
+    .fps: U32 = 60
+}
+
+private debugModeName = fun m: U32 -> str 'Constant.
+    if m == 1. "Normals" else if m == 2. "Albedo" else "PBR"
+
+private buildViewerUi = fun
+    s: ptr $Rs ViewerState
+    model: ptr $Rm mg/GpuModel
+-> () with [sc/Ui, /mem/ReadWrite Rs, /mem/Read Rm, /mem/Read 'C].
+    base_size: F32 = if s.latin_font == .default. 13.0 else 14.0
+
+    using sc/withStyleSheet sc/StyleSheetId.default
+    using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
+    using sc/col {
+        .sizing = sc/grow2 ()
+        .justify = .space_between
+        .style = { .padding = sc/pad 14.0, .gap = 10.0 }
+    }
+
+    ;; Top bar: title + live BDA telemetry badge + FPS.
+    sc/row {
+        .class = sc/class_card
+        .sizing = sc/growW ()
+        .align_items = .center
+        .justify = .space_between
+        .style = { .padding = sc/padXY 14.0 8.0, .gap = 10.0 }
+    } fun.
+        sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
+            sw/label "Mosaic Vulkan 1.3 BDA · greenman.glb" { .class = sc/class_heading }
+            sc/inlineBox {
+                .class = sc/class_badge_ok
+                .style = { .padding = sc/padXY 8.0 2.0 }
+            } fun.
+                sc/text "GPU Skinning · BDA"
+        hdr_buf = local [U8 0] ** 112
+        hdr_txt = /io/bufFmt hdr_buf[..] "{} verts · {} tris · {} joints · {} KiB BDA · {} fps"
+            s.gpu_stats.vertex_count
+            (s.gpu_stats.index_count / 3)
+            s.gpu_stats.joints_uploaded
+            (s.gpu_stats.static_buffer_bytes / 1024)
+            s.fps
+        sw/label hdr_txt { .class = sc/class_caption }
+
+    ;; Left-docked compact control card leaving the center 3D viewport unobstructed.
+    sc/row {
+        .sizing = sc/grow2 ()
+        .align_items = .start
+        .justify = .space_between
+    } fun.
+        sc/col {
+            .class = sc/class_card
+            .sizing = sc/sizing (sc/fixed 286.0) (sc/fit ())
+            .style = { .padding = sc/pad 12.0, .gap = 8.0 }
+        } fun.
+            sw/label "Animations" { .class = sc/class_heading }
+
+            ;; Animation clip selector buttons parsed directly from `greenman.glb`.
+            ai = local U32 0
+            while ai < s.anim_count.
+                using sc/idScope (U64 ai + U64 100)
+                nm = model.animationName ai
+                is_sel = s.active_anim == /instr/castWrap I32 ai
+                btn_buf = local [U8 0] ** 48
+                btn_lbl = if nm.len > 0.
+                    /io/bufFmt btn_buf[..] "[{}] {}" (ai + 1) nm
+                else
+                    /io/bufFmt btn_buf[..] "[{}] Clip {}" (ai + 1) ai
+                btn_cls = if is_sel. sc/class_button_primary else sc/class_button
+                b_clip = sw/button btn_lbl {
+                    .id = "anim_btn"
+                    .class = btn_cls
+                    .sizing = sc/growW ()
+                }
+                when b_clip.clicked.
+                    s.pending_anim <- /instr/castWrap I32 ai
+                ai <- ai + 1
+
+            b_bind = sw/button "Rest Bind Pose [0]" {
+                .id = "btn_bind"
+                .class = if s.active_anim < 0. sc/class_button_primary else sc/class_button
+                .sizing = sc/growW ()
+            }
+            when b_bind.clicked.
+                s.pending_anim <- -1
+
+            ;; Playback controls.
+            sc/row { .sizing = sc/growW (), .style = { .gap = 6.0 } } fun.
+                play_lbl: str 'Constant = if s.playing. "Pause" else "Play"
+                b_play = sw/button play_lbl {
+                    .id = "btn_play"
+                    .class = if s.playing. sc/class_button_primary else sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_play.clicked.
+                    s.playing <- not s.playing
+                loop_lbl: str 'Constant = if s.looping. "Loop: On" else "Loop: Off"
+                b_loop = sw/button loop_lbl {
+                    .id = "btn_loop"
+                    .class = sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_loop.clicked.
+                    s.looping <- not s.looping
+
+            ;; Timeline scrubber.
+            t_buf = local [U8 0] ** 64
+            t_ms = /refl/convert U32 (/math/round (s.time_sec * 100.0))
+            d_ms = /refl/convert U32 (/math/round (s.duration * 100.0))
+            t_lbl = /io/bufFmt t_buf[..] "Timeline: {}.{}s / {}.{}s"
+                (t_ms / 100)
+                (t_ms % 100)
+                (d_ms / 100)
+                (d_ms % 100)
+            sw/label t_lbl { .class = sc/class_caption }
+            prev_scrub = s.scrub_norm
+            _ = sw/slider @s.scrub_norm {
+                .id = "sl_scrub"
+                .min_val = 0.0
+                .max_val = 1.0
+                .sizing = sc/sizing (sc/grow ()) (sc/fixed 22.0)
+            }
+            when /math/abs (s.scrub_norm - prev_scrub) > 0.002.
+                s.pending_scrub <- s.scrub_norm
+
+            ;; Playback speed slider.
+            sp_buf = local [U8 0] ** 48
+            sp_pct = /refl/convert U32 (/math/round (s.speed * 100.0))
+            sp_lbl = /io/bufFmt sp_buf[..] "Speed: {}%" sp_pct
+            sw/label sp_lbl { .class = sc/class_caption }
+            _ = sw/slider @s.speed {
+                .id = "sl_speed"
+                .min_val = 0.1
+                .max_val = 2.5
+                .sizing = sc/sizing (sc/grow ()) (sc/fixed 22.0)
+            }
+
+            ;; Light angle slider.
+            sw/label "Key Light Azimuth" { .class = sc/class_caption }
+            _ = sw/slider @s.light_yaw {
+                .id = "sl_light"
+                .min_val = 0.0
+                .max_val = 6.28318
+                .sizing = sc/sizing (sc/grow ()) (sc/fixed 22.0)
+            }
+
+            ;; Camera, grid & shading toggles.
+            sc/row { .sizing = sc/growW (), .style = { .gap = 6.0 } } fun.
+                orb_lbl: str 'Constant = if s.auto_orbit. "Orbit: Auto" else "Orbit: Free"
+                b_orb = sw/button orb_lbl {
+                    .id = "btn_orbit"
+                    .class = sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_orb.clicked.
+                    s.auto_orbit <- not s.auto_orbit
+                b_rst = sw/button "Reset Cam" {
+                    .id = "btn_reset_cam"
+                    .class = sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_rst.clicked.
+                    s.pending_reset_cam <- true
+
+            sc/row { .sizing = sc/growW (), .style = { .gap = 6.0 } } fun.
+                grd_lbl: str 'Constant = if s.show_grid. "Grid: On" else "Grid: Off"
+                b_grd = sw/button grd_lbl {
+                    .id = "btn_grid"
+                    .class = sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_grd.clicked.
+                    s.show_grid <- not s.show_grid
+                dbg_buf = local [U8 0] ** 32
+                dbg_lbl = /io/bufFmt dbg_buf[..] "Mode: {}" (debugModeName s.debug_mode)
+                b_dbg = sw/button dbg_lbl {
+                    .id = "btn_mode"
+                    .class = sc/class_button
+                    .sizing = sc/growW ()
+                }
+                when b_dbg.clicked.
+                    s.debug_mode <- (s.debug_mode + 1) % 3
+
+            ;; Live BDA device address readout.
+            bda_buf = local [U8 0] ** 96
+            bda_lbl = /io/bufFmt bda_buf[..] "VB 0x{:X} · SB 0x{:X}" s.gpu_stats.vertex_bda s.gpu_stats.skin_bda
+            sw/label bda_lbl { .class = sc/class_caption }
+
+    ;; Bottom controls hint strip.
+    sc/row {
+        .class = sc/class_card
+        .sizing = sc/growW ()
+        .align_items = .center
+        .justify = .space_between
+        .style = { .padding = sc/padXY 14.0 6.0 }
+    } fun.
+        sw/label "Left-Drag: Orbit · Right-Drag: Pan · Scroll: Zoom · [1-4]/[0]: Clip · Space: Play/Pause · R: Reset · Esc: Quit" { .class = sc/class_caption }
+        sw/label "greenman.glb by @iP (CC0 1.0)" { .class = sc/class_caption }
+
+private runGltfDemo = fun -> () with [
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /thread/Affinity 'Main
+    /host/Interop
+    /time/Clock
+    /fs/FsRead 'C
+    /ctrl/Err
+].
+    cfg = ~/api/Config{
+        .validation = true
+        .application_name = "mosaic_gltf_demo"
+        .application_version = ~/api/engine_version
+        .main_window = {
+            .title = "Mosaic Vulkan 1.3 BDA — glTF 2.0 Viewer (greenman.glb)"
+            .width = 1280
+            .height = 800
+            .vsync = true
+            .flags = { .focused = true, .visible = false, .resizable = true }
+        }
+    }
+
+    images = local mi/MosaicImage.init ()
+    defer images.deinit ()
+
+    client = local ~/client/Client.init cfg
+    defer client.deinit ()
+
+    gpu = client.gpu orelse unreachable
+    mw = client.main_window orelse unreachable
+
+    init_cmd = client.getCommandBuffer (~/frame/idFromIndex 0)
+    surf_fmt = mw.surfaceFormat ()
+
+    gltf_ren = local mg/GltfRenderer.init gpu init_cmd surf_fmt
+    defer gltf_ren.deinit gpu
+
+    ui_ren = local (mui/MosaicUiRenderer 'C).init gpu init_cmd surf_fmt mui/default_max_quads
+    defer ui_ren.deinit gpu
+
+    model = local mg/GpuModel.uploadBytes
+        gpu
+        init_cmd
+        (images.registryPtr ())
+        (gltf_ren.whiteTexHandle ())
+        (gltf_ren.normalTexHandle ())
+        (gltf_ren.samplerHandle ())
+        greenman_glb
+        true
+    defer do
+        gpu.waitDeviceIdle () catch ()
+        model.deinit gpu
+
+    init_cmd.submit ()
+    gpu.waitDeviceIdle ()
+
+    animator = local mg/GltfAnimator.init @model 1
+    defer animator.deinit ()
+
+    cam = local mg/OrbitCamera{}
+    cam.frameBounds model.bounds
+    gltf_ren.grid_y <- if model.bounds.isValid (). model.bounds.min[1] else 0.0
+
+    state = local ViewerState{
+        .latin_font = ui_ren.loadBundledSans ()
+        .anim_count = model.animationCount ()
+        .active_anim = animator.active_anim
+        .duration = animator.duration
+        .gpu_stats = model.stats 0 0
+    }
+
+    ui_ctx = local (sc/UiContext 'C).init ()
+    defer ui_ctx.deinit ()
+
+    bridge = local mui/UiInputBridge.init ()
+    grout_inp = local KW/InputState{}
+    frame_inp = local sc/FrameInput{}
+
+    mw.show ()
+    last_time = local /time/now ()
+    fps_time = local /time/now ()
+    fps_frames = local U32 0
+    frame_index = local U64 0
+
+    prev_mx = local F32 0.0
+    prev_my = local F32 0.0
+    dragging_left = local false
+    dragging_right = local false
+
+    while not mw.shouldClose ().
+        client.pollEvents ()
+        mw.pollInput @grout_inp
+
+        now = /time/now ()
+        dt_ms = (now.since last_time).asMs ()
+        last_time <- now
+        dt = /math/clamp (/refl/convert F32 dt_ms / 1000.0) 0.0001 0.1
+
+        fps_frames <- fps_frames + 1
+        fps_elapsed = (now.since fps_time).asMs ()
+        when fps_elapsed >= 500.
+            fps_num = I128 fps_frames * I128 1000
+            fps_den = if fps_elapsed > 0. fps_elapsed else I128 1
+            state.fps <- /instr/castWrap U32 (fps_num / fps_den)
+            fps_frames <- 0
+            fps_time <- now
+
+        ;; Apply UI / keyboard actions before building the next UI frame.
+        when grout_inp.isKeyPressed KW/key_0. state.pending_anim <- -1
+        when grout_inp.isKeyPressed KW/key_1. state.pending_anim <- 0
+        when grout_inp.isKeyPressed KW/key_2. state.pending_anim <- 1
+        when grout_inp.isKeyPressed KW/key_3. state.pending_anim <- 2
+        when grout_inp.isKeyPressed KW/key_4. state.pending_anim <- 3
+        when grout_inp.isKeyPressed KW/key_space. state.playing <- not state.playing
+        when grout_inp.isKeyPressed KW/key_r. state.pending_reset_cam <- true
+
+        when state.pending_anim is val next_a.
+            state.pending_anim <- null
+            animator.selectAnimation @model next_a
+            state.active_anim <- animator.active_anim
+            state.duration <- animator.duration
+
+        when state.pending_scrub is val norm_t.
+            state.pending_scrub <- null
+            animator.time_sec <- norm_t * animator.duration
+
+        when state.pending_reset_cam.
+            state.pending_reset_cam <- false
+            cam.reset ()
+
+        animator.playing <- state.playing
+        animator.looping <- state.looping
+        animator.speed <- state.speed
+        animator.update @model dt
+
+        state.time_sec <- animator.time_sec
+        state.scrub_norm <- if animator.duration > 0.0001.
+            /math/clamp (animator.time_sec / animator.duration) 0.0 1.0
+        else 0.0
+
+        ;; Build Slate UI overlay first so we know whether the pointer is over a UI control.
+        bridge.feedFromWindow mw @grout_inp dt @frame_inp
+        _ = do
+            buildViewerUi @state @model
+        where
+            ui_ren.runTextShaper
+            ui_ctx.runFrame @frame_inp
+
+        out_hints = local ui_ctx.frameOutput ()
+        bridge.applyFrameOutput mw @out_hints
+
+        when grout_inp.isKeyPressed KW/key_escape, not out_hints.want_capture_keyboard.
+            mw.setShouldClose true
+
+        ;; Update orbit camera only when Slate UI is not capturing mouse input.
+        cam.auto_orbit <- state.auto_orbit
+        mx = grout_inp.mouse_x
+        my = grout_inp.mouse_y
+        if not out_hints.want_capture_pointer.
+            if grout_inp.isMouseDown KW/mouse_left.
+                when dragging_left.
+                    cam.dragOrbit (mx - prev_mx) (my - prev_my)
+                dragging_left <- true
+            else
+                dragging_left <- false
+
+            if grout_inp.isMouseDown KW/mouse_right.
+                when dragging_right.
+                    cam.dragPan (mx - prev_mx) (my - prev_my)
+                dragging_right <- true
+            else
+                dragging_right <- false
+
+            when /math/abs grout_inp.scroll_y > 0.001.
+                cam.zoom grout_inp.scroll_y
+        else
+            dragging_left <- false
+            dragging_right <- false
+        prev_mx <- mx
+        prev_my <- my
+
+        unless dragging_left.
+            cam.tick dt
+
+        fid = ~/frame/idFromIndex frame_index
+        cmd = client.getCommandBuffer fid
+        clear_col: /math/Vec4 = [0.024, 0.032, 0.052, 1.0]
+        gltf_ren.show_grid <- state.show_grid
+
+        _ = mw.withFrame fid cmd fun tgt.
+            ext = tgt.extent
+            aspect = /refl/convert F32 (/math/max (U32 1) ext[0]) / /refl/convert F32 (/math/max (U32 1) ext[1])
+            eye = cam.eyePosition ()
+            lx = /math/cos state.light_yaw * 0.72
+            lz = /math/sin state.light_yaw * 0.72
+            scene_u = mg/GpuSceneUniform{
+                .view_proj = cam.viewProjMatrix aspect
+                .camera_pos = [eye[0], eye[1], eye[2], 1.1]
+                .light_dir = [lx, 0.85, lz, 2.9]
+                .light_color = [1.0, 0.97, 0.92, 0.65]
+                .ambient_sky = [0.34, 0.44, 0.64, 0.24]
+                .ambient_ground = [0.10, 0.12, 0.16, /refl/convert F32 state.debug_mode]
+            }
+
+            gltf_ren.beginFrame fid scene_u
+            gltf_ren.submitModel fid @model @animator /math/Mat4.identity
+            gltf_ren.renderPass gpu cmd fid tgt.target clear_col
+
+            ;; Composite Slate SDF UI directly over the 3D framebuffer (`loadOp = LOAD`).
+            _ = ui_ren.renderFrame
+                gpu
+                cmd
+                fid
+                tgt.target
+                null
+                frame_inp.viewport_w
+                frame_inp.viewport_h
+                frame_inp.scale_factor
+                (ui_ctx.commands ())
+                (ui_ctx.shapedGlyphs ())
+
+        state.gpu_stats <- model.stats (gltf_ren.frameDrawCount ()) (gltf_ren.frameJointCount ())
+        frame_index <- frame_index + 1
+
+    gpu.waitDeviceIdle ()
+    val_errs = client.validationErrors ()
+    /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during glTF demo"
+
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+        runGltfDemo ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C

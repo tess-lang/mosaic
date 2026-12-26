@@ -349,6 +349,48 @@ public CommandBuffer = newtype struct {
             ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
         gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
 
+    ;;; Transition a depth `Image` into depth-stencil-attachment-optimal layout (`VK_IMAGE_ASPECT_DEPTH_BIT`).
+    transitionDepthForRender = fun self: ptr $R Self, image: ~/gpu/image/Image -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+        when slot.state.layout == ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL. return
+        barrier = local ~/ffi/vk/VkImageMemoryBarrier{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
+            .pNext = null
+            .srcAccessMask = 0
+            .dstAccessMask = ~/ffi/vk/VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                bor ~/ffi/vk/VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+            .oldLayout = slot.state.layout
+            .newLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            .srcQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+            .dstQueueFamilyIndex = ~/ffi/vk/VK_QUEUE_FAMILY_IGNORED
+            .image = slot.state.handle
+            .subresourceRange = {
+                .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_DEPTH_BIT
+                .baseMipLevel = 0
+                .levelCount = 1
+                .baseArrayLayer = 0
+                .layerCount = 1
+            }
+        }
+        ~/ffi/vk/vkCmdPipelineBarrier
+            self.handle
+            ~/ffi/vk/VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
+            (~/ffi/vk/VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT bor ~/ffi/vk/VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT)
+            0
+            0
+            null
+            0
+            null
+            1
+            (~/util/asCPtr @barrier)
+        gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+
     transitionImageLayoutRange = fun
         self: ptr $R Self
         image: ~/ffi/vk/VkImage
@@ -488,6 +530,23 @@ public CommandBuffer = newtype struct {
     -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
         area = (~/gpu/types/Rect2D.fromExtent target.extent).toVk ()
         self.beginRendering target.view null area clear_color null
+        defer (self.endRendering () catch ())
+        body ()
+
+    ;;; Scoped `defer`-backed 3D dynamic rendering block over color and `D32_SFLOAT` depth targets.
+    withRenderingDepth = fun
+        self: ptr $R Self
+        target: ~/gpu/types/RenderTarget
+        depth_target: ~/gpu/types/RenderTarget
+        clear_color: opt /math/Vec4
+        clear_depth: opt ~/gpu/types/ClearDepthStencil
+        body: fun -> () with [/ctrl/Err, ...$Rest]
+    -> () with [/mem/ReadWrite R, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
+        area = (~/gpu/types/Rect2D.fromExtent target.extent).toVk ()
+        cd: opt ~/ffi/vk/VkClearDepthStencilValue = match clear_depth.
+            val d => d.toVk ()
+            null => null
+        self.beginRendering target.view depth_target.view area clear_color cd
         defer (self.endRendering () catch ())
         body ()
 

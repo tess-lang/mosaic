@@ -12,6 +12,7 @@ public PipelineKind = enum {
 public PipelineDimensions = enum {
     .d2d
     .d3d
+    .d3d_double_sided
 }
 
 public ReloadStatus = enum {
@@ -98,11 +99,11 @@ public RawPipeline = newtype struct {
 
         kind: PipelineKind = match dimensions.
             .d2d => .p2d
-            .d3d => .p3d
+            .d3d | .d3d_double_sided => .p3d
 
         ds_state = local (match dimensions.
             .d2d => depthStencilState2D ()
-            .d3d => depthStencilState3D ())
+            .d3d | .d3d_double_sided => depthStencilState3D ())
 
         pc_list = local PushConstantList.empty
         layout = local ~/ffi/vk/VkPipelineLayout null
@@ -128,13 +129,16 @@ public RawPipeline = newtype struct {
         ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout failed"
 
         color_fmt = local format
+        depth_fmt: ~/ffi/vk/VkFormat = match dimensions.
+            .d2d => ~/ffi/vk/VK_FORMAT_UNDEFINED
+            .d3d | .d3d_double_sided => ~/ffi/vk/VK_FORMAT_D32_SFLOAT
         rendering_ci = local ~/ffi/vk/VkPipelineRenderingCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
             .pNext = null
             .viewMask = 0
             .colorAttachmentCount = 1
             .pColorAttachmentFormats = ~/util/asCPtr @color_fmt
-            .depthAttachmentFormat = ~/ffi/vk/VK_FORMAT_UNDEFINED
+            .depthAttachmentFormat = depth_fmt
             .stencilAttachmentFormat = ~/ffi/vk/VK_FORMAT_UNDEFINED
         }
 
@@ -185,7 +189,7 @@ public RawPipeline = newtype struct {
             .depthClampEnable = ~/ffi/vk/VK_FALSE
             .rasterizerDiscardEnable = ~/ffi/vk/VK_FALSE
             .polygonMode = ~/ffi/vk/VK_POLYGON_MODE_FILL
-            .cullMode = ~/ffi/vk/VK_CULL_MODE_BACK_BIT
+            .cullMode = if dimensions == .d3d_double_sided. ~/ffi/vk/VK_CULL_MODE_NONE else ~/ffi/vk/VK_CULL_MODE_BACK_BIT
             .frontFace = ~/ffi/vk/VK_FRONT_FACE_COUNTER_CLOCKWISE
             .depthBiasEnable = ~/ffi/vk/VK_FALSE
             .depthBiasConstantFactor = 0.0

@@ -1,0 +1,133 @@
+;;; Headless Mosaic Vulkan 1.3 BDA glTF 2.0 integration tests verifying:
+;;; - `MosaicGltf` RAII store and `PluginHost.attachGltfs`
+;;; - Raylib `greenman.glb` parsing (4 animations, 12-joint skin, embedded PNG texture, double-sided material)
+;;; - `GltfRenderer` `.spirv64` PBR + GPU skinning & ground grid `.d3d`/`.d3d_double_sided` pipelines
+;;; - `GpuModel.uploadBytes` static `DEVICE_LOCAL` BDA mega-buffers + bindless mipmapped textures
+;;; - Multi-frame depth-buffered 3D offscreen rendering with zero Vulkan validation errors.
+
+mg = /mosaic/gltf
+mi = /mosaic/image
+gpu_mod = /mosaic/gpu/gpu
+inst_mod = /mosaic/gpu/inst
+ty = /mosaic/gpu/types
+fr = /mosaic/frame
+ph = /mosaic/plugin/host
+
+private greenman_glb : str 'Constant = /comptime/embedFile "../assets/models/greenman.glb"
+
+test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run fun.
+        gltfs = local mg/MosaicGltf.init ()
+        defer gltfs.deinit ()
+
+        images = local mi/MosaicImage.init ()
+        defer images.deinit ()
+
+        ;; Verify PluginHost attachGltfs & detach.
+        host = local ph/PluginHost.init ()
+        defer (host.deinit () catch ())
+        host.attachGltfs (gltfs.storePtr ())
+        /testing/expect. (host.hostContext ()).gltfs != null
+        host.attachGltfs null
+        /testing/expect. (host.hostContext ()).gltfs == null
+
+        ;; Verify GroutGltf boundary execution on greenman.glb via MosaicGltf.
+        gltfs.run fun.
+            gid = mg/GroutGltf.parseBytes greenman_glb
+            /testing/expect. gid.isValid ()
+            /testing/expectEqual (U32 4) (mg/GroutGltf.animationCount gid)
+            /testing/expectEqual (U32 1) (mg/GroutGltf.skinCount gid)
+            /testing/expectEqual (U32 1) (mg/GroutGltf.imageCount gid)
+            mg/GroutGltf.unload gid
+        /testing/expectEqual (U32 0) (gltfs.activeCount ())
+
+        ;; Create headless Vulkan 1.3 instance + Device + Gpu + CommandBuffer + offscreen color target.
+        empty_exts = local [null : /c/CStr]
+        ext_sl = empty_exts[0 ..< 0]
+        inst = local inst_mod/Instance.init true "mosaic_gltf_test" /mosaic/api/engine_version ext_sl
+        defer inst.deinit ()
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+        gpu = local gpu_mod/Gpu.init @dev
+        defer gpu.deinit ()
+        cmd = local /mosaic/gpu/cmd/CommandBuffer.init @gpu
+        defer (cmd.deinit () catch ())
+
+        color_usage = ty/ImageUsage.color_attachment.\union ty/ImageUsage.sampled
+        color_img = gpu.createImageWith 256 256 .r8g8b8a8_unorm color_usage ty/MemoryFlags.device_local
+        defer (gpu.destroyImage color_img catch ())
+
+        cmd.reset ()
+        ren = local mg/GltfRenderer.init @gpu @cmd .r8g8b8a8_unorm
+        defer ren.deinit @gpu
+
+        model = local mg/GpuModel.uploadBytes
+            @gpu
+            @cmd
+            (images.registryPtr ())
+            (ren.whiteTexHandle ())
+            (ren.normalTexHandle ())
+            (ren.samplerHandle ())
+            greenman_glb
+            true
+        defer do
+            gpu.waitDeviceIdle () catch ()
+            model.deinit @gpu
+
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        ;; Verify static BDA mega-buffers, 4 animations, 12-joint skin, and non-zero BDA pointers.
+        /testing/expectEqual (U32 4) (model.animationCount ())
+        /testing/expect. /mem/eql (model.animationName 0) "0_pose"
+        /testing/expect. /mem/eql (model.animationName 1) "1_idle"
+        /testing/expect. /mem/eql (model.animationName 2) "2_move"
+        /testing/expect. /mem/eql (model.animationName 3) "3_attack"
+        /testing/expect. model.has_skin_buf
+        st = model.stats 0 0
+        /testing/expect. st.vertex_count > 100
+        /testing/expect. st.index_count > 300
+        /testing/expect. st.vertex_bda != 0
+        /testing/expect. st.index_bda != 0
+        /testing/expect. st.skin_bda != 0
+        /testing/expect. st.static_buffer_bytes > 0
+
+        ;; Render two animated frames across different animation clips with depth testing & GPU skinning.
+        animator = local mg/GltfAnimator.init @model 1
+        defer animator.deinit ()
+        cam = local mg/OrbitCamera{}
+        cam.frameBounds model.bounds
+
+        color_tgt = gpu.imageRenderTarget color_img
+        f = local U64 0
+        while f < 2.
+            when f == 1.
+                animator.selectAnimation @model 3
+            animator.update @model 0.25
+            cam.tick 0.25
+
+            fid = fr/idFromIndex f
+            cmd.reset ()
+            cmd.transitionImageForRender color_img
+
+            eye = cam.eyePosition ()
+            ren.beginFrame fid mg/GpuSceneUniform{
+                .view_proj = cam.viewProjMatrix 1.0
+                .camera_pos = [eye[0], eye[1], eye[2], 1.0]
+            }
+            ren.submitModel fid @model @animator /math/Mat4.identity
+            /testing/expect. ren.frameDrawCount () >= 1
+            /testing/expectEqual (U32 12) (ren.frameJointCount ())
+
+            clear_c: /math/Vec4 = [0.02, 0.03, 0.05, 1.0]
+            ren.renderPass @gpu @cmd fid color_tgt clear_c
+
+            cmd.submit ()
+            gpu.waitDeviceIdle ()
+            f <- f + 1
+
+        /testing/expectEqual (U32 0) (inst.validationErrors ())

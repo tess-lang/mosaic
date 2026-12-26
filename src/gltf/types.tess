@@ -1,0 +1,184 @@
+;;; Pure host/shader shared BDA (PhysicalStorageBuffer64) GPU types for `/mosaic/gltf`.
+;;;
+;;; Contains zero FFI imports so inline `.spirv64` shaders can import it directly alongside host code.
+;;; Every struct uses natural scalar alignment compatible with Vulkan 1.3 scalarBlockLayout & BDA.
+
+ST = ~/gpu/shader_types
+
+;;; Sentinel `skin_base` value indicating an unskinned draw call (`0xFFFF_FFFF`).
+public unskinned_sentinel : U32 = 0xFFFF_FFFF
+
+;;; Material flag bit: material has a valid `base_color_tex`.
+public mat_flag_base_tex : U32 = 1 bshl 0
+;;; Material flag bit: material has a valid `mr_tex` (G=roughness, B=metallic).
+public mat_flag_mr_tex : U32 = 1 bshl 1
+;;; Material flag bit: material has a valid tangent-space `normal_tex`.
+public mat_flag_normal_tex : U32 = 1 bshl 2
+;;; Material flag bit: material has a valid `emissive_tex`.
+public mat_flag_emissive_tex : U32 = 1 bshl 3
+;;; Material flag bit: material has a valid `occlusion_tex` (R=AO).
+public mat_flag_occlusion_tex : U32 = 1 bshl 4
+;;; Material flag bit: alpha cutout (`alpha_mode == .mask`).
+public mat_flag_alpha_mask : U32 = 1 bshl 5
+;;; Material flag bit: `KHR_materials_unlit`.
+public mat_flag_unlit : U32 = 1 bshl 6
+;;; Material flag bit: `double_sided`.
+public mat_flag_double_sided : U32 = 1 bshl 7
+
+;;; 64-byte static `DEVICE_LOCAL` BDA vertex stored in `GpuModel.vertices`.
+public GpuVertex = struct {
+    ;;; Local-space position `[x, y, z]`.
+    .position: /math/Vec3 = [0.0, 0.0, 0.0]
+    ;;; Primary texture coordinate U.
+    .u: F32 = 0.0
+    ;;; Local-space unit normal `[nx, ny, nz]`.
+    .normal: /math/Vec3 = [0.0, 1.0, 0.0]
+    ;;; Primary texture coordinate V.
+    .v: F32 = 0.0
+    ;;; Local-space tangent `[tx, ty, tz, w]` (`w` is bitangent handedness sign).
+    .tangent: /math/Vec4 = [1.0, 0.0, 0.0, 1.0]
+    ;;; Linear RGBA vertex color multiplier.
+    .color: /math/Vec4 = [1.0, 1.0, 1.0, 1.0]
+}
+
+;;; 32-byte static `DEVICE_LOCAL` BDA skinning influence record stored in `GpuModel.skin_vertices`.
+public GpuSkinVertex = struct {
+    ;;; Up to four joint indices relative to the draw's `skin_base` palette offset.
+    .joints: /math/UVec4 = [0, 0, 0, 0]
+    ;;; Corresponding four normalized skinning weights.
+    .weights: /math/Vec4 = [0.0, 0.0, 0.0, 0.0]
+}
+
+;;; 96-byte static `DEVICE_LOCAL` BDA PBR metallic-roughness material stored in `GpuModel.materials`.
+public GpuMaterial = struct {
+    ;;; Linear RGBA base color multiplier.
+    .base_color_factor: /math/Vec4 = [1.0, 1.0, 1.0, 1.0]
+    ;;; Linear RGB emissive factor (pre-multiplied by `emissive_strength`).
+    .emissive_factor: /math/Vec3 = [0.0, 0.0, 0.0]
+    ;;; Metallic factor in `[0, 1]`.
+    .metallic_factor: F32 = 0.0
+    ;;; Roughness factor in `[0, 1]`.
+    .roughness_factor: F32 = 0.7
+    ;;; Alpha mask cutoff threshold.
+    .alpha_cutoff: F32 = 0.5
+    ;;; Tangent-space normal map scale.
+    .normal_scale: F32 = 1.0
+    ;;; Ambient occlusion strength.
+    .occlusion_strength: F32 = 1.0
+    ;;; Bindless handle for base color sRGB texture.
+    .base_color_tex: ST/ImageHandle = ST/ImageHandle.fromIndex 0
+    ;;; Bindless handle for metallic-roughness linear texture.
+    .mr_tex: ST/ImageHandle = ST/ImageHandle.fromIndex 0
+    ;;; Bindless handle for tangent-space normal map.
+    .normal_tex: ST/ImageHandle = ST/ImageHandle.fromIndex 0
+    ;;; Bindless handle for emissive sRGB texture.
+    .emissive_tex: ST/ImageHandle = ST/ImageHandle.fromIndex 0
+    ;;; Bindless handle for ambient occlusion linear texture.
+    .occlusion_tex: ST/ImageHandle = ST/ImageHandle.fromIndex 0
+    ;;; Bindless handle for texture sampler.
+    .sampler: ST/SamplerHandle = ST/SamplerHandle.fromIndex 0
+    ;;; Bitmask of `mat_flag_*` flags.
+    .flags: U32 = 0
+    ;;; Explicit 16-byte tail alignment padding.
+    .pad: U32 = 0
+}
+
+;;; 144-byte per-frame scene camera & lighting uniform stored in a persistently mapped BDA `RingBuffer`.
+public GpuSceneUniform = struct {
+    ;;; Vulkan clip-space View-Projection matrix (`cols[0..3]`).
+    .view_proj: /math/Mat4 = /math/Mat4.identity
+    ;;; World-space camera eye position `[x, y, z, exposure]`.
+    .camera_pos: /math/Vec4 = [0.0, 1.5, 4.0, 1.0]
+    ;;; Normalized key directional light vector `[lx, ly, lz, intensity]`.
+    .light_dir: /math/Vec4 = [0.55, 0.78, 0.42, 2.8]
+    ;;; Linear RGB key light color + fill light intensity in `.w`.
+    .light_color: /math/Vec4 = [1.0, 0.97, 0.92, 0.55]
+    ;;; Upper hemisphere sky ambient RGB + rim light strength in `.w`.
+    .ambient_sky: /math/Vec4 = [0.34, 0.44, 0.62, 0.22]
+    ;;; Lower hemisphere ground bounce RGB + debug mode (`0=PBR`, `1=Normals`, `2=Albedo`).
+    .ambient_ground: /math/Vec4 = [0.11, 0.12, 0.15, 0.0]
+}
+
+;;; 160-byte per-draw record stored in a persistently mapped per-frame BDA `SliceRingBuffer`.
+public GpuDrawCall = struct {
+    ;;; World-space Model transform matrix.
+    .model: /math/Mat4 = /math/Mat4.identity
+    ;;; Upper-left 3x3 world normal transform (column-major in `Mat4`).
+    .normal_mat: /math/Mat4 = /math/Mat4.identity
+    ;;; Starting index offset inside `GpuModel.indices`.
+    .first_index: U32 = 0
+    ;;; Base vertex offset inside `GpuModel.vertices`.
+    .base_vertex: U32 = 0
+    ;;; Index into `GpuModel.materials`.
+    .material_index: U32 = 0
+    ;;; Starting joint matrix offset in `GltfRenderer.joint_ring`, or `unskinned_sentinel` if unskinned.
+    .skin_base: U32 = unskinned_sentinel
+    ;;; Base offset inside `GpuModel.skin_vertices` when skinned.
+    .skin_vertex_offset: U32 = 0
+    ;;; Reserved alignment padding (160 bytes total).
+    .pad0: U32 = 0
+    ;;; Reserved alignment padding.
+    .pad1: U32 = 0
+    ;;; Reserved alignment padding.
+    .pad2: U32 = 0
+}
+
+;;; 64-byte Vulkan 1.3 push constant root binding all BDA buffers for one rendered `GpuModel`.
+public GltfPushConstants = struct {
+    ;;; Per-frame `GpuSceneUniform` device pointer.
+    .scene: ST/DevicePtr GpuSceneUniform
+    ;;; Per-frame `GpuDrawCall` device buffer (indexed by `instanceIndex`).
+    .draws: ST/DeviceBuf GpuDrawCall
+    ;;; Static `DEVICE_LOCAL` `GpuVertex` mega-buffer.
+    .vertices: ST/DeviceBuf GpuVertex
+    ;;; Static `DEVICE_LOCAL` `GpuSkinVertex` buffer (null/dummy when unskinned).
+    .skin_vertices: ST/DeviceBuf GpuSkinVertex
+    ;;; Static `DEVICE_LOCAL` `U32` triangle index mega-buffer.
+    .indices: ST/DeviceBuf U32
+    ;;; Static `DEVICE_LOCAL` `GpuMaterial` table.
+    .materials: ST/DeviceBuf GpuMaterial
+    ;;; Per-frame `Mat4` skinning joint palette ring buffer.
+    .joints: ST/DeviceBuf /math/Mat4
+    ;;; Optional model-level flags / reserved slot.
+    .flags: U32 = 0
+    ;;; Tail alignment padding (64 bytes total).
+    .pad: U32 = 0
+}
+
+;;; 32-byte push constant root for the procedural ground stage grid shader.
+public GridPushConstants = struct {
+    ;;; Per-frame `GpuSceneUniform` device pointer.
+    .scene: ST/DevicePtr GpuSceneUniform
+    ;;; Ground plane Y elevation.
+    .ground_y: F32 = 0.0
+    ;;; Half-extent of the ground stage quad in world units.
+    .half_extent: F32 = 12.0
+    ;;; Grid cell spacing in world units.
+    .grid_step: F32 = 1.0
+    ;;; Reserved padding.
+    .pad: F32 = 0.0
+}
+
+;;; Live BDA memory and draw telemetry snapshot for UI inspectors and tests.
+public GltfGpuStats = struct {
+    ;;; Total vertices stored in the model's `DEVICE_LOCAL` vertex buffer.
+    .vertex_count: U32 = 0
+    ;;; Total triangulated indices stored in the model's `DEVICE_LOCAL` index buffer.
+    .index_count: U32 = 0
+    ;;; Number of PBR materials in the material table.
+    .material_count: U32 = 0
+    ;;; Number of uploaded bindless textures.
+    .texture_count: U32 = 0
+    ;;; Number of skinning joints uploaded in the current frame.
+    .joints_uploaded: U32 = 0
+    ;;; Number of draw calls submitted in the current frame.
+    .draw_count: U32 = 0
+    ;;; Total `DEVICE_LOCAL` buffer bytes owned by the model (vertices + skin + indices + materials).
+    .static_buffer_bytes: U64 = 0
+    ;;; 64-bit Vulkan Buffer Device Address of the vertex mega-buffer.
+    .vertex_bda: U64 = 0
+    ;;; 64-bit Vulkan Buffer Device Address of the index mega-buffer.
+    .index_bda: U64 = 0
+    ;;; 64-bit Vulkan Buffer Device Address of the skin influence buffer (`0` if unskinned).
+    .skin_bda: U64 = 0
+}

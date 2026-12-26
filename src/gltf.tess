@@ -1,0 +1,121 @@
+;;; Mosaic Layer 3 glTF 2.0 facade (`/mosaic/gltf`) built directly on Layer 2 `/grout/gltf`.
+;;;
+;;; Re-exports portable glTF 2.0 / GLB parsing, accessor decoding, geometry processing, scene/skin/
+;;; animation evaluation, writing, and `"grout.gltf"`, and provides:
+;;; - `MosaicGltf` — RAII desktop wrapper owning a heap-pinned `GltfStore 'C` (for `PluginHost.attachGltfs`)
+;;; - Vulkan 1.3 BDA + Bindless data management & renderer (`GpuVertex`, `GpuSkinVertex`, `GpuMaterial`,
+;;;   `GpuSceneUniform`, `GpuDrawCall`, `GltfPushConstants`, `GpuModel`, `GltfAnimator`, `OrbitCamera`,
+;;;   `GltfRenderer`, `mosaic_gltf_shader`, `stage_grid_shader`).
+
+GG = /grout/gltf
+
+public max_gltf_docs = GG/max_gltf_docs
+public GltfId = GG/GltfId
+public ComponentType = GG/ComponentType
+public AccessorType = GG/AccessorType
+public PrimitiveMode = GG/PrimitiveMode
+public AlphaMode = GG/AlphaMode
+public Interpolation = GG/Interpolation
+public AnimPath = GG/AnimPath
+public CameraKind = GG/CameraKind
+public AttributeSemantic = GG/AttributeSemantic
+public Material = GG/Material
+public NodeTrs = GG/NodeTrs
+public GltfDocument = GG/GltfDocument
+public GltfAabb = GG/GltfAabb
+public GltfVertex = GG/GltfVertex
+public GltfMeshData = GG/GltfMeshData
+public GltfPose = GG/GltfPose
+public GltfSkinPalette = GG/GltfSkinPalette
+
+public isGlb = GG/isGlb
+public parseGlb = GG/parseGlb
+public parseGltf = GG/parseGltf
+public parseGltfWithResolver = GG/parseGltfWithResolver
+public parseAuto = GG/parseAuto
+public extractPrimitiveGeometry = GG/extractPrimitiveGeometry
+public evaluateSceneTransforms = GG/evaluateSceneTransforms
+public evaluateSceneBounds = GG/evaluateSceneBounds
+public evaluateSkinMatrices = GG/evaluateSkinMatrices
+public animationDuration = GG/animationDuration
+public sampleAnimation = GG/sampleAnimation
+public encodeGlb = GG/encodeGlb
+public encodeGltfJson = GG/encodeGltfJson
+public GltfBuilder = GG/GltfBuilder
+public GltfStore = GG/GltfStore
+public GroutGltf = GG/GroutGltf
+public runWithGltfStore = GG/runWithGltfStore
+
+public types = ~/gltf/types
+public gltf_shader = ~/gltf/shader
+public renderer = ~/gltf/renderer
+
+public unskinned_sentinel = ~/gltf/types/unskinned_sentinel
+public mat_flag_base_tex = ~/gltf/types/mat_flag_base_tex
+public mat_flag_mr_tex = ~/gltf/types/mat_flag_mr_tex
+public mat_flag_normal_tex = ~/gltf/types/mat_flag_normal_tex
+public mat_flag_emissive_tex = ~/gltf/types/mat_flag_emissive_tex
+public mat_flag_occlusion_tex = ~/gltf/types/mat_flag_occlusion_tex
+public mat_flag_alpha_mask = ~/gltf/types/mat_flag_alpha_mask
+public mat_flag_unlit = ~/gltf/types/mat_flag_unlit
+public mat_flag_double_sided = ~/gltf/types/mat_flag_double_sided
+public GpuVertex = ~/gltf/types/GpuVertex
+public GpuSkinVertex = ~/gltf/types/GpuSkinVertex
+public GpuMaterial = ~/gltf/types/GpuMaterial
+public GpuSceneUniform = ~/gltf/types/GpuSceneUniform
+public GpuDrawCall = ~/gltf/types/GpuDrawCall
+public GltfPushConstants = ~/gltf/types/GltfPushConstants
+public GridPushConstants = ~/gltf/types/GridPushConstants
+public GltfGpuStats = ~/gltf/types/GltfGpuStats
+
+public mosaic_gltf_shader = ~/gltf/shader/mosaic_gltf_shader
+public stage_grid_shader = ~/gltf/shader/stage_grid_shader
+
+public GpuPrimitiveRange = ~/gltf/renderer/GpuPrimitiveRange
+public GpuModel = ~/gltf/renderer/GpuModel
+public GltfAnimator = ~/gltf/renderer/GltfAnimator
+public OrbitCamera = ~/gltf/renderer/OrbitCamera
+public GltfRenderer = ~/gltf/renderer/GltfRenderer
+
+;;; Scoped Layer 3 native glTF store owning a heap-pinned `/grout/gltf/GltfStore 'C`.
+public MosaicGltf = newtype struct {
+    ;;; Heap-pinned `GltfStore 'C` (`1`-element slice so `PluginHost` pointers stay stable).
+    .store_box: opt ptr 'C slice (GG/GltfStore 'C) = null
+} with
+    ;;; Initialize a new `MosaicGltf` store.
+    init = fun -> Self with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        sbox = /mem/alloc 'C (GG/GltfStore 'C) 1
+        unwind defer /mem/free sbox
+        sp = @sbox[0]
+        sp.* <- (GG/GltfStore 'C).init ()
+        Self{ .store_box = sbox }
+
+    ;;; Release all resident glTF documents and store allocations.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+    ].
+        when self.store_box is val sbox.
+            (@sbox[0]).deinit ()
+            /mem/free sbox
+            self.store_box <- null
+
+    ;;; Borrow a stable pointer to the underlying `GltfStore 'C` (for `PluginHost.attachGltfs`).
+    storePtr = fun self: ptr $R Self -> ptr 'C (GG/GltfStore 'C) with [/mem/Read R, /ctrl/Err].
+        sbox = self.store_box orelse /ctrl/fail 'InvalidState "MosaicGltf is closed"
+        @sbox[0]
+
+    ;;; Discharge `GroutGltf` operations directly against this host `GltfStore 'C`.
+    run = fun
+        self: ptr $R Self
+        body: fun -> $Out with [GG/GroutGltf, ...$Rest]
+    -> Out with [/mem/Read R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err, ...Rest].
+        sp = self.storePtr ()
+        GG/runWithGltfStore sp body
+
+    ;;; Return the number of currently resident glTF documents in the store.
+    activeCount = fun self: ptr $R Self -> U32 with [/mem/Read R, /mem/Read 'C].
+        match self.store_box.
+            val sbox => (@sbox[0]).activeCount ()
+            null => 0

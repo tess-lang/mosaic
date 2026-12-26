@@ -131,6 +131,12 @@ public ImageStore = newtype struct {
         res = alloc.createImage @ici mem_flags
         unwind defer (alloc.destroyImage res.image res.alloc catch ())
 
+        is_depth = format == ~/ffi/vk/VK_FORMAT_D32_SFLOAT or format == ~/ffi/vk/VK_FORMAT_D24_UNORM_S8_UINT
+        aspect: ~/ffi/vk/VkImageAspectFlags = if is_depth.
+            ~/ffi/vk/VK_IMAGE_ASPECT_DEPTH_BIT
+        else
+            ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+
         ident: ~/ffi/vk/VkComponentSwizzle = ~/ffi/vk/VK_COMPONENT_SWIZZLE_IDENTITY
         vci = local ~/ffi/vk/VkImageViewCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
@@ -141,7 +147,7 @@ public ImageStore = newtype struct {
             .format = format
             .components = { .r = ident, .g = ident, .b = ident, .a = ident }
             .subresourceRange = {
-                .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
+                .aspectMask = aspect
                 .baseMipLevel = 0
                 .levelCount = eff_mips
                 .baseArrayLayer = 0
@@ -153,26 +159,27 @@ public ImageStore = newtype struct {
         rc_view = ~/ffi/vk/vkCreateImageView self.device (~/util/asCPtr @vci) null (~/util/asCPtr @vk_view)
         ~/gpu/util/checkVk rc_view "vkCreateImageView failed"
 
-        ;; Register in bindless descriptor set (binding 0 = sampled images).
-        img_info = local ~/ffi/vk/VkDescriptorImageInfo{
-            .sampler = null
-            .imageView = vk_view
-            .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        }
+        ;; Register in bindless descriptor set (binding 0 = sampled images) when sampled usage is set.
+        when usage band ~/ffi/vk/VK_IMAGE_USAGE_SAMPLED_BIT != 0.
+            img_info = local ~/ffi/vk/VkDescriptorImageInfo{
+                .sampler = null
+                .imageView = vk_view
+                .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            }
 
-        wds = local ~/ffi/vk/VkWriteDescriptorSet{
-            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
-            .pNext = null
-            .dstSet = self.descriptor_set
-            .dstBinding = 0
-            .dstArrayElement = storage_index
-            .descriptorCount = 1
-            .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
-            .pImageInfo = ~/util/asCPtr @img_info
-            .pBufferInfo = null
-            .pTexelBufferView = null
-        }
-        ~/ffi/vk/vkUpdateDescriptorSets self.device 1 (~/util/asCPtr @wds) 0 null
+            wds = local ~/ffi/vk/VkWriteDescriptorSet{
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET
+                .pNext = null
+                .dstSet = self.descriptor_set
+                .dstBinding = 0
+                .dstArrayElement = storage_index
+                .descriptorCount = 1
+                .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
+                .pImageInfo = ~/util/asCPtr @img_info
+                .pBufferInfo = null
+                .pTexelBufferView = null
+            }
+            ~/ffi/vk/vkUpdateDescriptorSets self.device 1 (~/util/asCPtr @wds) 0 null
 
         h = self.pool.commitSlot storage_index {
             .width = width

@@ -1,0 +1,924 @@
+;;; Layer 3 Vulkan 1.3 BDA + Bindless glTF 2.0 GPU data manager, animator, orbit camera,
+;;; and 3D PBR renderer (`GpuModel`, `GltfAnimator`, `OrbitCamera`, `GltfRenderer`).
+;;;
+;;; Data management layout:
+;;; - Immutable asset-lifetime `DEVICE_LOCAL | TRANSFER_DST | SHADER_DEVICE_ADDRESS` mega-buffers
+;;;   (`vertices`, optional `skin_vertices`, `indices`, `materials`) + bindless mipmapped textures
+;;; - Per-frame persistently mapped BDA ring buffers (`frame_ring`, `draw_ring`, `joint_ring`)
+;;;   enabling hardware GPU vertex skinning with zero per-frame vertex re-uploads.
+
+GG = /grout/gltf
+GI = /grout/image
+MI = ~/image
+GT = ~/gltf/types
+GSH = ~/gltf/shader
+GPU = ~/gpu/gpu
+CMD = ~/gpu/cmd
+PIPE = ~/gpu/pipeline
+BUF = ~/gpu/buf
+IMG = ~/gpu/image
+SAMP = ~/gpu/sampler
+TY = ~/gpu/types
+FR = ~/frame
+ST = ~/gpu/shader_types
+
+private default_max_draws : U32 = 1024
+private default_max_joints : U32 = 4096
+
+;;; Metadata locating one uploaded mesh primitive inside a `GpuModel`'s unified BDA mega-buffers.
+public GpuPrimitiveRange = struct {
+    ;;; Source glTF mesh index.
+    .mesh_index: U32 = 0
+    ;;; Source glTF primitive index within the mesh.
+    .prim_index: U32 = 0
+    ;;; Starting index offset inside `GpuModel.indices`.
+    .first_index: U32 = 0
+    ;;; Number of triangulated indices (`triangles * 3`).
+    .index_count: U32 = 0
+    ;;; Base vertex offset inside `GpuModel.vertices`.
+    .base_vertex: U32 = 0
+    ;;; Base vertex offset inside `GpuModel.skin_vertices` when `is_skinned` is `true`.
+    .skin_vertex_offset: U32 = 0
+    ;;; Index into `GpuModel.materials`.
+    .material_index: U32 = 0
+    ;;; `true` when this primitive has `JOINTS_0`/`WEIGHTS_0` skin influences.
+    .is_skinned: Bool = false
+    ;;; `true` when the material disables back-face culling.
+    .double_sided: Bool = false
+}
+
+;;; Immutable GPU-resident glTF 2.0 model owning `DEVICE_LOCAL` BDA mega-buffers and bindless textures.
+public GpuModel = newtype struct {
+    ;;; Parsed CPU glTF document retained for hierarchy/animation/skin evaluation.
+    .doc: GG/GltfDocument 'C = (GG/GltfDocument 'C).empty
+    ;;; Static `DEVICE_LOCAL` BDA vertex mega-buffer.
+    .vertices: BUF/Buffer GT/GpuVertex = (BUF/Buffer GT/GpuVertex){}
+    ;;; Optional static `DEVICE_LOCAL` BDA skin influence buffer (allocated only when skinned).
+    .skin_vertices: BUF/Buffer GT/GpuSkinVertex = (BUF/Buffer GT/GpuSkinVertex){}
+    ;;; `true` when `skin_vertices` was allocated.
+    .has_skin_buf: Bool = false
+    ;;; Static `DEVICE_LOCAL` BDA `U32` triangle index mega-buffer.
+    .indices: BUF/Buffer U32 = (BUF/Buffer U32){}
+    ;;; Static `DEVICE_LOCAL` BDA PBR material table.
+    .materials: BUF/Buffer GT/GpuMaterial = (BUF/Buffer GT/GpuMaterial){}
+    ;;; Cached 64-bit BDA handles for zero-overhead per-frame push constant assembly.
+    .vertices_bda: U64 = 0
+    .skin_vertices_bda: U64 = 0
+    .indices_bda: U64 = 0
+    .materials_bda: U64 = 0
+    ;;; Bindless Vulkan 1.3 textures uploaded from embedded/external glTF images.
+    .textures: /mem/ArrayList 'C IMG/Image = (/mem/ArrayList 'C IMG/Image).empty
+    ;;; Whether each entry in `textures` holds a valid GPU image.
+    .texture_valid: /mem/ArrayList 'C Bool = (/mem/ArrayList 'C Bool).empty
+    ;;; Per-primitive offsets into the unified mega-buffers.
+    .primitives: /mem/ArrayList 'C GpuPrimitiveRange = (/mem/ArrayList 'C GpuPrimitiveRange).empty
+    ;;; Rest-pose world-space bounding box.
+    .bounds: GG/GltfAabb = GG/GltfAabb.empty
+    ;;; Aggregate `DEVICE_LOCAL` static buffer bytes owned by this model.
+    .static_buffer_bytes: U64 = 0
+} with
+    ;;; Empty uninitialized model.
+    empty = Self{}
+
+    private uploadTypedChunked = fun
+        cmd: ptr $RC CMD/CommandBuffer
+        buf: BUF/Buffer $T
+        items: ptr $RS slice T
+    -> () with [
+        /mem/ReadWrite RC
+        /mem/Read RS
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when items.len == 0. return
+        elem_sz = /refl/sizeOf T
+        max_bytes = /math/max (USize 65536) (/instr/castWrap USize (cmd.staging.capacity / 2))
+        chunk_elems = /math/max (USize 1) (max_bytes / /math/max (USize 1) elem_sz)
+        off = local USize 0
+        while off < items.len.
+            take = /math/min chunk_elems (items.len - off)
+            need_bytes = U64 (take * elem_sz + 64)
+            when cmd.staging.offset + need_bytes >= cmd.staging.capacity.
+                cmd.submit ()
+                cmd.reset ()
+            cmd.uploadBufferRegion buf (/instr/castWrap U32 off) items[off ..< off + take]
+            off <- off + take
+
+    ;;; Parse `glb_bytes` (or `.gltf` JSON), decode & mipmap embedded textures, and upload all
+    ;;; geometry and materials into `DEVICE_LOCAL` BDA mega-buffers using `cmd` (which must be reset/recording).
+    uploadBytes = fun
+        gpu: ptr $RG GPU/Gpu
+        cmd: ptr $RC CMD/CommandBuffer
+        img_reg: ptr $RI (GI/CodecRegistry 'C)
+        default_white: ST/ImageHandle
+        default_normal: ST/ImageHandle
+        default_sampler: ST/SamplerHandle
+        bytes: str $Rb
+        generate_mips: Bool = true
+    -> Self with [
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/Read RI
+        /mem/Read Rb
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        doc = local GG/parseAuto 'C bytes
+        unwind defer doc.deinit ()
+
+        rest_pose = local GG/evaluateSceneTransforms 'C @doc null
+        defer rest_pose.deinit ()
+        bounds = GG/evaluateSceneBounds 'C @doc @rest_pose
+
+        cpu_verts = local (/mem/ArrayList 'C GT/GpuVertex).empty
+        defer cpu_verts.deinit ()
+        cpu_skin = local (/mem/ArrayList 'C GT/GpuSkinVertex).empty
+        defer cpu_skin.deinit ()
+        cpu_inds = local (/mem/ArrayList 'C U32).empty
+        defer cpu_inds.deinit ()
+        prims_out = local (/mem/ArrayList 'C GpuPrimitiveRange).empty
+        unwind defer prims_out.deinit ()
+
+        n_meshes = doc.meshes.len ()
+        mi = local USize 0
+        while mi < n_meshes.
+            prims = doc.meshPrimitives (/instr/castWrap U32 mi)
+            pi = local USize 0
+            while pi < prims.len.
+                md = local GG/extractPrimitiveGeometry 'C @doc (/instr/castWrap U32 mi) (/instr/castWrap U32 pi)
+                defer md.deinit ()
+                vs = md.vertices.slice ()
+                inds = md.indices.slice ()
+                when vs.len > 0, inds.len > 0.
+                    base_v = /instr/castWrap U32 (cpu_verts.len ())
+                    first_i = /instr/castWrap U32 (cpu_inds.len ())
+                    skin_off = /instr/castWrap U32 (cpu_skin.len ())
+
+                    vi = local USize 0
+                    while vi < vs.len.
+                        v = vs[vi]
+                        cpu_verts.append GT/GpuVertex{
+                            .position = v.position
+                            .u = v.uv0[0]
+                            .normal = v.normal
+                            .v = v.uv0[1]
+                            .tangent = v.tangent
+                            .color = v.color
+                        }
+                        when md.has_joints.
+                            cpu_skin.append GT/GpuSkinVertex{
+                                .joints = [U32 v.joints[0], U32 v.joints[1], U32 v.joints[2], U32 v.joints[3]]
+                                .weights = v.weights
+                            }
+                        vi <- vi + 1
+
+                    cpu_inds.appendSlice inds
+
+                    mat_idx: U32 = match md.material.
+                        val m_i => m_i
+                        null => /instr/castWrap U32 (doc.materials.len ())
+                    ds = match md.material.
+                        val m_i => (doc.materials.get (USize m_i) catch GG/Material{}).double_sided
+                        null => false
+
+                    prims_out.append GpuPrimitiveRange{
+                        .mesh_index = /instr/castWrap U32 mi
+                        .prim_index = /instr/castWrap U32 pi
+                        .first_index = first_i
+                        .index_count = /instr/castWrap U32 inds.len
+                        .base_vertex = base_v
+                        .skin_vertex_offset = skin_off
+                        .material_index = mat_idx
+                        .is_skinned = md.has_joints
+                        .double_sided = ds
+                    }
+                pi <- pi + 1
+            mi <- mi + 1
+
+        ;; Ensure non-empty buffers so BDA addresses are always valid.
+        when cpu_verts.len () == 0. cpu_verts.append GT/GpuVertex{}
+        when cpu_inds.len () == 0. cpu_inds.append 0
+
+        ;; Decode & upload embedded images via `/grout/gltf/image_bridge` -> `/mosaic/image/uploadImage`.
+        tex_list = local (/mem/ArrayList 'C IMG/Image).empty
+        tex_valid = local (/mem/ArrayList 'C Bool).empty
+        unwind defer do
+            i = local USize 0
+            while i < tex_list.len ().
+                when tex_valid.get i catch false.
+                    gpu.destroyImage (tex_list.get i catch unreachable) catch ()
+                i <- i + 1
+            tex_list.deinit ()
+            tex_valid.deinit ()
+
+        n_imgs = doc.images.len ()
+        ii = local USize 0
+        while ii < n_imgs.
+            raw_img = doc.imageBytes (/instr/castWrap U32 ii) catch /mem/emptySlice 'C U8
+            if raw_img.len > 0.
+                decoded = local GG/decodeGltfImage img_reg @doc (/instr/castWrap U32 ii) generate_mips .lanczos3
+                defer decoded.deinit ()
+                need_b = U64 (USize decoded.width * USize decoded.height * 6 + 4096)
+                when cmd.staging.offset + need_b >= cmd.staging.capacity.
+                    cmd.submit ()
+                    cmd.reset ()
+                gpu_im = MI/uploadImage gpu cmd @decoded
+                tex_list.append gpu_im
+                tex_valid.append true
+            else
+                tex_list.append IMG/Image{ .storage_index = 0, .generation = 0 }
+                tex_valid.append false
+            ii <- ii + 1
+
+        ;; Build device-local `GpuMaterial` table (+1 default fallback slot at the end).
+        cpu_mats = local (/mem/ArrayList 'C GT/GpuMaterial).empty
+        defer cpu_mats.deinit ()
+
+        resolveHandle = fun tex_i: U32 -> opt ST/ImageHandle.
+            match doc.textureImageIndex tex_i.
+                val img_i => do
+                    idx = USize img_i
+                    if idx < tex_list.len () and (tex_valid.get idx catch false).
+                        (tex_list.get idx catch unreachable).handle ()
+                    else
+                        null
+                null => null
+
+        mi2 = local USize 0
+        while mi2 < doc.materials.len ().
+            m = doc.materials.get mi2 catch unreachable
+            flags = local U32 0
+
+            bc_h = local default_white
+            when m.pbr.base_color_texture is val bct, resolveHandle bct.index is val h.
+                bc_h <- h
+                flags <- flags bor GT/mat_flag_base_tex
+
+            mr_h = local default_white
+            when m.pbr.metallic_roughness_texture is val mrt, resolveHandle mrt.index is val h.
+                mr_h <- h
+                flags <- flags bor GT/mat_flag_mr_tex
+
+            nm_h = local default_normal
+            n_scale = local F32 1.0
+            when m.normal_texture is val nt.
+                n_scale <- nt.scale
+                when resolveHandle nt.info.index is val h.
+                    nm_h <- h
+                    flags <- flags bor GT/mat_flag_normal_tex
+
+            em_h = local default_white
+            when m.emissive_texture is val et, resolveHandle et.index is val h.
+                em_h <- h
+                flags <- flags bor GT/mat_flag_emissive_tex
+
+            oc_h = local default_white
+            o_str = local F32 1.0
+            when m.occlusion_texture is val ot.
+                o_str <- ot.strength
+                when resolveHandle ot.info.index is val h.
+                    oc_h <- h
+                    flags <- flags bor GT/mat_flag_occlusion_tex
+
+            when m.alpha_mode == .mask. flags <- flags bor GT/mat_flag_alpha_mask
+            when m.unlit. flags <- flags bor GT/mat_flag_unlit
+            when m.double_sided. flags <- flags bor GT/mat_flag_double_sided
+
+            cpu_mats.append GT/GpuMaterial{
+                .base_color_factor = m.pbr.base_color_factor
+                .emissive_factor = m.emissive_factor * /math/splat 3 m.emissive_strength
+                .metallic_factor = m.pbr.metallic_factor
+                .roughness_factor = m.pbr.roughness_factor
+                .alpha_cutoff = m.alpha_cutoff
+                .normal_scale = n_scale
+                .occlusion_strength = o_str
+                .base_color_tex = bc_h
+                .mr_tex = mr_h
+                .normal_tex = nm_h
+                .emissive_tex = em_h
+                .occlusion_tex = oc_h
+                .sampler = default_sampler
+                .flags = flags
+            }
+            mi2 <- mi2 + 1
+
+        ;; Default fallback material at `materials[doc.materials.len ()]`.
+        cpu_mats.append GT/GpuMaterial{
+            .base_color_tex = default_white
+            .mr_tex = default_white
+            .normal_tex = default_normal
+            .emissive_tex = default_white
+            .occlusion_tex = default_white
+            .sampler = default_sampler
+        }
+
+        ;; Allocate & stage DEVICE_LOCAL BDA mega-buffers.
+        vb = gpu.createBuffer GT/GpuVertex (/instr/castWrap U32 (cpu_verts.len ()))
+        unwind defer (gpu.destroyBuffer vb catch ())
+        uploadTypedChunked cmd vb (cpu_verts.slice ())
+
+        ib = gpu.createBuffer U32 (/instr/castWrap U32 (cpu_inds.len ()))
+        unwind defer (gpu.destroyBuffer ib catch ())
+        uploadTypedChunked cmd ib (cpu_inds.slice ())
+
+        mb = gpu.createBuffer GT/GpuMaterial (/instr/castWrap U32 (cpu_mats.len ()))
+        unwind defer (gpu.destroyBuffer mb catch ())
+        uploadTypedChunked cmd mb (cpu_mats.slice ())
+
+        has_skin = cpu_skin.len () > 0
+        sb = local (BUF/Buffer GT/GpuSkinVertex){}
+        sb_bda = local U64 0
+        sb_bytes = local U64 0
+        when has_skin.
+            sb <- gpu.createBuffer GT/GpuSkinVertex (/instr/castWrap U32 (cpu_skin.len ()))
+            uploadTypedChunked cmd sb (cpu_skin.slice ())
+            sb_bda <- gpu.rawBufferAddress sb.raw
+            sb_bytes <- U64 (sb.byteSize ())
+
+        v_bda = gpu.rawBufferAddress vb.raw
+        i_bda = gpu.rawBufferAddress ib.raw
+        m_bda = gpu.rawBufferAddress mb.raw
+        total_static = U64 (vb.byteSize ()) + U64 (ib.byteSize ()) + U64 (mb.byteSize ()) + sb_bytes
+
+        Self{
+            .doc = doc
+            .vertices = vb
+            .skin_vertices = sb
+            .has_skin_buf = has_skin
+            .indices = ib
+            .materials = mb
+            .vertices_bda = v_bda
+            .skin_vertices_bda = sb_bda
+            .indices_bda = i_bda
+            .materials_bda = m_bda
+            .textures = tex_list
+            .texture_valid = tex_valid
+            .primitives = prims_out
+            .bounds = bounds
+            .static_buffer_bytes = total_static
+        }
+
+    ;;; Destroy all `DEVICE_LOCAL` BDA buffers, bindless textures, and CPU metadata owned by this model.
+    deinit = fun self: ptr $Rs Self, gpu: ptr $RG GPU/Gpu -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        when self.vertices.len > 0.
+            gpu.destroyBuffer self.vertices catch ()
+            self.vertices <- (BUF/Buffer GT/GpuVertex){}
+        when self.has_skin_buf.
+            gpu.destroyBuffer self.skin_vertices catch ()
+            self.skin_vertices <- (BUF/Buffer GT/GpuSkinVertex){}
+            self.has_skin_buf <- false
+        when self.indices.len > 0.
+            gpu.destroyBuffer self.indices catch ()
+            self.indices <- (BUF/Buffer U32){}
+        when self.materials.len > 0.
+            gpu.destroyBuffer self.materials catch ()
+            self.materials <- (BUF/Buffer GT/GpuMaterial){}
+
+        i = local USize 0
+        while i < self.textures.len ().
+            when self.texture_valid.get i catch false.
+                gpu.destroyImage (self.textures.get i catch unreachable) catch ()
+            i <- i + 1
+        self.textures.deinit ()
+        self.texture_valid.deinit ()
+        self.primitives.deinit ()
+        self.doc.deinit ()
+
+    ;;; Return animation clip count of the loaded model.
+    animationCount = fun self: ptr $Rs Self -> U32 with [/mem/Read Rs].
+        /instr/castWrap U32 (self.doc.animations.len ())
+
+    ;;; Borrow the UTF-8 name slice of `animations[anim_idx]`.
+    animationName = fun self: ptr $Rs Self, anim_idx: U32 -> str 'C with [
+        /mem/Read Rs
+        /mem/Read 'C
+    ].
+        an = self.doc.animations.get (USize anim_idx) catch return /mem/emptySlice 'C U8
+        self.doc.strSlice an.name
+
+    ;;; Snapshot static BDA addresses and buffer sizes for telemetry display.
+    stats = fun self: ptr $Rs Self, draws: U32 = 0, joints: U32 = 0 -> GT/GltfGpuStats with [/mem/Read Rs].
+        GT/GltfGpuStats{
+            .vertex_count = self.vertices.len
+            .index_count = self.indices.len
+            .material_count = self.materials.len
+            .texture_count = /instr/castWrap U32 (self.textures.len ())
+            .joints_uploaded = joints
+            .draw_count = draws
+            .static_buffer_bytes = self.static_buffer_bytes
+            .vertex_bda = self.vertices_bda
+            .index_bda = self.indices_bda
+            .skin_bda = self.skin_vertices_bda
+        }
+
+;;; Per-instance skeletal animation and pose state sharing an immutable `GpuModel`.
+public GltfAnimator = newtype struct {
+    ;;; Active animation clip index (`-1` for rest bind pose).
+    .active_anim: I32 = 0
+    ;;; Current playback timestamp in seconds.
+    .time_sec: F32 = 0.0
+    ;;; Duration of the active animation clip in seconds.
+    .duration: F32 = 0.0
+    ;;; Playback speed multiplier (`1.0` default).
+    .speed: F32 = 1.0
+    ;;; Whether playback advances automatically each frame.
+    .playing: Bool = true
+    ;;; Whether playback loops seamlessly at `duration`.
+    .looping: Bool = true
+    ;;; Reusable evaluated CPU pose buffer.
+    .pose: GG/GltfPose 'C = (GG/GltfPose 'C).empty
+} with
+    ;;; Initialize an animator bound to `model`, selecting animation `initial_anim` when available.
+    init = fun model: ptr $Rm GpuModel, initial_anim: I32 = 0 -> Self with [
+        /mem/Read Rm
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        pose = local GG/evaluateSceneTransforms 'C (@model.doc) null
+        unwind defer pose.deinit ()
+        n_anims = /instr/castWrap I32 (model.doc.animations.len ())
+        eff: I32 = if initial_anim >= 0 and initial_anim < n_anims. initial_anim
+            else if n_anims > 0. 0
+            else -1
+        dur = if eff >= 0. GG/animationDuration 'C (@model.doc) (/instr/castWrap U32 eff) else F32 0.0
+        Self{
+            .active_anim = eff
+            .duration = dur
+            .pose = pose
+        }
+
+    ;;; Release CPU pose buffers.
+    deinit = fun self: ptr $Rs Self -> () with [/mem/ReadWrite Rs, /mem/Alloc 'C].
+        self.pose.deinit ()
+
+    ;;; Select animation clip `anim_idx` (`-1` for bind rest pose) and reset playback clock to `0.0`.
+    selectAnimation = fun self: ptr $Rs Self, model: ptr $Rm GpuModel, anim_idx: I32 -> () with [
+        /mem/ReadWrite Rs
+        /mem/Read Rm
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        n_anims = /instr/castWrap I32 (model.doc.animations.len ())
+        if anim_idx >= 0 and anim_idx < n_anims.
+            self.active_anim <- anim_idx
+            self.duration <- GG/animationDuration 'C (@model.doc) (/instr/castWrap U32 anim_idx)
+        else
+            self.active_anim <- -1
+            self.duration <- 0.0
+        self.time_sec <- 0.0
+
+    ;;; Advance animation time by `dt` seconds and evaluate `pose` world transforms.
+    update = fun self: ptr $Rs Self, model: ptr $Rm GpuModel, dt: F32 -> () with [
+        /mem/ReadWrite Rs
+        /mem/Read Rm
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        when self.playing, self.active_anim >= 0, self.duration > 0.0.
+            next_t = self.time_sec + dt * self.speed
+            if self.looping.
+                self.time_sec <- next_t - /math/floor (next_t / self.duration) * self.duration
+            else
+                self.time_sec <- /math/clamp next_t (F32 0.0) self.duration
+
+        GG/resetPose (@model.doc) (@self.pose)
+        when self.active_anim >= 0.
+            GG/sampleAnimation 'C (@model.doc) (/instr/castWrap U32 self.active_anim) self.time_sec self.looping (@self.pose)
+        GG/updateWorldTransforms 'C (@model.doc) (@self.pose) null
+
+;;; Smooth spherical orbit camera tailored for Vulkan 1.3 clip space (Y-down, Z `[0, 1]`).
+public OrbitCamera = newtype struct {
+    ;;; World-space focus target `[x, y, z]`.
+    .target: /math/Vec3 = [0.0, 1.0, 0.0]
+    ;;; Azimuth yaw angle in radians.
+    .yaw: F32 = 0.45
+    ;;; Elevation pitch angle in radians (`[-1.4, 1.4]`).
+    .pitch: F32 = 0.28
+    ;;; Distance from `target`.
+    .distance: F32 = 4.0
+    ;;; Vertical field of view in radians.
+    .fov_y: F32 = 0.78539816
+    ;;; Auto-turntable angular velocity (rad/s) when `auto_orbit` is enabled.
+    .auto_orbit: Bool = true
+    ;;; Default framing target used by `reset ()`.
+    .home_target: /math/Vec3 = [0.0, 1.0, 0.0]
+    ;;; Default framing distance used by `reset ()`.
+    .home_distance: F32 = 4.0
+} with
+    ;;; Frame the camera cleanly around world-space bounding box `aabb`.
+    frameBounds = fun self: ptr $Rs Self, aabb: GG/GltfAabb -> () with [/mem/ReadWrite Rs].
+        c = if aabb.isValid (). aabb.center () else /math/vec3 0.0 1.0 0.0
+        r = /math/max (F32 0.35) (if aabb.isValid (). aabb.radius () else F32 1.2)
+        d = r * 2.85
+        self.target <- c
+        self.home_target <- c
+        self.distance <- d
+        self.home_distance <- d
+        self.yaw <- 0.45
+        self.pitch <- 0.26
+
+    ;;; Reset camera back to its framed home orbit.
+    reset = fun self: ptr $Rs Self -> () with [/mem/ReadWrite Rs].
+        self.target <- self.home_target
+        self.distance <- self.home_distance
+        self.yaw <- 0.45
+        self.pitch <- 0.26
+
+    ;;; Apply mouse drag deltas `(dx, dy)` in pixels to orbit yaw/pitch.
+    dragOrbit = fun self: ptr $Rs Self, dx: F32, dy: F32 -> () with [/mem/ReadWrite Rs].
+        self.yaw <- self.yaw - dx * 0.0075
+        self.pitch <- /math/clamp (self.pitch + dy * 0.0075) (F32 -1.38) (F32 1.38)
+
+    ;;; Apply right-mouse pan deltas `(dx, dy)` in pixels relative to camera right/up vectors.
+    dragPan = fun self: ptr $Rs Self, dx: F32, dy: F32 -> () with [/mem/ReadWrite Rs].
+        scale = self.distance * 0.0022
+        cy = /math/cos self.yaw
+        sy = /math/sin self.yaw
+        right: /math/Vec3 = [cy, 0.0, -sy]
+        up: /math/Vec3 = [0.0, 1.0, 0.0]
+        self.target <- self.target - right * /math/splat 3 (dx * scale) + up * /math/splat 3 (dy * scale)
+
+    ;;; Apply mouse wheel zoom step `scroll_y`.
+    zoom = fun self: ptr $Rs Self, scroll_y: F32 -> () with [/mem/ReadWrite Rs].
+        factor = /math/pow 0.9 scroll_y
+        self.distance <- /math/clamp (self.distance * factor) (self.home_distance * 0.25) (self.home_distance * 4.5)
+
+    ;;; Advance auto-orbit turntable by `dt` seconds.
+    tick = fun self: ptr $Rs Self, dt: F32 -> () with [/mem/ReadWrite Rs].
+        when self.auto_orbit.
+            self.yaw <- self.yaw + dt * 0.4
+
+    ;;; Compute current world-space camera eye position.
+    eyePosition = fun self: ptr $Rs Self -> /math/Vec3 with [/mem/Read Rs].
+        cp = /math/cos self.pitch
+        [
+            self.target[0] + self.distance * cp * /math/sin self.yaw
+            self.target[1] + self.distance * /math/sin self.pitch
+            self.target[2] + self.distance * cp * /math/cos self.yaw
+        ]
+
+    ;;; Compute Vulkan 1.3 clip-space View-Projection matrix (Y-flipped for Vulkan NDC, depth `[0, 1]`).
+    viewProjMatrix = fun self: ptr $Rs Self, aspect: F32 -> /math/Mat4 with [/mem/Read Rs].
+        eye = self.eyePosition ()
+        view = /math/Mat4.lookAt eye self.target [0.0, 1.0, 0.0]
+        p = local /math/Mat4.perspective self.fov_y (/math/max 0.25 aspect) 0.05 (self.distance * 25.0)
+        ;; Flip Y column to convert right-handed Y-up perspective to Vulkan Y-down clip space.
+        p.cols[1] <- [0.0 - p.cols[1][0], 0.0 - p.cols[1][1], 0.0 - p.cols[1][2], 0.0 - p.cols[1][3]]
+        p.mul view
+
+private QueuedModelBatch = struct {
+    .vertices_bda: U64 = 0
+    .skin_vertices_bda: U64 = 0
+    .indices_bda: U64 = 0
+    .materials_bda: U64 = 0
+    .first_draw: U32 = 0
+    .draw_count: U32 = 0
+}
+
+private QueuedDrawMeta = struct {
+    .index_count: U32 = 0
+    .double_sided: Bool = false
+}
+
+;;; Vulkan 1.3 BDA + Bindless 3D glTF renderer with per-frame persistently mapped rings and `D32_SFLOAT` depth target.
+public GltfRenderer = newtype struct {
+    ;;; Back-face culled `.d3d` PBR pipeline.
+    .pipe_cull: PIPE/Pipeline GT/GltfPushConstants = (PIPE/Pipeline GT/GltfPushConstants){}
+    ;;; Double-sided (`VK_CULL_MODE_NONE`) `.d3d_double_sided` PBR pipeline.
+    .pipe_double: PIPE/Pipeline GT/GltfPushConstants = (PIPE/Pipeline GT/GltfPushConstants){}
+    ;;; Procedural ground stage grid `.d3d_double_sided` pipeline.
+    .pipe_grid: PIPE/Pipeline GT/GridPushConstants = (PIPE/Pipeline GT/GridPushConstants){}
+    ;;; Per-frame persistently mapped `GpuSceneUniform` BDA ring buffer.
+    .frame_ring: GPU/RingBuffer GT/GpuSceneUniform = (GPU/RingBuffer GT/GpuSceneUniform){}
+    ;;; Per-frame persistently mapped `GpuDrawCall` BDA ring buffer.
+    .draw_ring: GPU/SliceRingBuffer GT/GpuDrawCall = (GPU/SliceRingBuffer GT/GpuDrawCall){}
+    ;;; Per-frame persistently mapped `Mat4` skinning joint palette BDA ring buffer.
+    .joint_ring: GPU/SliceRingBuffer /math/Mat4 = (GPU/SliceRingBuffer /math/Mat4){}
+    ;;; 1x1 white RGBA8 bindless fallback texture.
+    .white_tex: IMG/Image = IMG/Image{ .storage_index = 0, .generation = 0 }
+    ;;; 1x1 flat tangent-space normal `(128, 128, 255, 255)` bindless fallback texture.
+    .normal_tex: IMG/Image = IMG/Image{ .storage_index = 0, .generation = 0 }
+    ;;; Shared linear mipmap sampler.
+    .sampler: SAMP/Sampler = SAMP/Sampler{ .storage_index = 0 }
+    ;;; Swapchain-tracked `D32_SFLOAT` depth attachment image.
+    .depth_img: IMG/Image = IMG/Image{ .storage_index = 0, .generation = 0 }
+    .depth_extent: /math/UVec2 = [0, 0]
+    .has_depth: Bool = false
+    ;;; Per-frame queued batches and draw metadata.
+    .batches: /mem/ArrayList 'C QueuedModelBatch = (/mem/ArrayList 'C QueuedModelBatch).empty
+    .draw_meta: /mem/ArrayList 'C QueuedDrawMeta = (/mem/ArrayList 'C QueuedDrawMeta).empty
+    .frame_draws: U32 = 0
+    .frame_joints: U32 = 0
+    .show_grid: Bool = true
+    .grid_y: F32 = 0.0
+    .grid_extent: F32 = 10.0
+    .grid_step: F32 = 1.0
+    .initialized: Bool = false
+} with
+    ;;; Initialize pipelines, BDA rings, and fallback bindless textures for `color_format`.
+    init = fun
+        gpu: ptr $RG GPU/Gpu
+        cmd: ptr $RC CMD/CommandBuffer
+        color_format: TY/Format
+    -> Self with [
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        p_cull = local (PIPE/Pipeline GT/GltfPushConstants).fromBlob gpu GSH/mosaic_gltf_shader.blob .d3d color_format .s1
+        unwind defer p_cull.deinit gpu
+        p_dbl = local (PIPE/Pipeline GT/GltfPushConstants).fromBlob gpu GSH/mosaic_gltf_shader.blob .d3d_double_sided color_format .s1
+        unwind defer p_dbl.deinit gpu
+        p_grid = local (PIPE/Pipeline GT/GridPushConstants).fromBlob gpu GSH/stage_grid_shader.blob .d3d_double_sided color_format .s1
+        unwind defer p_grid.deinit gpu
+
+        fring = local (GPU/RingBuffer GT/GpuSceneUniform).init gpu
+        unwind defer (fring.deinit gpu catch ())
+        dring = local (GPU/SliceRingBuffer GT/GpuDrawCall).init gpu default_max_draws
+        unwind defer (dring.deinit gpu catch ())
+        jring = local (GPU/SliceRingBuffer /math/Mat4).init gpu default_max_joints
+        unwind defer (jring.deinit gpu catch ())
+
+        tex_usage = TY/ImageUsage.transfer_dst.\union TY/ImageUsage.sampled
+        w_tex = gpu.createImageWith 1 1 .r8g8b8a8_unorm tex_usage TY/MemoryFlags.device_local
+        unwind defer (gpu.destroyImage w_tex catch ())
+        w_px = local [U8 255, 255, 255, 255]
+        cmd.syncImage w_tex (@w_px)[..]
+
+        n_tex = gpu.createImageWith 1 1 .r8g8b8a8_unorm tex_usage TY/MemoryFlags.device_local
+        unwind defer (gpu.destroyImage n_tex catch ())
+        n_px = local [U8 128, 128, 255, 255]
+        cmd.syncImage n_tex (@n_px)[..]
+
+        samp = gpu.linearSampler ()
+
+        Self{
+            .pipe_cull = p_cull
+            .pipe_double = p_dbl
+            .pipe_grid = p_grid
+            .frame_ring = fring
+            .draw_ring = dring
+            .joint_ring = jring
+            .white_tex = w_tex
+            .normal_tex = n_tex
+            .sampler = samp
+            .initialized = true
+        }
+
+    ;;; Destroy pipelines, BDA rings, fallback textures, and depth attachment cleanly.
+    deinit = fun self: ptr $Rs Self, gpu: ptr $RG GPU/Gpu -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+    ].
+        when self.initialized.
+            self.pipe_cull.deinit gpu
+            self.pipe_double.deinit gpu
+            self.pipe_grid.deinit gpu
+            self.frame_ring.deinit gpu catch ()
+            self.draw_ring.deinit gpu catch ()
+            self.joint_ring.deinit gpu catch ()
+            gpu.destroyImage self.white_tex catch ()
+            gpu.destroyImage self.normal_tex catch ()
+            when self.has_depth.
+                gpu.destroyImage self.depth_img catch ()
+                self.has_depth <- false
+            self.initialized <- false
+        self.batches.deinit ()
+        self.draw_meta.deinit ()
+
+    ;;; Borrow the renderer's default bindless 1x1 white `ImageHandle` (for `GpuModel.uploadBytes`).
+    whiteTexHandle = fun self: ptr $Rs Self -> ST/ImageHandle with [/mem/Read Rs].
+        self.white_tex.handle ()
+
+    ;;; Borrow the renderer's default bindless 1x1 flat-normal `ImageHandle`.
+    normalTexHandle = fun self: ptr $Rs Self -> ST/ImageHandle with [/mem/Read Rs].
+        self.normal_tex.handle ()
+
+    ;;; Borrow the renderer's default linear `SamplerHandle`.
+    samplerHandle = fun self: ptr $Rs Self -> ST/SamplerHandle with [/mem/Read Rs].
+        self.sampler.handle ()
+
+    ;;; Begin a new frame by writing `scene` into `frame_ring` and resetting per-frame draw/joint cursors.
+    beginFrame = fun
+        self: ptr $Rs Self
+        frame_id: FR/FrameId
+        scene: GT/GpuSceneUniform
+    -> () with [/mem/ReadWrite Rs, /mem/ReadWrite 'C, /ctrl/Err].
+        self.frame_ring.write frame_id scene
+        self.batches.clear ()
+        self.draw_meta.clear ()
+        self.frame_draws <- 0
+        self.frame_joints <- 0
+
+    ;;; Submit all mesh nodes of `model` at `animator`'s evaluated pose into the current frame's BDA rings.
+    submitModel = fun
+        self: ptr $Rs Self
+        frame_id: FR/FrameId
+        model: ptr $Rm GpuModel
+        animator: ptr $Ra GltfAnimator
+        world_xform: /math/Mat4 = /math/Mat4.identity
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/Read Rm
+        /mem/Read Ra
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        draw_sl = self.draw_ring.sliceForFrame frame_id
+        joint_sl = self.joint_ring.sliceForFrame frame_id
+        wmats = animator.pose.world_matrices.slice ()
+        prims = model.primitives.slice ()
+
+        batch_first = self.frame_draws
+        n_nodes = model.doc.nodes.len ()
+        ni = local USize 0
+        while ni < n_nodes.
+            nd = model.doc.nodes.get ni catch unreachable
+            when nd.mesh is val mi.
+                node_world = world_xform.mul (if ni < wmats.len. wmats[ni] else /math/Mat4.identity)
+                norm_mat = match GG/mat4Inverse node_world.
+                    val inv => inv.transpose ()
+                    null => node_world
+
+                skin_base = local GT/unskinned_sentinel
+                when nd.skin is val sk_idx, model.has_skin_buf.
+                    pal = local GG/evaluateSkinMatrices 'C (@model.doc) (@animator.pose) sk_idx (/instr/castWrap U32 ni)
+                    defer pal.deinit ()
+                    psl = pal.matrices.slice ()
+                    when USize self.frame_joints + psl.len <= joint_sl.len.
+                        skin_base <- self.frame_joints
+                        ji = local USize 0
+                        while ji < psl.len.
+                            joint_sl[USize self.frame_joints + ji] <- psl[ji]
+                            ji <- ji + 1
+                        self.frame_joints <- self.frame_joints + /instr/castWrap U32 psl.len
+
+                pi = local USize 0
+                while pi < prims.len.
+                    pr = prims[pi]
+                    when pr.mesh_index == mi, USize self.frame_draws < draw_sl.len.
+                        eff_skin = if pr.is_skinned. skin_base else GT/unskinned_sentinel
+                        draw_sl[USize self.frame_draws] <- GT/GpuDrawCall{
+                            .model = node_world
+                            .normal_mat = norm_mat
+                            .first_index = pr.first_index
+                            .base_vertex = pr.base_vertex
+                            .material_index = pr.material_index
+                            .skin_base = eff_skin
+                            .skin_vertex_offset = pr.skin_vertex_offset
+                        }
+                        self.draw_meta.append QueuedDrawMeta{
+                            .index_count = pr.index_count
+                            .double_sided = pr.double_sided
+                        }
+                        self.frame_draws <- self.frame_draws + 1
+                    pi <- pi + 1
+            ni <- ni + 1
+
+        added = self.frame_draws - batch_first
+        when added > 0.
+            self.batches.append QueuedModelBatch{
+                .vertices_bda = model.vertices_bda
+                .skin_vertices_bda = model.skin_vertices_bda
+                .indices_bda = model.indices_bda
+                .materials_bda = model.materials_bda
+                .first_draw = batch_first
+                .draw_count = added
+            }
+
+    private ensureDepthTarget = fun
+        self: ptr $Rs Self
+        gpu: ptr $RG GPU/Gpu
+        extent: /math/UVec2
+    -> TY/RenderTarget with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when not self.has_depth or self.depth_extent[0] != extent[0] or self.depth_extent[1] != extent[1].
+            when self.has_depth.
+                gpu.waitDeviceIdle ()
+                gpu.destroyImage self.depth_img catch ()
+                self.has_depth <- false
+            d_img = gpu.createImageWith extent[0] extent[1] .d32_sfloat TY/ImageUsage.depth_stencil_attachment TY/MemoryFlags.device_local
+            self.depth_img <- d_img
+            self.depth_extent <- extent
+            self.has_depth <- true
+        gpu.imageRenderTarget self.depth_img
+
+    ;;; Record the depth-buffered 3D Vulkan 1.3 dynamic rendering pass for all submitted models.
+    renderPass = fun
+        self: ptr $Rs Self
+        gpu: ptr $RG GPU/Gpu
+        cmd: ptr $RC CMD/CommandBuffer
+        frame_id: FR/FrameId
+        color_target: TY/RenderTarget
+        clear_color: opt /math/Vec4
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite RG
+        /mem/ReadWrite RC
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        depth_target = self.ensureDepthTarget gpu color_target.extent
+        cmd.transitionDepthForRender self.depth_img
+
+        scene_ptr = self.frame_ring.devicePtr frame_id
+        draws_buf = self.draw_ring.deviceBuf frame_id
+        joints_buf = self.joint_ring.deviceBuf frame_id
+
+        cmd.withRenderingDepth color_target depth_target clear_color TY/ClearDepthStencil{ .depth = 1.0, .stencil = 0 } fun.
+            cmd.setViewportAndScissor color_target.extent
+
+            when self.show_grid.
+                cmd.withPipeline @self.pipe_grid fun bp.
+                    bp.pushConstants GT/GridPushConstants{
+                        .scene = scene_ptr
+                        .ground_y = self.grid_y
+                        .half_extent = self.grid_extent
+                        .grid_step = self.grid_step
+                    }
+                    bp.draw 6 1 0 0
+
+            batches = self.batches.slice ()
+            metas = self.draw_meta.slice ()
+
+            bi = local USize 0
+            while bi < batches.len.
+                b = batches[bi]
+                pc_val = GT/GltfPushConstants{
+                    .scene = scene_ptr
+                    .draws = draws_buf
+                    .vertices = /unsafe/eraseAction (/refl/bitCast (ST/DeviceBuf GT/GpuVertex) b.vertices_bda)
+                    .skin_vertices = /unsafe/eraseAction (/refl/bitCast (ST/DeviceBuf GT/GpuSkinVertex) b.skin_vertices_bda)
+                    .indices = /unsafe/eraseAction (/refl/bitCast (ST/DeviceBuf U32) b.indices_bda)
+                    .materials = /unsafe/eraseAction (/refl/bitCast (ST/DeviceBuf GT/GpuMaterial) b.materials_bda)
+                    .joints = joints_buf
+                }
+
+                ;; Pass 1: back-face culled primitives (`1` pushConstants for the batch).
+                has_cull = local false
+                has_dbl = local false
+                di = local U32 0
+                while di < b.draw_count.
+                    dm = metas[USize (b.first_draw + di)]
+                    if dm.double_sided. has_dbl <- true else has_cull <- true
+                    di <- di + 1
+
+                when has_cull.
+                    cmd.withPipeline @self.pipe_cull fun bp.
+                        bp.pushConstants pc_val
+                        di2 = local U32 0
+                        while di2 < b.draw_count.
+                            idx = b.first_draw + di2
+                            dm = metas[USize idx]
+                            unless dm.double_sided.
+                                bp.draw dm.index_count 1 0 idx
+                            di2 <- di2 + 1
+
+                when has_dbl.
+                    cmd.withPipeline @self.pipe_double fun bp.
+                        bp.pushConstants pc_val
+                        di2 = local U32 0
+                        while di2 < b.draw_count.
+                            idx = b.first_draw + di2
+                            dm = metas[USize idx]
+                            when dm.double_sided.
+                                bp.draw dm.index_count 1 0 idx
+                            di2 <- di2 + 1
+
+                bi <- bi + 1
+
+    ;;; Return draw count submitted during the current frame.
+    frameDrawCount = fun self: ptr $Rs Self -> U32 with [/mem/Read Rs].
+        self.frame_draws
+
+    ;;; Return skinning joint matrix count uploaded during the current frame.
+    frameJointCount = fun self: ptr $Rs Self -> U32 with [/mem/Read Rs].
+        self.frame_joints

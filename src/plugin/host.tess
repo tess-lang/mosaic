@@ -14,6 +14,7 @@ Asset = /grout/asset
 Win = /grout/window
 Aud = /grout/audio
 Img = /grout/image
+Gltf = /grout/gltf
 
 Ren = ~/sdk/render
 Ev = ~/events
@@ -335,6 +336,14 @@ public PluginHost = newtype struct {
         /ctrl/Err
     ].
         (self.hostContext ()).images <- images
+
+    ;;; Attach (or detach with `null`) a host-owned `/grout/gltf/GltfStore 'C` to bridge `"grout.gltf"` for Wasm plugins.
+    attachGltfs = fun self: ptr $R Self, gltfs: opt ptr 'C (Gltf/GltfStore 'C) -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /ctrl/Err
+    ].
+        (self.hostContext ()).gltfs <- gltfs
 
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"

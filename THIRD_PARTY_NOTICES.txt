@@ -11,3 +11,8 @@ Mosaic incorporates or builds against the following third-party components:
 2. GLFW 3.4 (via grout/deps/glfw)
    License: zlib/libpng
    See grout/deps/glfw/LICENSE.md
+
+3. greenman.glb (assets/models/greenman.glb, from raysan5/raylib)
+   Author: @iP (https://github.com/ipzaur)
+   License: CC0 1.0 Universal (CC0 1.0) - Public Domain Dedication
+   See https://creativecommons.org/publicdomain/zero/1.0/
