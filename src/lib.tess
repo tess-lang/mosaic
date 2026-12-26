@@ -239,3 +239,14 @@ public GpuModel = ~/gltf/GpuModel
 public GltfAnimator = ~/gltf/GltfAnimator
 public OrbitCamera = ~/gltf/OrbitCamera
 public GltfRenderer = ~/gltf/GltfRenderer
+
+public net = ~/net
+public MosaicNet = ~/net/MosaicNet
+public GroutNet = ~/net/GroutNet
+public NetPolicy = ~/net/NetPolicy
+public NetEngine = ~/net/NetEngine
+public UdpChannelPeer = ~/net/UdpChannelPeer
+public UdpChannelServer = ~/net/UdpChannelServer
+public DeliveryMode = ~/net/DeliveryMode
+public ChannelConfig = ~/net/ChannelConfig
+public PeerStats = ~/net/PeerStats

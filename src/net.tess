@@ -1,0 +1,101 @@
+;;; Mosaic Layer 3 networking facade (`/mosaic/net`) built directly on Layer 2 `/grout/net`.
+;;;
+;;; Re-exports portable networking handles, delivery modes, `NetPolicy`, reliable/unreliable UDP
+;;; game channels, and the `"grout.net"` boundary effect, and provides `MosaicNet` — an RAII
+;;; desktop wrapper owning a heap-pinned `NetEngine 'C` ready for `WasmHost.setNetEngine`.
+
+GN = /grout/net
+net = /net
+crypto = /crypto
+
+public HttpReqId = GN/HttpReqId
+public WsId = GN/WsId
+public PeerId = GN/PeerId
+public DeliveryMode = GN/DeliveryMode
+public HttpPollStatus = GN/HttpPollStatus
+public WsState = GN/WsState
+public PeerState = GN/PeerState
+public PeerStats = GN/PeerStats
+public ChannelConfig = GN/ChannelConfig
+public ChannelMessage = GN/ChannelMessage
+public hostMatchesPattern = GN/hostMatchesPattern
+public NetPolicy = GN/NetPolicy
+public PeerSession = GN/PeerSession
+public UdpChannelPeer = GN/UdpChannelPeer
+public UdpChannelServer = GN/UdpChannelServer
+public NetEngine = GN/NetEngine
+public GroutNet = GN/GroutNet
+public httpGet = GN/httpGet
+public httpPost = GN/httpPost
+public sendChannel = GN/sendChannel
+public runWithNetEngine = GN/runWithNetEngine
+
+;;; Scoped Layer 3 native networking runtime owning a heap-pinned `NetEngine 'C`.
+public MosaicNet = newtype struct {
+    ;;; Heap-pinned `NetEngine 'C` (`1`-element slice so host callback pointers remain stable).
+    .engine_box: opt ptr 'C slice (GN/NetEngine 'C) = null
+} with
+    ;;; Create a `MosaicNet` runtime enforcing `policy` and UDP `channel_cfg`.
+    init = fun policy: GN/NetPolicy 'C, channel_cfg: GN/ChannelConfig = GN/ChannelConfig{} -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        ebox = /mem/alloc 'C (GN/NetEngine 'C) 1
+        unwind defer /mem/free ebox
+        (@ebox[0]).* <- (GN/NetEngine 'C).init policy channel_cfg
+        Self{ .engine_box = ebox }
+
+    ;;; Create a strict deny-all `MosaicNet` instance suitable for offline/sandboxed hosts.
+    initDenyAll = fun -> Self with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        init ((GN/NetPolicy 'C).denyAll ())
+
+    ;;; Close all open HTTP/WebSocket/UDP sessions and release engine memory.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+    ].
+        when self.engine_box is val ebox.
+            (@ebox[0]).deinit ()
+            /mem/free ebox
+            self.engine_box <- null
+
+    ;;; Borrow a stable pointer to the underlying `NetEngine 'C` (for `WasmHost.setNetEngine`).
+    enginePtr = fun self: ptr $R Self -> ptr 'C (GN/NetEngine 'C) with [
+        /mem/Read R
+        /ctrl/Err
+    ].
+        ebox = self.engine_box orelse /ctrl/fail 'InvalidState "MosaicNet is closed"
+        @ebox[0]
+
+    ;;; Advance UDP game channel timers and receive queues at `now_ms`.
+    tick = fun self: ptr $R Self, now_ms: U64 -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+    ].
+        when self.engine_box is val ebox.
+            (@ebox[0]).tick now_ms
+
+    ;;; Discharge `GroutNet` operations directly against this `MosaicNet` engine.
+    run = fun
+        self: ptr $R Self
+        body: fun -> $Out with [GN/GroutNet, ...$Rest]
+    -> Out with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        net/Dns
+        crypto/Random
+        /fs/FsRead 'C
+        /time/WallClock
+        /host/Interop
+        /ctrl/Err
+        ...Rest
+    ].
+        ep = self.enginePtr ()
+        GN/runWithNetEngine ep body
