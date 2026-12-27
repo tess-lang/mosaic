@@ -1,0 +1,775 @@
+;;; Shared multiplayer wire protocol, deterministic movement simulation, and authoritative
+;;; `ArenaServerState` for the Mosaic `greenman.glb` multiplayer proof.
+;;;
+;;; Both the headless dedicated/listen server and graphical clients execute the exact same
+;;; `stepPlayerMovement` function so client-side prediction reconciles cleanly against
+;;; `60 Hz` authoritative server ticks and `20 Hz` state snapshots.
+
+GN = /grout/net
+Ecs = /grout/ecs
+net = /net
+
+;;; Wire protocol compatibility version checked on `C2S_HELLO`.
+public protocol_version : U16 = 1
+
+;;; Arena half-extent in world units (`[-22, 22]` walkable bounds inside the `24m` grid).
+public arena_half_extent : F32 = 22.0
+
+;;; Maximum UTF-8 byte length of a player display name.
+public max_name_bytes : USize = 24
+
+;;; Maximum UTF-8 byte length of a chat message.
+public max_chat_bytes : USize = 200
+
+;;; Maximum players supported in one arena session.
+public max_arena_players : USize = 32
+
+;;; Message tag constants.
+public msg_c2s_hello : U8 = 1
+public msg_s2c_welcome : U8 = 2
+public msg_s2c_player_joined : U8 = 3
+public msg_s2c_player_left : U8 = 4
+public msg_c2s_input : U8 = 5
+public msg_s2c_snapshot : U8 = 6
+public msg_c2s_set_color : U8 = 7
+public msg_s2c_player_color : U8 = 8
+public msg_c2s_chat : U8 = 9
+public msg_s2c_chat : U8 = 10
+
+;;; Input button bitmask flags.
+public btn_sprint : U8 = 1 bshl 0
+public btn_emote : U8 = 1 bshl 1
+
+;;; `greenman.glb` clip indices (`1_idle`, `2_move`, `3_attack`).
+public anim_idle : U8 = 1
+public anim_move : U8 = 2
+public anim_emote : U8 = 3
+
+;;; Disconnect reason codes carried in `S2C_PLAYER_LEFT`.
+public leave_reason_left : U8 = 0
+public leave_reason_timeout : U8 = 1
+
+;;; Emote duration in seconds (`3_attack` wave/emote).
+public emote_duration_sec : F32 = 0.7
+
+;;; Per-tick client movement input command sent from client to server and stored in `InputRing`.
+public PlayerInput = struct {
+    ;;; Desired world-space X movement axis (`-1..1`, normalized during simulation).
+    .move_x: F32 = 0.0
+    ;;; Desired world-space Z movement axis (`-1..1`, normalized during simulation).
+    .move_z: F32 = 0.0
+    ;;; Fallback facing yaw in radians when stationary.
+    .facing_yaw: F32 = 0.0
+    ;;; Bitmask of `btn_sprint` and `btn_emote`.
+    .buttons: U8 = 0
+}
+
+;;; Authoritative / predicted kinematic state of one player avatar.
+public PlayerKinematics = struct {
+    ;;; World-space X coordinate.
+    .x: F32 = 0.0
+    ;;; World-space Z coordinate.
+    .z: F32 = 0.0
+    ;;; Avatar facing yaw in radians (`0` faces `+Z`).
+    .yaw: F32 = 0.0
+    ;;; Horizontal ground speed in meters per second.
+    .speed: F32 = 0.0
+    ;;; Active `greenman.glb` animation clip index (`anim_idle`, `anim_move`, `anim_emote`).
+    .anim_id: U8 = anim_idle
+    ;;; Remaining emote lock timer in seconds.
+    .emote_timer: F32 = 0.0
+}
+
+;;; Preset avatar color swatch definition (sRGB bytes + tint blend strength `0..255`).
+public ColorPreset = struct {
+    ;;; Human-readable preset label.
+    .label: str 'Constant = "Green"
+    ;;; Encoded `[r, g, b, tint_strength]` bytes (`strength = 0` preserves original `greenman.glb` texture).
+    .rgba: array 4 U8 = [110, 175, 58, 0]
+}
+
+;;; Curated preset palette shown in the lobby and in-game color popover.
+public color_presets : array 8 ColorPreset = [
+    ColorPreset{ .label = "Classic", .rgba = [118, 180, 62, 0] }
+    ColorPreset{ .label = "Crimson", .rgba = [228, 62, 74, 255] }
+    ColorPreset{ .label = "Cobalt", .rgba = [64, 134, 245, 255] }
+    ColorPreset{ .label = "Amber", .rgba = [245, 176, 48, 255] }
+    ColorPreset{ .label = "Violet", .rgba = [166, 86, 242, 255] }
+    ColorPreset{ .label = "Teal", .rgba = [36, 198, 178, 255] }
+    ColorPreset{ .label = "Rose", .rgba = [240, 96, 176, 255] }
+    ColorPreset{ .label = "Snow", .rgba = [232, 238, 248, 255] }
+]
+
+;;; Convert an sRGB byte `0..255` to linear light float `0..1`.
+public srgbByteToLinear = fun b: U8 -> F32.
+    c = /refl/convert F32 b / 255.0
+    /math/pow c 2.2
+
+;;; Convert an encoded `[r, g, b, strength]` color array into a shader `GpuDrawCall.color_tint` (`Vec4`).
+public rgbaBytesToLinearTint = fun rgba: array 4 U8 -> /math/Vec4.
+    [
+        srgbByteToLinear rgba[0]
+        srgbByteToLinear rgba[1]
+        srgbByteToLinear rgba[2]
+        /refl/convert F32 rgba[3] / 255.0
+    ]
+
+;;; Convert an encoded `[r, g, b, strength]` color array into a Slate sRGB `array 4 F32` badge/name color.
+public rgbaBytesToUiColor = fun rgba: array 4 U8, alpha: F32 = 1.0 -> array 4 F32.
+    [
+        /refl/convert F32 rgba[0] / 255.0
+        /refl/convert F32 rgba[1] / 255.0
+        /refl/convert F32 rgba[2] / 255.0
+        alpha
+    ]
+
+private hexVal = fun b: U8 -> opt U8.
+    if b >= '0' and b <= '9'. val (b - '0')
+    else if b >= 'a' and b <= 'f'. val (b - 'a' + 10)
+    else if b >= 'A' and b <= 'F'. val (b - 'A' + 10)
+    else null
+
+;;; Parse a `#RRGGBB` or `RRGGBB` hex string into `[r, g, b, 255]` (`"classic"` returns original greenman).
+public parseHexColor = fun s: str $Rs -> opt array 4 U8 with [/mem/Read Rs].
+    when /str/eql s "classic" or /str/eql s "green".
+        return color_presets[0].rgba
+    off: USize = if s.len > 0 and s[0] == '#'. 1 else 0
+    when s.len != off + 6. return null
+    h0 = hexVal s[off] orelse return null
+    h1 = hexVal s[off + 1] orelse return null
+    h2 = hexVal s[off + 2] orelse return null
+    h3 = hexVal s[off + 3] orelse return null
+    h4 = hexVal s[off + 4] orelse return null
+    h5 = hexVal s[off + 5] orelse return null
+    [
+        (h0 bshl 4) bor h1
+        (h2 bshl 4) bor h3
+        (h4 bshl 4) bor h5
+        U8 255
+    ]
+
+;;; Sanitize a float coming over the wire, substituting `0.0` for NaN/Inf.
+private safeFloat = fun v: F32 -> F32.
+    if /math/isFinite v. v else 0.0
+
+;;; Deterministic shared movement step executed identically on server and client prediction.
+public stepPlayerMovement = fun
+    k: ptr $Rk PlayerKinematics
+    inp: PlayerInput
+    dt: F32
+-> () with [/mem/ReadWrite Rk].
+    mx = safeFloat inp.move_x
+    mz = safeFloat inp.move_z
+    mag_sq = mx * mx + mz * mz
+
+    when inp.buttons band btn_emote != 0 and k.emote_timer <= 0.01.
+        k.emote_timer <- emote_duration_sec
+
+    when k.emote_timer > 0.0.
+        k.emote_timer <- /math/max (F32 0.0) (k.emote_timer - dt)
+
+    if mag_sq > 0.0004.
+        mag = /math/sqrt mag_sq
+        nx = mx / mag
+        nz = mz / mag
+        max_spd: F32 = if inp.buttons band btn_sprint != 0. 6.8 else 4.2
+        k.x <- /math/clamp (k.x + nx * max_spd * dt) (-arena_half_extent) arena_half_extent
+        k.z <- /math/clamp (k.z + nz * max_spd * dt) (-arena_half_extent) arena_half_extent
+        k.speed <- max_spd
+        target_yaw = /math/atan2 nx nz
+        k.yaw <- GN/lerpAngle k.yaw target_yaw (/math/clamp (dt * 14.0) 0.0 1.0)
+    else
+        k.speed <- 0.0
+
+    k.anim_id <- if k.emote_timer > 0.0.
+        anim_emote
+    else if k.speed > 0.25.
+        anim_move
+    else
+        anim_idle
+
+;;; Sanitize untrusted name/chat text by replacing ASCII control characters and trimming length.
+public sanitizeText = fun
+    src: str $Rs
+    dst: ptr $Rd (/mem/ArrayList $R U8)
+    max_len: USize
+-> () with [/mem/Read Rs, /mem/ReadWrite Rd, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+    dst.clear ()
+    lim = /math/min src.len max_len
+    i = local USize 0
+    while i < lim.
+        b = src[i]
+        if b == '\r' or b == '\n' or b == '\t'.
+            dst.append (U8 0x20)
+        else when b >= 0x20 and b != 0x7F.
+            dst.append b
+        i <- i + 1
+
+;;; Encode `C2S_HELLO` (`[tag, proto_u16, name_str, r, g, b, strength]`).
+public encodeHello = fun
+    w: ptr $Rw (GN/ByteWriter $R)
+    name: str $Rn
+    color: array 4 U8
+-> () with [/mem/ReadWrite Rw, /mem/Read Rn, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+    w.clear ()
+    w.writeU8 msg_c2s_hello
+    w.writeU16 protocol_version
+    w.writeStrBounded name max_name_bytes
+    w.writeU8 color[0]
+    w.writeU8 color[1]
+    w.writeU8 color[2]
+    w.writeU8 color[3]
+
+;;; Encode `C2S_INPUT` (`[tag, seq_u32, mx_f32, mz_f32, yaw_f32, buttons_u8]`).
+public encodeInput = fun
+    w: ptr $Rw (GN/ByteWriter $R)
+    seq: U32
+    inp: PlayerInput
+-> () with [/mem/ReadWrite Rw, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+    w.clear ()
+    w.writeU8 msg_c2s_input
+    w.writeU32 seq
+    w.writeF32 inp.move_x
+    w.writeF32 inp.move_z
+    w.writeF32 inp.facing_yaw
+    w.writeU8 inp.buttons
+
+;;; Encode `C2S_SET_COLOR` (`[tag, r, g, b, strength]`).
+public encodeSetColor = fun
+    w: ptr $Rw (GN/ByteWriter $R)
+    color: array 4 U8
+-> () with [/mem/ReadWrite Rw, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+    w.clear ()
+    w.writeU8 msg_c2s_set_color
+    w.writeU8 color[0]
+    w.writeU8 color[1]
+    w.writeU8 color[2]
+    w.writeU8 color[3]
+
+;;; Encode `C2S_CHAT` (`[tag, text_str]`).
+public encodeChat = fun
+    w: ptr $Rw (GN/ByteWriter $R)
+    text: str $Rt
+-> () with [/mem/ReadWrite Rw, /mem/Read Rt, /mem/ReadWrite R, /mem/Alloc R, /ctrl/Err].
+    w.clear ()
+    w.writeU8 msg_c2s_chat
+    w.writeStrBounded text max_chat_bytes
+
+;;; Queued client movement input awaiting 1:1 authoritative simulation on the server.
+public QueuedInput = struct {
+    ;;; Client-assigned monotonic input sequence number.
+    .seq: U32 = 0
+    ;;; Movement and button payload for this tick.
+    .input: PlayerInput = {}
+}
+
+;;; Authoritative server-side record for one connected arena player.
+public ServerPlayer = struct {
+    ;;; `true` when this slot holds an active connected peer.
+    .active: Bool = false
+    ;;; `true` after the peer has completed `C2S_HELLO` registration.
+    .joined: Bool = false
+    ;;; Network peer handle assigned by `NetServer`.
+    .peer: GN/PeerId = GN/PeerId.invalid
+    ;;; Public player ID (equal to `peer.raw ()`).
+    .player_id: U32 = 0
+    ;;; Sanitized UTF-8 player display name.
+    .name: /mem/ArrayList 'C U8 = (/mem/ArrayList 'C U8).empty
+    ;;; Current encoded `[r, g, b, tint_strength]` avatar color.
+    .color: array 4 U8 = color_presets[0].rgba
+    ;;; Authoritative kinematic state.
+    .kin: PlayerKinematics = {}
+    ;;; FIFO queue of unsimulated client inputs for 1:1 lockstep reconciliation.
+    .input_queue: /mem/ArrayList 'C QueuedInput = (/mem/ArrayList 'C QueuedInput).empty
+    ;;; Highest client input sequence received over the wire (filters duplicates/reorders).
+    .last_recv_seq: U32 = 0
+    ;;; Highest client input sequence actually simulated on the server (echoed in `S2C_SNAPSHOT`).
+    .last_input_seq: U32 = 0
+    ;;; Whether at least one `C2S_INPUT` has been received from this player.
+    .has_input_seq: Bool = false
+    ;;; Anti-speedhack simulation token budget (gains +1 per 60 Hz server tick, capped at 4).
+    .input_budget: U32 = 2
+    ;;; Consecutive ticks with an empty input queue (transitions avatar to idle if silent).
+    .idle_ticks: U32 = 0
+    ;;; Chat rate-limit window start timestamp in milliseconds.
+    .chat_window_ms: U64 = 0
+    ;;; Chat messages sent during the current 3-second rate-limit window.
+    .chat_window_count: U32 = 0
+}
+
+;;; Authoritative arena gameplay state driven by `mosaic/Server`.
+public ArenaServerState = newtype struct {
+    ;;; Connected player table.
+    .players: /mem/ArrayList 'C ServerPlayer = (/mem/ArrayList 'C ServerPlayer).empty
+    ;;; Reusable binary packet scratch writer.
+    .tx_buf: GN/ByteWriter 'C = (GN/ByteWriter 'C).init ()
+    ;;; Reusable text sanitization buffer.
+    .clean_buf: /mem/ArrayList 'C U8 = (/mem/ArrayList 'C U8).empty
+    ;;; Monotonic spawn slot counter distributing new players around a ring.
+    .spawn_counter: U32 = 0
+    ;;; Whether to echo join/leave/chat events to stdout (enabled in `--server` mode).
+    .verbose_log: Bool = false
+} with
+    ;;; Create a new empty `ArenaServerState`.
+    init = fun verbose_log: Bool = false -> Self.
+        Self{ .verbose_log = verbose_log }
+
+    ;;; Release all player name buffers and scratch storage.
+    deinit = fun self: ptr $Rs Self -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+    ].
+        sl = self.players.slice ()
+        i = local USize 0
+        while i < sl.len.
+            sl[i].name.deinit ()
+            sl[i].input_queue.deinit ()
+            i <- i + 1
+        self.players.deinit ()
+        self.tx_buf.deinit ()
+        self.clean_buf.deinit ()
+
+    ;;; Return the number of fully joined players (`C2S_HELLO` completed).
+    joinedCount = fun self: ptr $Rs Self -> U32 with [/mem/Read Rs, /mem/Read 'C].
+        sl = self.players.slice ()
+        n = local U32 0
+        i = local USize 0
+        while i < sl.len.
+            when sl[i].active and sl[i].joined. n <- n + 1
+            i <- i + 1
+        n
+
+    private findPeerIndex = fun self: ptr $Rs Self, peer: GN/PeerId -> opt USize with [
+        /mem/Read Rs
+        /mem/Read 'C
+    ].
+        sl = self.players.slice ()
+        i = local USize 0
+        while i < sl.len.
+            when sl[i].active and sl[i].peer == peer. return i
+            i <- i + 1
+        null
+
+    private allocSlot = fun self: ptr $Rs Self, peer: GN/PeerId -> USize with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        sl = self.players.slice ()
+        i = local USize 0
+        while i < sl.len.
+            unless sl[i].active.
+                sl[i].active <- true
+                sl[i].joined <- false
+                sl[i].peer <- peer
+                sl[i].player_id <- peer.raw ()
+                sl[i].name.clear ()
+                sl[i].color <- color_presets[0].rgba
+                sl[i].kin <- PlayerKinematics{}
+                sl[i].input_queue.clear ()
+                sl[i].last_recv_seq <- 0
+                sl[i].last_input_seq <- 0
+                sl[i].has_input_seq <- false
+                sl[i].input_budget <- 2
+                sl[i].idle_ticks <- 0
+                sl[i].chat_window_ms <- 0
+                sl[i].chat_window_count <- 0
+                return i
+            i <- i + 1
+        idx = self.players.len ()
+        self.players.append ServerPlayer{
+            .active = true
+            .peer = peer
+            .player_id = peer.raw ()
+        }
+        idx
+
+    private assignSpawnPos = fun self: ptr $Rs Self, k: ptr $Rk PlayerKinematics -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite Rk
+    ].
+        ang = /refl/convert F32 (self.spawn_counter % 12) * 0.5235988
+        rad: F32 = if self.spawn_counter == 0. 0.0 else 3.2
+        self.spawn_counter <- self.spawn_counter + 1
+        k.x <- /math/sin ang * rad
+        k.z <- /math/cos ang * rad
+        k.yaw <- ang + 3.14159265
+        k.speed <- 0.0
+        k.anim_id <- anim_idle
+        k.emote_timer <- 0.0
+
+    private broadcastSystemChat = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        text: str $Rt
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/Read Rt
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        self.tx_buf.clear ()
+        self.tx_buf.writeU8 msg_s2c_chat
+        self.tx_buf.writeU32 0
+        self.tx_buf.writeStrBounded "Server" max_name_bytes
+        self.tx_buf.writeU8 160
+        self.tx_buf.writeU8 180
+        self.tx_buf.writeU8 210
+        self.tx_buf.writeU8 255
+        self.tx_buf.writeStrBounded text max_chat_bytes
+        _ = srv.broadcast GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+    private handleHello = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        slot_idx: USize
+        r: ptr $Rr (GN/ByteReader 'C)
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite Rr
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        ver = r.readU16 ()
+        when ver != protocol_version.
+            _ = srv.disconnectPeer ((self.players.slice ())[slot_idx].peer) now_ms
+            return
+        raw_name = r.readBytes max_name_bytes
+        cr = r.readU8 ()
+        cg = r.readU8 ()
+        cb = r.readU8 ()
+        cs = r.readU8 ()
+
+        sanitizeText raw_name @self.clean_buf max_name_bytes
+        sl = self.players.slice ()
+        p = @sl[slot_idx]
+        p.name.clear ()
+        if self.clean_buf.len () > 0.
+            p.name.appendSlice (self.clean_buf.slice ())
+        else
+            fb_buf = local [U8 0] ** 24
+            fb = /io/bufFmt fb_buf[..] "Player {}" p.player_id
+            p.name.appendSlice fb
+        p.color <- [cr, cg, cb, cs]
+        unless p.joined.
+            self.assignSpawnPos @p.kin
+            p.joined <- true
+
+        pid = p.player_id
+        peer = p.peer
+
+        ;; Send `S2C_WELCOME` with full roster to the newly joined client.
+        self.tx_buf.clear ()
+        self.tx_buf.writeU8 msg_s2c_welcome
+        self.tx_buf.writeU32 pid
+        self.tx_buf.writeU32 0
+        self.tx_buf.writeF32 arena_half_extent
+        self.tx_buf.writeU16 (/instr/castWrap U16 (self.joinedCount ()))
+        i = local USize 0
+        while i < sl.len.
+            when sl[i].active and sl[i].joined.
+                self.tx_buf.writeU32 sl[i].player_id
+                self.tx_buf.writeStrBounded (sl[i].name.slice ()) max_name_bytes
+                self.tx_buf.writeU8 sl[i].color[0]
+                self.tx_buf.writeU8 sl[i].color[1]
+                self.tx_buf.writeU8 sl[i].color[2]
+                self.tx_buf.writeU8 sl[i].color[3]
+                self.tx_buf.writeF32 sl[i].kin.x
+                self.tx_buf.writeF32 sl[i].kin.z
+                self.tx_buf.writeF32 sl[i].kin.yaw
+                self.tx_buf.writeU8 sl[i].kin.anim_id
+            i <- i + 1
+        srv.sendTo peer GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+        ;; Broadcast `S2C_PLAYER_JOINED` to all other connected players.
+        self.tx_buf.clear ()
+        self.tx_buf.writeU8 msg_s2c_player_joined
+        self.tx_buf.writeU32 p.player_id
+        self.tx_buf.writeStrBounded (p.name.slice ()) max_name_bytes
+        self.tx_buf.writeU8 p.color[0]
+        self.tx_buf.writeU8 p.color[1]
+        self.tx_buf.writeU8 p.color[2]
+        self.tx_buf.writeU8 p.color[3]
+        self.tx_buf.writeF32 p.kin.x
+        self.tx_buf.writeF32 p.kin.z
+        self.tx_buf.writeF32 p.kin.yaw
+        _ = srv.broadcastExcept peer GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+        notice_buf = local [U8 0] ** 64
+        notice = /io/bufFmt notice_buf[..] "{} joined the arena" (p.name.slice ())
+        self.broadcastSystemChat srv notice now_ms
+
+    private handleInput = fun
+        self: ptr $Rs Self
+        slot_idx: USize
+        r: ptr $Rr (GN/ByteReader 'C)
+    -> () with [
+        /mem/Read Rs
+        /mem/ReadWrite Rr
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /ctrl/Err
+    ].
+        seq = r.readU32 ()
+        mx = r.readF32 ()
+        mz = r.readF32 ()
+        yaw = r.readF32 ()
+        btns = r.readU8 ()
+
+        sl = self.players.slice ()
+        p = @sl[slot_idx]
+        unless p.joined. return
+        when p.has_input_seq and not GN/seqGreaterThan seq p.last_recv_seq. return
+        p.has_input_seq <- true
+        p.last_recv_seq <- seq
+
+        ;; Keep a bounded FIFO of client inputs so each `seq` steps 1:1 with client prediction.
+        when p.input_queue.len () >= 12.
+            qsl = p.input_queue.slice ()
+            qi = local USize 1
+            while qi < qsl.len.
+                qsl[qi - 1] <- qsl[qi]
+                qi <- qi + 1
+            _ = p.input_queue.pop ()
+
+        p.input_queue.append QueuedInput{
+            .seq = seq
+            .input = PlayerInput{
+                .move_x = safeFloat mx
+                .move_z = safeFloat mz
+                .facing_yaw = safeFloat yaw
+                .buttons = btns
+            }
+        }
+
+    private handleSetColor = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        slot_idx: USize
+        r: ptr $Rr (GN/ByteReader 'C)
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite Rr
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        cr = r.readU8 ()
+        cg = r.readU8 ()
+        cb = r.readU8 ()
+        cs = r.readU8 ()
+        sl = self.players.slice ()
+        p = @sl[slot_idx]
+        unless p.joined. return
+        p.color <- [cr, cg, cb, cs]
+
+        self.tx_buf.clear ()
+        self.tx_buf.writeU8 msg_s2c_player_color
+        self.tx_buf.writeU32 p.player_id
+        self.tx_buf.writeU8 cr
+        self.tx_buf.writeU8 cg
+        self.tx_buf.writeU8 cb
+        self.tx_buf.writeU8 cs
+        _ = srv.broadcast GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+    private handleChat = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        slot_idx: USize
+        r: ptr $Rr (GN/ByteReader 'C)
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite Rr
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        raw_txt = r.readBytes max_chat_bytes
+        sl = self.players.slice ()
+        p = @sl[slot_idx]
+        unless p.joined. return
+
+        ;; Simple 3-second token bucket (max 5 messages / 3000 ms) to bound chat spam.
+        when now_ms < p.chat_window_ms or now_ms - p.chat_window_ms >= 3000.
+            p.chat_window_ms <- now_ms
+            p.chat_window_count <- 0
+        when p.chat_window_count >= 5. return
+
+        sanitizeText raw_txt @self.clean_buf max_chat_bytes
+        trimmed = /str/trim (self.clean_buf.slice ())
+        when trimmed.len == 0. return
+        p.chat_window_count <- p.chat_window_count + 1
+
+        self.tx_buf.clear ()
+        self.tx_buf.writeU8 msg_s2c_chat
+        self.tx_buf.writeU32 p.player_id
+        self.tx_buf.writeStrBounded (p.name.slice ()) max_name_bytes
+        self.tx_buf.writeU8 p.color[0]
+        self.tx_buf.writeU8 p.color[1]
+        self.tx_buf.writeU8 p.color[2]
+        self.tx_buf.writeU8 p.color[3]
+        self.tx_buf.writeStrBounded trimmed max_chat_bytes
+        _ = srv.broadcast GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+    private handleLeave = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        peer: GN/PeerId
+        reason: U8
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        idx = self.findPeerIndex peer orelse return
+        sl = self.players.slice ()
+        p = @sl[idx]
+        was_joined = p.joined
+        pid = p.player_id
+
+        name_copy = local [U8 0] ** 32
+        nlen = /math/min (p.name.len ()) (USize 32)
+        when nlen > 0. /mem/move name_copy[0 ..< nlen] (p.name.slice ())[0 ..< nlen]
+
+        p.active <- false
+        p.joined <- false
+
+        when was_joined.
+            self.tx_buf.clear ()
+            self.tx_buf.writeU8 msg_s2c_player_left
+            self.tx_buf.writeU32 pid
+            self.tx_buf.writeU8 reason
+            _ = srv.broadcast GN/channel_reliable_control .reliable_ordered (self.tx_buf.data ()) now_ms
+
+            notice_buf = local [U8 0] ** 64
+            suffix: str 'Constant = if reason == leave_reason_timeout. "timed out" else "left the arena"
+            notice = /io/bufFmt notice_buf[..] "{} {}" name_copy[0 ..< nlen] suffix
+            self.broadcastSystemChat srv notice now_ms
+
+    ;;; Process one `ServerEvent` from `mosaic/Server.step`.
+    onEvent = fun
+        self: ptr $Rs Self
+        srv: ptr 'C (GN/NetServer 'C)
+        _world: ptr 'C (Ecs/World 'C 'Ecs)
+        ev: ptr 'C (GN/ServerEvent 'C)
+        now_ms: U64
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        match ev.*.
+            .peer_connected peer => do
+                _ = self.allocSlot peer
+            .peer_disconnected peer => self.handleLeave srv peer leave_reason_left now_ms
+            .peer_timed_out peer => self.handleLeave srv peer leave_reason_timeout now_ms
+            .message msg => do
+                idx = self.findPeerIndex msg.peer orelse return
+                ml = local msg
+                data = ml.data ()
+                r = local (GN/ByteReader 'C).init data
+                tag_opt : opt U8 = (r.readU8 ()) catch null
+                tag = tag_opt orelse return
+                if tag == msg_c2s_hello.
+                    (self.handleHello srv idx @r now_ms) catch ()
+                else if tag == msg_c2s_input.
+                    (self.handleInput idx @r) catch ()
+                else if tag == msg_c2s_set_color.
+                    (self.handleSetColor srv idx @r now_ms) catch ()
+                else when tag == msg_c2s_chat.
+                    (self.handleChat srv idx @r now_ms) catch ()
+
+    ;;; Advance authoritative movement simulation and broadcast `20 Hz` per-peer acknowledged snapshots.
+    onTick = fun
+        self: ptr $Rs Self
+        ctx: /mosaic/server/ServerTickCtx
+    -> () with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        sl = self.players.slice ()
+        i = local USize 0
+        while i < sl.len.
+            when sl[i].active and sl[i].joined.
+                p = @sl[i]
+                when p.input_budget < 4.
+                    p.input_budget <- p.input_budget + 1
+
+                if p.input_queue.len () > 0 and p.input_budget > 0.
+                    p.idle_ticks <- 0
+                    ;; Normally consume 1 input per 60 Hz tick; allow catching up 1 extra if burst-queued.
+                    to_run: U32 = if p.input_queue.len () >= 3 and p.input_budget >= 2. 2 else 1
+                    ran = local U32 0
+                    while ran < to_run and p.input_queue.len () > 0 and p.input_budget > 0.
+                        qsl = p.input_queue.slice ()
+                        q = qsl[0]
+                        qi = local USize 1
+                        while qi < qsl.len.
+                            qsl[qi - 1] <- qsl[qi]
+                            qi <- qi + 1
+                        _ = p.input_queue.pop ()
+                        stepPlayerMovement @p.kin q.input ctx.dt
+                        p.last_input_seq <- q.seq
+                        p.input_budget <- p.input_budget - 1
+                        ran <- ran + 1
+                else
+                    ;; No new input this tick: never synthesize extra movement (prevents prediction desync).
+                    p.idle_ticks <- p.idle_ticks + 1
+                    when p.kin.emote_timer > 0.0.
+                        p.kin.emote_timer <- /math/max (F32 0.0) (p.kin.emote_timer - ctx.dt)
+                        when p.kin.emote_timer <= 0.0 and p.kin.speed <= 0.25.
+                            p.kin.anim_id <- anim_idle
+                    when p.idle_ticks >= 12.
+                        p.kin.speed <- 0.0
+                        when p.kin.emote_timer <= 0.0.
+                            p.kin.anim_id <- anim_idle
+            i <- i + 1
+
+        unless ctx.emit_snapshot. return
+
+        jcnt = self.joinedCount ()
+        when jcnt == 0. return
+
+        ;; Send each joined peer a snapshot carrying their own `ack_input_seq` for reconciliation.
+        ri = local USize 0
+        while ri < sl.len.
+            when sl[ri].active and sl[ri].joined.
+                self.tx_buf.clear ()
+                self.tx_buf.writeU8 msg_s2c_snapshot
+                self.tx_buf.writeU32 ctx.tick
+                self.tx_buf.writeU32 sl[ri].last_input_seq
+                self.tx_buf.writeU16 (/instr/castWrap U16 jcnt)
+                pi = local USize 0
+                while pi < sl.len.
+                    when sl[pi].active and sl[pi].joined.
+                        self.tx_buf.writeU32 sl[pi].player_id
+                        self.tx_buf.writeF32 sl[pi].kin.x
+                        self.tx_buf.writeF32 sl[pi].kin.z
+                        self.tx_buf.writeF32 sl[pi].kin.yaw
+                        self.tx_buf.writeF32 sl[pi].kin.speed
+                        self.tx_buf.writeU8 sl[pi].kin.anim_id
+                        em_u8 = /refl/convert U8 (/math/clamp (sl[pi].kin.emote_timer * 100.0) 0.0 255.0)
+                        self.tx_buf.writeU8 em_u8
+                    pi <- pi + 1
+                (ctx.net.sendTo sl[ri].peer GN/channel_unreliable_state .unreliable_sequenced (self.tx_buf.data ()) ctx.now_ms) catch ()
+            ri <- ri + 1

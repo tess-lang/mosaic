@@ -15,6 +15,7 @@ Win = /grout/window
 Aud = /grout/audio
 Img = /grout/image
 Gltf = /grout/gltf
+NetMod = /grout/net
 
 Ren = ~/sdk/render
 Ev = ~/events
@@ -344,6 +345,14 @@ public PluginHost = newtype struct {
         /ctrl/Err
     ].
         (self.hostContext ()).gltfs <- gltfs
+
+    ;;; Attach (or detach with `null`) a host-owned `/grout/net/NetEngine 'C` to bridge `"grout.net"` for Wasm plugins.
+    attachNet = fun self: ptr $R Self, net_engine: opt ptr 'C (NetMod/NetEngine 'C) -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /ctrl/Err
+    ].
+        (self.hostContext ()).net <- net_engine
 
     renderQueue = fun self: ptr $R Self -> ptr 'C RenderQueue with [/mem/Read R, /ctrl/Err].
         self.render orelse /ctrl/fail 'InvalidState "PluginHost is uninitialized or already deinited"

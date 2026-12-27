@@ -1,0 +1,37 @@
+{
+    .name = "mosaic_multiplayer"
+    .version = "0.1.0"
+    .src = "."
+    .entry = "main.tess"
+    .target = "native"
+    .deps = {
+        .mosaic = "../.."
+        .grout = "../../../grout"
+        .slate = "../../../slate"
+        .tess = "../../../tess"
+    }
+    .c_headers = [
+        "<stdio.h>"
+        "<stdlib.h>"
+        "<math.h>"
+        "<vulkan/vulkan.h>"
+        "\"tess_wasmtime.h\""
+    ]
+    .include_dirs = [
+        "../../bindgen"
+        "../../../tess/deps/wasmtime"
+    ]
+    .lib_dirs = [
+        "../../tess-out"
+        "../../../grout/tess-out/lib"
+    ]
+    .libs = [
+        "glfw"
+        "grout_audio"
+        "tess_wasmtime"
+        "vulkan"
+        "m"
+        "dl"
+        "pthread"
+    ]
+}

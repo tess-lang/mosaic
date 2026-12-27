@@ -21,6 +21,7 @@ public mosaic_gltf_shader = shader [/attr/target .spirv64].
         .world_tan: vec 4 F32
         .uv: vec 2 F32
         .color: vec 4 F32
+        .tint [/attr/flat]: vec 4 F32
         .mat_idx [/attr/flat]: U32
     }
 
@@ -94,6 +95,7 @@ public mosaic_gltf_shader = shader [/attr/target .spirv64].
             .world_tan = /math/vec4 wt_n[0] wt_n[1] wt_n[2] v.tangent[3]
             .uv = /math/vec2 v.u v.v
             .color = v.color
+            .tint = dc.color_tint
             .mat_idx = dc.material_index
         }
 
@@ -133,7 +135,13 @@ public mosaic_gltf_shader = shader [/attr/target .spirv64].
 
         bc = if has_base. base_sample else /math/vec4 1.0 1.0 1.0 1.0
         albedo_a = m.base_color_factor * bc * v.color
-        albedo = /math/vec3 albedo_a[0] albedo_a[1] albedo_a[2]
+        raw_albedo = /math/vec3 albedo_a[0] albedo_a[1] albedo_a[2]
+        ;; Luminance-preserving per-instance tint blend when `v.tint[3] > 0.0` (0.0 keeps original texture intact).
+        tint_str = /math/clamp v.tint[3] 0.0 1.0
+        luma = /math/dot raw_albedo (/math/vec3 0.299 0.587 0.114)
+        luma_scale = /math/clamp (luma * 2.2) 0.03 1.25
+        tinted_albedo = /math/vec3 v.tint[0] v.tint[1] v.tint[2] * /math/splat 3 luma_scale
+        albedo = /math/mix raw_albedo tinted_albedo (/math/splat 3 tint_str)
 
         ;; Debug view modes (`1` = world normals, `2` = base albedo).
         dbg = sc.ambient_ground[3]

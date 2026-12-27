@@ -285,6 +285,29 @@ private runTests = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Native
     sb_cmd.arg (sb_test.slice ())
     ctx.runChecked @sb_cmd "Mosaic sandbox test suite failed"
 
+    ;; Run headless multiplayer loopback test suite (`mosaic/examples/multiplayer/test/`)
+    mp_man = local ctx.path "examples/multiplayer/package.tess"
+    defer mp_man.deinit ()
+    mp_test = local ctx.path "examples/multiplayer/test/multiplayer_test.tess"
+    defer mp_test.deinit ()
+    mp_cmd = local ctx.tessCmd ()
+    defer mp_cmd.deinit ()
+    mp_cmd.setCwd (ctx.rootDir ())
+    mp_cmd.arg "test"
+    mp_cmd.arg "--target=native"
+    mp_cmd.arg "--manifest"
+    mp_cmd.arg (mp_man.slice ())
+    ctx.addStdlibFlag @mp_cmd
+    when ctx.option "filter" is val flt.
+        mp_cmd.arg "--filter"
+        mp_cmd.arg flt
+    k = local USize 0
+    while k < ctx.passthroughCount ().
+        mp_cmd.arg (ctx.passthroughArg k)
+        k <- k + 1
+    mp_cmd.arg (mp_test.slice ())
+    ctx.runChecked @mp_cmd "Mosaic multiplayer test suite failed"
+
 private buildDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     man_p = local ctx.path "package.tess"
     defer man_p.deinit ()
@@ -507,6 +530,43 @@ private runGltfDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Nat
         i <- i + 1
     ctx.runChecked @cmd "mosaic_gltf_demo exited with error"
 
+private buildMultiplayerDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    man_p = local ctx.path "examples/multiplayer/package.tess"
+    defer man_p.deinit ()
+    entry_p = local ctx.path "examples/multiplayer/main.tess"
+    defer entry_p.deinit ()
+    out_bin = local ctx.outPath "mosaic_multiplayer_demo"
+    defer out_bin.deinit ()
+
+    ctx.log "Building mosaic_multiplayer_demo"
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "build"
+    cmd.arg "--no-build-script"
+    cmd.arg "--target=native"
+    when ctx.option "mode" is val m.
+        cmd.arg "--mode"
+        cmd.arg m
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "-o"
+    cmd.arg (out_bin.slice ())
+    cmd.arg (entry_p.slice ())
+    ctx.runChecked @cmd "failed to build mosaic_multiplayer_demo"
+
+private runMultiplayerDemo = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    out_bin = local ctx.outPath "mosaic_multiplayer_demo"
+    defer out_bin.deinit ()
+    cmd = local (/process/Command R).init (out_bin.slice ())
+    defer cmd.deinit ()
+    cmd.setCwd (ctx.rootDir ())
+    i = local USize 0
+    while i < ctx.passthroughCount ().
+        cmd.arg (ctx.passthroughArg i)
+        i <- i + 1
+    ctx.runChecked @cmd "mosaic_multiplayer_demo exited with error"
+
 private buildSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     man_p = local ctx.path "examples/sandbox/package.tess"
     defer man_p.deinit ()
@@ -609,6 +669,9 @@ private runLint = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeB
     ctx.log "Running tess lint -Werror across mosaic/test/"
     lintSubpackage ctx "test/package.tess" "test" null "mosaic test lint check failed"
 
+    ctx.log "Running tess lint -Werror across mosaic/examples/multiplayer/"
+    lintSubpackage ctx "examples/multiplayer/package.tess" "examples/multiplayer" null "mosaic multiplayer lint check failed"
+
     ctx.log "Running tess lint -Werror across mosaic/examples/sandbox/ and mods"
     lintSubpackage ctx "examples/sandbox/package.tess" "examples/sandbox" null "mosaic sandbox lint check failed"
     lintSubpackage ctx "examples/sandbox/mods/gameplay/package.tess" "examples/sandbox/mods/gameplay" null "mosaic sandbox gameplay mod lint check failed"
@@ -696,6 +759,14 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
 
     s_run_gltf_demo = b.addNamedTask "run-gltf-demo" "Build and run mosaic_gltf_demo" runGltfDemo
     b.dependOn s_run_gltf_demo s_gltf_demo
+
+    s_mp_demo = b.addNamedTask "multiplayer-demo" "Build mosaic_multiplayer_demo (dedicated server + listen-server + greenman.glb arena client)" buildMultiplayerDemo
+    b.dependOn s_mp_demo s_glfw
+    b.dependOn s_mp_demo s_audio
+    b.dependOn s_mp_demo s_wt
+
+    s_run_mp_demo = b.addNamedTask "run-multiplayer-demo" "Build and run mosaic_multiplayer_demo" runMultiplayerDemo
+    b.dependOn s_run_mp_demo s_mp_demo
 
     s_sb = b.addNamedTask "sandbox" "Build mosaic_sandbox 2D engine executable" buildSandbox
     b.dependOn s_sb s_deps

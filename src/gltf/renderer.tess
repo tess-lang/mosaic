@@ -730,12 +730,14 @@ public GltfRenderer = newtype struct {
         self.frame_joints <- 0
 
     ;;; Submit all mesh nodes of `model` at `animator`'s evaluated pose into the current frame's BDA rings.
+    ;;; Pass `color_tint = [r, g, b, strength]` (linear RGB, `strength` in `0..1`) for per-instance avatar recoloring.
     submitModel = fun
         self: ptr $Rs Self
         frame_id: FR/FrameId
         model: ptr $Rm GpuModel
         animator: ptr $Ra GltfAnimator
         world_xform: /math/Mat4 = /math/Mat4.identity
+        color_tint: /math/Vec4 = [1.0, 1.0, 1.0, 0.0]
     -> () with [
         /mem/ReadWrite Rs
         /mem/Read Rm
@@ -786,6 +788,7 @@ public GltfRenderer = newtype struct {
                             .material_index = pr.material_index
                             .skin_base = eff_skin
                             .skin_vertex_offset = pr.skin_vertex_offset
+                            .color_tint = color_tint
                         }
                         self.draw_meta.append QueuedDrawMeta{
                             .index_count = pr.index_count

@@ -1,0 +1,79 @@
+;;; Unit tests for headless `/mosaic/Server`, `PluginHost.attachNet`, and `/mosaic/gltf` per-instance tinting.
+
+M = /mosaic
+GN = /grout/net
+net = /net
+
+test mosaic_gltf_draw_call_color_tint_layout = fun -> () with [/ctrl/Err].
+    ;; `GpuDrawCall` remains 16-byte aligned (176 bytes) and defaults `color_tint[3]` to `0.0` (unmodified texture).
+    /testing/expect. /refl/sizeOf M/GpuDrawCall == 176
+    dc = M/GpuDrawCall{}
+    /testing/expect. dc.color_tint[0] == 1.0
+    /testing/expect. dc.color_tint[1] == 1.0
+    /testing/expect. dc.color_tint[2] == 1.0
+    /testing/expect. dc.color_tint[3] == 0.0
+
+test mosaic_headless_server_bind_and_step = fun -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    do
+        net/hostNet 'C fun.
+            srv = local M/Server.init M/ServerConfig{
+                .bind_host = "127.0.0.1"
+                .port = 0
+                .tick_hz = 60
+                .snapshot_hz = 20
+                .max_peers = 4
+            }
+            defer srv.deinit ()
+            /testing/expect. srv.localPort () != 0
+            /testing/expect. srv.connectedCount () == 0
+            /testing/expect. srv.isRunning ()
+
+            ticks_seen = local U32 0
+            snaps_seen = local U32 0
+
+            ;; First step at t=100 runs 1 tick; advancing +51 ms runs 3 ticks (1 snapshot at tick 3).
+            n1 = srv.step 100
+                fun _ns, _w, _ev, _t. ()
+                fun ctx.
+                    ticks_seen <- ticks_seen + 1
+                    when ctx.emit_snapshot. snaps_seen <- snaps_seen + 1
+            /testing/expect. n1 == 1
+
+            n2 = srv.step 151
+                fun _ns, _w, _ev, _t. ()
+                fun ctx.
+                    ticks_seen <- ticks_seen + 1
+                    when ctx.emit_snapshot. snaps_seen <- snaps_seen + 1
+            /testing/expect. n2 == 3
+            /testing/expect. ticks_seen == 4
+            /testing/expect. snaps_seen >= 1
+            /testing/expect. srv.tickNumber () == 4
+
+            srv.stop ()
+            /testing/expect. not srv.isRunning ()
+    where
+        /c/c_allocator
+
+test mosaic_plugin_host_attach_net = fun -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    do
+        net/hostNet 'C fun.
+            mnet = local M/MosaicNet.init ((GN/NetPolicy 'C).localhostDev ())
+            defer mnet.deinit ()
+
+            host = local M/PluginHost.init ()
+            defer host.deinit ()
+
+            host.attachNet (mnet.enginePtr ())
+            /testing/expect. (host.hostContext ()).net is val _
+            host.attachNet null
+            /testing/expect. (host.hostContext ()).net is null
+    where
+        /c/c_allocator

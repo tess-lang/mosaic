@@ -1,0 +1,275 @@
+;;; Headless Layer 3 multiplayer server runtime (`/mosaic/server`) with zero GLFW/Vulkan dependencies.
+;;;
+;;; Owns a heap-pinned `/grout/net/NetServer 'C`, a standalone `/grout/ecs/World 'C 'Ecs`, and a
+;;; deterministic fixed-timestep accumulator (`SnapshotClock`). Runs identically as a standalone
+;;; dedicated server (`runLoop`) or embedded non-blockingly inside a Listen-Server client (`step`).
+
+GN = /grout/net
+Ecs = /grout/ecs
+net = /net
+
+;;; Configuration for a headless `mosaic/Server` instance.
+public ServerConfig = struct {
+    ;;; IPv4/IPv6 bind address (`"0.0.0.0"` for all interfaces, `"127.0.0.1"` for loopback).
+    .bind_host: str 'Constant = "0.0.0.0"
+    ;;; UDP listen port (`0` selects an OS-assigned ephemeral port).
+    .port: U16 = 7777
+    ;;; Authoritative simulation tick frequency in Hz.
+    .tick_hz: U32 = 60
+    ;;; State snapshot broadcast frequency in Hz.
+    .snapshot_hz: U32 = 20
+    ;;; Maximum simultaneously connected peers.
+    .max_peers: U32 = 32
+    ;;; Upper bound on fixed simulation ticks executed per `step` call (spiral-of-death guard).
+    .max_fixed_steps: U32 = 8
+    ;;; Underlying reliable/unreliable UDP game channel configuration.
+    .channel_cfg: GN/ChannelConfig = {}
+}
+
+;;; Per-tick context passed to `Server.step` / `Server.runLoop` simulation callbacks.
+public ServerTickCtx = struct {
+    ;;; Monotonic authoritative server simulation tick index.
+    .tick: U32 = 0
+    ;;; Fixed simulation timestep in seconds (`1.0 / tick_hz`).
+    .dt: F32 = 0.01666667
+    ;;; Current server timestamp in milliseconds.
+    .now_ms: U64 = 0
+    ;;; `true` when this tick falls on the configured snapshot emission cadence (`snapshot_hz`).
+    .emit_snapshot: Bool = false
+    ;;; Borrowed pointer to the server's active `NetServer 'C`.
+    .net: ptr 'C (GN/NetServer 'C)
+    ;;; Borrowed pointer to the server's headless ECS simulation `World 'C 'Ecs`.
+    .world: ptr 'C (Ecs/World 'C 'Ecs)
+}
+
+;;; Headless Layer 3 multiplayer server managing network peers, ECS world state, and fixed simulation ticks.
+public Server = newtype struct {
+    ;;; Heap-pinned `NetServer 'C` (`1`-element slice for pointer stability).
+    .net_box: opt ptr 'C slice (GN/NetServer 'C) = null
+    ;;; Heap-pinned headless `World 'C 'Ecs` (`1`-element slice for pointer stability).
+    .world_box: opt ptr 'C slice (Ecs/World 'C 'Ecs) = null
+    ;;; Simulation and snapshot cadence configuration.
+    .clock: GN/SnapshotClock = {}
+    ;;; Current authoritative tick counter.
+    .tick_num: U32 = 0
+    ;;; Maximum fixed steps per `step` call.
+    .max_fixed_steps: U32 = 8
+    ;;; Previous `step` timestamp in milliseconds.
+    .last_step_ms: U64 = 0
+    ;;; Whether `step` has been invoked at least once.
+    .has_stepped: Bool = false
+    ;;; Residual fractional time accumulator in seconds.
+    .accum_sec: F32 = 0.0
+    ;;; Active flag controlling `runLoop`.
+    .running: Bool = true
+} with
+    ;;; Bind a headless `Server` using `cfg` (no windowing or GPU initialization).
+    init = fun cfg: ServerConfig = ServerConfig{} -> Self with [
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        nbox = /mem/alloc 'C (GN/NetServer 'C) 1
+        unwind defer /mem/free nbox
+        scfg = GN/ServerConfig{
+            .max_peers = cfg.max_peers
+            .channel_cfg = cfg.channel_cfg
+        }
+        (@nbox[0]).* <- (GN/NetServer 'C).bindUdpHostPort cfg.bind_host cfg.port scfg
+        unwind defer (@nbox[0]).deinit ()
+
+        wbox = /mem/alloc 'C (Ecs/World 'C 'Ecs) 1
+        unwind defer /mem/free wbox
+        (@wbox[0]).* <- (Ecs/World 'C 'Ecs).init ()
+
+        Self{
+            .net_box = nbox
+            .world_box = wbox
+            .clock = GN/SnapshotClock{
+                .sim_hz = if cfg.tick_hz == 0. 60 else cfg.tick_hz
+                .snapshot_hz = if cfg.snapshot_hz == 0. 20 else cfg.snapshot_hz
+            }
+            .max_fixed_steps = if cfg.max_fixed_steps == 0. 8 else cfg.max_fixed_steps
+        }
+
+    ;;; Disconnect all active peers, close the server socket, and release ECS world memory.
+    deinit = fun self: ptr $R Self -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+    ].
+        self.running <- false
+        when self.world_box is val wbox.
+            (@wbox[0]).deinit () catch ()
+            /mem/free wbox
+            self.world_box <- null
+        when self.net_box is val nbox.
+            (@nbox[0]).deinit ()
+            /mem/free nbox
+            self.net_box <- null
+
+    ;;; Borrow the underlying heap-pinned `NetServer 'C`.
+    netPtr = fun self: ptr $R Self -> ptr 'C (GN/NetServer 'C) with [/mem/Read R, /ctrl/Err].
+        nbox = self.net_box orelse /ctrl/fail 'InvalidState "Server is closed"
+        @nbox[0]
+
+    ;;; Borrow the server's headless ECS simulation `World 'C 'Ecs`.
+    worldPtr = fun self: ptr $R Self -> ptr 'C (Ecs/World 'C 'Ecs) with [/mem/Read R, /ctrl/Err].
+        wbox = self.world_box orelse /ctrl/fail 'InvalidState "Server is closed"
+        @wbox[0]
+
+    ;;; Return the bound local socket address.
+    localAddr = fun self: ptr $R Self -> net/SocketAddr with [
+        /mem/Read R
+        /mem/Read 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        (self.netPtr ()).localAddr ()
+
+    ;;; Return the bound local UDP port (useful when binding with `.port = 0`).
+    localPort = fun self: ptr $R Self -> U16 with [
+        /mem/Read R
+        /mem/Read 'C
+        net/Net 'C
+        /ctrl/Err
+    ].
+        (self.netPtr ()).localPort ()
+
+    ;;; Return the number of currently connected peers.
+    connectedCount = fun self: ptr $R Self -> USize with [/mem/Read R, /mem/Read 'C].
+        match self.net_box.
+            val nbox => (@nbox[0]).connectedCount ()
+            null => 0
+
+    ;;; Return the current authoritative simulation tick number.
+    tickNumber = fun self: ptr $R Self -> U32 with [/mem/Read R]. self.tick_num
+
+    ;;; Signal `runLoop` to exit cleanly after the current step.
+    stop = fun self: ptr $R Self -> () with [/mem/ReadWrite R].
+        self.running <- false
+
+    ;;; Return `true` while the server has not been stopped.
+    isRunning = fun self: ptr $R Self -> Bool with [/mem/Read R]. self.running
+
+    ;;; Perform one non-blocking server advance at `now_ms`: drains network I/O, dispatches all peer/message
+    ;;; events to `on_event`, and executes fixed-rate simulation ticks via `on_tick`. Returns ticks executed.
+    step = fun
+        self: ptr $R Self
+        now_ms: U64
+        on_event: fun ptr 'C (GN/NetServer 'C), ptr 'C (Ecs/World 'C 'Ecs), ptr 'C (GN/ServerEvent 'C), U64 -> () with [
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            net/Net 'C
+            /ctrl/Err
+            ...$RestEv
+        ]
+        on_tick: fun ServerTickCtx -> () with [
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            net/Net 'C
+            /ctrl/Err
+            ...$RestTk
+        ]
+    -> U32 with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /ctrl/Err
+        ...RestEv
+        ...RestTk
+    ].
+        np = self.netPtr ()
+        wp = self.worldPtr ()
+
+        ;; Advance transport timers and drain all pending UDP packets.
+        np.tick now_ms
+
+        ;; Deliver all peer connect/disconnect/timeout and inbound message events.
+        ev_box = /mem/alloc 'C (GN/ServerEvent 'C) 1
+        defer /mem/free ev_box
+        loop do
+            ev_opt = np.pollEvent ()
+            ev = ev_opt orelse break
+            (@ev_box[0]).* <- ev
+            defer (@ev_box[0]).deinit ()
+            on_event np wp (@ev_box[0]) now_ms
+
+        ;; Advance fixed-timestep accumulator.
+        dt = self.clock.simDt ()
+        if not self.has_stepped.
+            self.has_stepped <- true
+            self.last_step_ms <- now_ms
+            self.accum_sec <- dt
+        else when now_ms > self.last_step_ms.
+            el_ms = now_ms - self.last_step_ms
+            self.last_step_ms <- now_ms
+            el_sec = /refl/convert F32 (if el_ms > 250. U64 250 else el_ms) / 1000.0
+            self.accum_sec <- self.accum_sec + el_sec
+
+        steps = local U32 0
+        while self.accum_sec >= dt and steps < self.max_fixed_steps.
+            self.accum_sec <- self.accum_sec - dt
+            self.tick_num <- /instr/addWrap U32 self.tick_num 1
+            ctx = ServerTickCtx{
+                .tick = self.tick_num
+                .dt = dt
+                .now_ms = now_ms
+                .emit_snapshot = self.clock.shouldEmitSnapshot self.tick_num
+                .net = np
+                .world = wp
+            }
+            on_tick ctx
+            steps <- steps + 1
+
+        ;; Clamp excess backlog so slow frames never spiral.
+        when self.accum_sec >= dt.
+            self.accum_sec <- 0.0
+
+        ;; Flush any packets queued during simulation ticks.
+        when steps > 0.
+            np.tick now_ms
+
+        steps
+
+    ;;; Run a blocking dedicated-server main loop until `self.stop ()` is called.
+    runLoop = fun
+        self: ptr $R Self
+        on_event: fun ptr 'C (GN/NetServer 'C), ptr 'C (Ecs/World 'C 'Ecs), ptr 'C (GN/ServerEvent 'C), U64 -> () with [
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            net/Net 'C
+            /ctrl/Err
+            ...$RestEv
+        ]
+        on_tick: fun ServerTickCtx -> () with [
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            net/Net 'C
+            /ctrl/Err
+            ...$RestTk
+        ]
+    -> () with [
+        /mem/ReadWrite R
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        net/Net 'C
+        /time/Clock
+        /host/Interop
+        /ctrl/Err
+        ...RestEv
+        ...RestTk
+    ].
+        t0_ns = /time/nowNs ()
+        tick_ms_u64 = U64 (1000 / (if self.clock.sim_hz == 0. U32 60 else self.clock.sim_hz))
+        sleep_slice = if tick_ms_u64 > 2. U64 2 else U64 1
+        while self.running.
+            now_ns = /time/nowNs ()
+            el_ns = if now_ns > t0_ns. now_ns - t0_ns else I128 0
+            now_ms = /instr/castWrap U64 (el_ns / 1_000_000)
+            _ = self.step now_ms on_event on_tick
+            when self.running.
+                /time/sleepMs sleep_slice

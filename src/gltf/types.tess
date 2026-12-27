@@ -99,7 +99,7 @@ public GpuSceneUniform = struct {
     .ambient_ground: /math/Vec4 = [0.11, 0.12, 0.15, 0.0]
 }
 
-;;; 160-byte per-draw record stored in a persistently mapped per-frame BDA `SliceRingBuffer`.
+;;; 176-byte per-draw record stored in a persistently mapped per-frame BDA `SliceRingBuffer`.
 public GpuDrawCall = struct {
     ;;; World-space Model transform matrix.
     .model: /math/Mat4 = /math/Mat4.identity
@@ -115,12 +115,14 @@ public GpuDrawCall = struct {
     .skin_base: U32 = unskinned_sentinel
     ;;; Base offset inside `GpuModel.skin_vertices` when skinned.
     .skin_vertex_offset: U32 = 0
-    ;;; Reserved alignment padding (160 bytes total).
+    ;;; Reserved alignment padding.
     .pad0: U32 = 0
     ;;; Reserved alignment padding.
     .pad1: U32 = 0
     ;;; Reserved alignment padding.
     .pad2: U32 = 0
+    ;;; Per-instance linear RGB avatar tint in `.xyz` and luminance-preserving blend strength in `.w` (`0.0` = unmodified texture).
+    .color_tint: /math/Vec4 = [1.0, 1.0, 1.0, 0.0]
 }
 
 ;;; 64-byte Vulkan 1.3 push constant root binding all BDA buffers for one rendered `GpuModel`.
