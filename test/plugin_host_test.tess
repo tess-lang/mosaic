@@ -507,7 +507,7 @@ private bgReadMem0 = fun ctx_p: ptr 'C Opaque, offset: U32, dst: str 'C -> ()
         /mem/move dst src
 
 private bgResolveTag = fun ctx_p: ptr 'C Opaque, export_name: str 'Constant -> opt U32
-    with [/mem/ReadWrite 'C, /host/Interop].
+    with [/mem/Read 'C, /host/Interop].
         bc = bgFromCtx ctx_p
         bc.rt.instanceTag bc.inst_id export_name
 

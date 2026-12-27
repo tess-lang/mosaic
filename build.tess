@@ -76,7 +76,7 @@ private buildShaderOne = fun
     defer out_p.deinit ()
     mf_p = local ctx.outPath out_mf_rel
     defer mf_p.deinit ()
-    man_p = local ctx.path "test/suite.tess"
+    man_p = local ctx.path "test/package.tess"
     defer man_p.deinit ()
 
     ins = local [src_p.slice (), typ_p.slice (), ctx.compiler ()]
@@ -113,11 +113,11 @@ private PluginSpec = struct {
 }
 
 private mosaic_plugins : array _ PluginSpec = [
-    PluginSpec{ .src_rel = "test/plugins/sim_plugin.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v1", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
-    PluginSpec{ .src_rel = "test/plugins/sim_plugin_v2.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_v2", .extra_dep = "test/plugins/sim_plugin.tess", .emit_abi = false }
-    PluginSpec{ .src_rel = "test/plugins/sim_plugin_bad_abi.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_bad_abi", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
-    PluginSpec{ .src_rel = "test/plugins/sim_plugin_unauth_render.tess", .manifest_rel = "test/suite.tess", .stem = "sim_plugin_unauth_render", .extra_dep = "src/sdk/render.tess", .emit_abi = false }
-    PluginSpec{ .src_rel = "test/plugins/bindgen_abi_guest.tess", .manifest_rel = "test/suite.tess", .stem = "bindgen_abi_guest", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = true }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin.tess", .manifest_rel = "test/package.tess", .stem = "sim_plugin_v1", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_v2.tess", .manifest_rel = "test/package.tess", .stem = "sim_plugin_v2", .extra_dep = "test/plugins/sim_plugin.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_bad_abi.tess", .manifest_rel = "test/package.tess", .stem = "sim_plugin_bad_abi", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/sim_plugin_unauth_render.tess", .manifest_rel = "test/package.tess", .stem = "sim_plugin_unauth_render", .extra_dep = "src/sdk/render.tess", .emit_abi = false }
+    PluginSpec{ .src_rel = "test/plugins/bindgen_abi_guest.tess", .manifest_rel = "test/package.tess", .stem = "bindgen_abi_guest", .extra_dep = "test/plugins/sim_types.tess", .emit_abi = true }
     PluginSpec{ .src_rel = "examples/sandbox/mods/gameplay/main.tess", .manifest_rel = "examples/sandbox/mods/gameplay/package.tess", .stem = "sandbox_gameplay", .extra_dep = "examples/sandbox/mods/gameplay/mod.data.tess", .emit_abi = false }
     PluginSpec{ .src_rel = "examples/sandbox/mods/behavior/main.tess", .manifest_rel = "examples/sandbox/mods/behavior/package.tess", .stem = "sandbox_behavior_mod", .extra_dep = "examples/sandbox/mods/behavior/mod.data.tess", .emit_abi = false }
     PluginSpec{ .src_rel = "examples/sandbox/test/plugins/behavior_mod_v2.tess", .manifest_rel = "examples/sandbox/mods/behavior/package.tess", .stem = "sandbox_behavior_mod_v2", .extra_dep = "examples/sandbox/mods/behavior/main.tess", .emit_abi = false }
@@ -240,7 +240,7 @@ private regenBindings = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/N
 
 private runTests = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     ;; Run engine test suite (`mosaic/test/`)
-    man_p = local ctx.path "test/suite.tess"
+    man_p = local ctx.path "test/package.tess"
     defer man_p.deinit ()
     test_dir = local ctx.path "test"
     defer test_dir.deinit ()
@@ -544,6 +544,77 @@ private runSandbox = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/Nati
         i <- i + 1
     ctx.runChecked @cmd "mosaic_sandbox exited with error"
 
+private appendDirTessFiles = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    cmd: ptr $Rc (/process/Command R)
+    rel_dir: str $Rd
+    skip_name: opt str 'Constant
+-> () with [/mem/Read Rd, /mem/ReadWrite Rc, ...(/build/NativeBuildEffects R)].
+    dir_p = local ctx.path rel_dir
+    defer dir_p.deinit ()
+    packed = /fs/readDirPacked R (dir_p.slice ()) catch return
+    defer when packed.len > 0. /mem/free packed
+    rel_p = local (/mem/ArrayList R U8).empty
+    defer rel_p.deinit ()
+    it = local /fs/dirIter packed
+    while true.
+        name = it.next () orelse break
+        unless /str/endsWith name ".tess". continue
+        when /str/endsWith name ".data.tess" or /str/endsWith name ".asset.tess". continue
+        when skip_name is val sn, /str/eql name sn. continue
+        rel_p.clear ()
+        rel_p.appendSlice rel_dir
+        rel_p.append '/'
+        rel_p.appendSlice name
+        cmd.arg (rel_p.slice ())
+
+private lintSubpackage = fun
+    ctx: ptr $R (/build/BuildCtx R)
+    man_rel: str $Rm
+    path_rel: str $Rp
+    extra_rel: opt str 'Constant
+    fail_msg: str 'Constant
+-> () with [/mem/Read Rm, /mem/Read Rp, ...(/build/NativeBuildEffects R)].
+    man_p = local ctx.path man_rel
+    defer man_p.deinit ()
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "lint"
+    cmd.arg "-Werror"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg path_rel
+    when extra_rel is val er. cmd.arg er
+    cmd.setCwd (ctx.rootDir ())
+    ctx.runChecked @cmd fail_msg
+
+private runLint = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
+    ctx.log "Running tess lint -Werror across mosaic/ (src, examples, build.tess)"
+    man_p = local ctx.path "package.tess"
+    defer man_p.deinit ()
+    cmd = local ctx.tessCmd ()
+    defer cmd.deinit ()
+    cmd.arg "lint"
+    cmd.arg "-Werror"
+    cmd.arg "--manifest"
+    cmd.arg (man_p.slice ())
+    ctx.addStdlibFlag @cmd
+    cmd.arg "src"
+    cmd.arg "build.tess"
+    appendDirTessFiles ctx @cmd "examples" null
+    cmd.setCwd (ctx.rootDir ())
+    ctx.runChecked @cmd "mosaic lint check failed"
+
+    ctx.log "Running tess lint -Werror across mosaic/test/"
+    lintSubpackage ctx "test/package.tess" "test" null "mosaic test lint check failed"
+
+    ctx.log "Running tess lint -Werror across mosaic/examples/sandbox/ and mods"
+    lintSubpackage ctx "examples/sandbox/package.tess" "examples/sandbox" null "mosaic sandbox lint check failed"
+    lintSubpackage ctx "examples/sandbox/mods/gameplay/package.tess" "examples/sandbox/mods/gameplay" null "mosaic sandbox gameplay mod lint check failed"
+    lintSubpackage ctx "examples/sandbox/mods/behavior/package.tess" "examples/sandbox/mods/behavior" "examples/sandbox/test/plugins/behavior_mod_v2.tess" "mosaic sandbox behavior mod lint check failed"
+    lintSubpackage ctx "examples/sandbox/mods/render/package.tess" "examples/sandbox/mods/render" null "mosaic sandbox render mod lint check failed"
+
 public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEffects R).
     s_glfw = b.addTask "glfw" buildGlfw
     s_audio = b.addTask "audio" buildAudio
@@ -567,11 +638,14 @@ public build = fun b: ptr $R (/build/Builder R) -> () with (/build/NativeBuildEf
     s_regen = b.addNamedTask "regen-bindings" "Regenerate src/ffi/vk.tess from bindgen/vk.bindgen.tess" regenBindings
     b.dependOn s_regen s_glfw
 
-    s_test = b.addNamedTask "test" "Build deps, shaders, assets, plugins, and run Mosaic native test suite" runTests
+    s_lint = b.addNamedTask "lint" "Verify zero tess lint warnings across mosaic/" runLint
+
+    s_test = b.addNamedTask "test" "Build deps, shaders, assets, plugins, lint, and run Mosaic native test suite" runTests
     b.dependOn s_test s_deps
     b.dependOn s_test s_shaders
     b.dependOn s_test s_assets
     b.dependOn s_test s_abi
+    b.dependOn s_test s_lint
 
     b.aliasStep "default" "Default step (builds deps, shaders, assets, plugins, and runs tests)" s_test
 

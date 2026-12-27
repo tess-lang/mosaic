@@ -369,28 +369,27 @@ public onTickWith = fun h: ST/SandboxHandles -> ()
                 when Ecs/sdkGet hero h.pos_c is val pp.
                     spawnBurst h pp.* [0.95, 0.9, 0.35]
 
-            when Win/isKeyPressed Win/key_space.
-                when Ecs/sdkGet hero h.pos_c is val pp.
-                    facing : Vec2i = match Ecs/sdkGet hero h.actor_c.
-                        val ap => if ap.facing[0] == 0, ap.facing[1] == 0. [1, 0] else ap.facing
-                        null => [1, 0]
-                    fdir : Vec2 = [/refl/convert facing[0], /refl/convert facing[1]]
-                    bolt = Ecs/sdkSpawn ()
-                    Ecs/sdkAdd bolt h.pos_c (pp.* + fdir * 0.4)
-                    Ecs/sdkAdd bolt h.vel_c (fdir * 9.0)
-                    Ecs/sdkAdd bolt h.sprite_c ST/Sprite{
-                        .sprite_id = ST/spr_projectile
-                        .layer = 2.5
-                        .color = [0.5, 0.92, 1.0, 1.0]
-                        .scale = 0.7
-                        .rot = 0.0
-                    }
-                    Ecs/sdkAdd bolt h.proj_c ST/Projectile{
-                        .owner_raw = hero.raw ()
-                        .team = ST/team_player
-                        .damage = 7
-                        .life = 1.8
-                    }
+            when Win/isKeyPressed Win/key_space, Ecs/sdkGet hero h.pos_c is val pp.
+                facing : Vec2i = match Ecs/sdkGet hero h.actor_c.
+                    val ap => if ap.facing[0] == 0, ap.facing[1] == 0. [1, 0] else ap.facing
+                    null => [1, 0]
+                fdir : Vec2 = [/refl/convert facing[0], /refl/convert facing[1]]
+                bolt = Ecs/sdkSpawn ()
+                Ecs/sdkAdd bolt h.pos_c (pp.* + fdir * 0.4)
+                Ecs/sdkAdd bolt h.vel_c (fdir * 9.0)
+                Ecs/sdkAdd bolt h.sprite_c ST/Sprite{
+                    .sprite_id = ST/spr_projectile
+                    .layer = 2.5
+                    .color = [0.5, 0.92, 1.0, 1.0]
+                    .scale = 0.7
+                    .rot = 0.0
+                }
+                Ecs/sdkAdd bolt h.proj_c ST/Projectile{
+                    .owner_raw = hero.raw ()
+                    .team = ST/team_player
+                    .damage = 7
+                    .life = 1.8
+                }
 
         ;; smooth visual interpolation (WorldPos -> GridPos)
         lerp_t = /math/clamp (dt * 14.0) 0.0 1.0

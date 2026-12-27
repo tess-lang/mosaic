@@ -8,14 +8,12 @@ private fixture_tone_ogg : str 'Constant = /comptime/embedFile "../../grout/test
 
 test mosaic_audio_headless_playback_ogg_and_plugin_host_attach = fun -> () with [
     /mem/ReadWrite 'C
-    /mem/ReadWrite 'Shared
     /host/Interop
     /ctrl/Err
 ].
     /c/c_allocator.run fun -> () with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C
-        /mem/ReadWrite 'Shared
         /host/Interop
         /ctrl/Err
     ].

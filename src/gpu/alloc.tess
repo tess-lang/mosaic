@@ -735,22 +735,27 @@ public VulkanAllocator = newtype struct {
         i = local USize 0
         while i < self.blocks.len ().
             bp = self.blocks.getPtr i catch unreachable
-            when bp.alive, bp.mem_type_index == mem_type_idx, bp.kind == kind, bp.bda == bda.
-                when bp.tlsf.alloc reqs.size eff_align is val sub.
-                    self.live_allocations <- self.live_allocations + 1
-                    self.used_bytes <- self.used_bytes + sub.size
-                    when self.used_bytes > self.peak_used_bytes.
-                        self.peak_used_bytes <- self.used_bytes
-                    return Allocation{
-                        .memory = bp.memory
-                        .offset = sub.offset
-                        .size = sub.size
-                        .mapped_ptr = offsetOpaquePtr bp.mapped_base sub.offset
-                        .memory_type_index = mem_type_idx
-                        .block_index = /instr/castWrap U32 i
-                        .node_index = sub.node_idx
-                        .is_dedicated = false
-                    }
+            when
+                bp.alive
+                bp.mem_type_index == mem_type_idx
+                bp.kind == kind
+                bp.bda == bda
+                bp.tlsf.alloc reqs.size eff_align is val sub
+            .
+                self.live_allocations <- self.live_allocations + 1
+                self.used_bytes <- self.used_bytes + sub.size
+                when self.used_bytes > self.peak_used_bytes.
+                    self.peak_used_bytes <- self.used_bytes
+                return Allocation{
+                    .memory = bp.memory
+                    .offset = sub.offset
+                    .size = sub.size
+                    .mapped_ptr = offsetOpaquePtr bp.mapped_base sub.offset
+                    .memory_type_index = mem_type_idx
+                    .block_index = /instr/castWrap U32 i
+                    .node_index = sub.node_idx
+                    .is_dedicated = false
+                }
             i <- i + 1
 
         ;; No existing block had room; allocate a fresh pool block and sub-allocate from it.

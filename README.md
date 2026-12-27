@@ -71,7 +71,7 @@ mosaic/
 │   ├── render2d.tess, render2d/  # Renderer2D, Camera2D, SpriteAtlas, HotRenderPass, inline shader
 │   ├── ui/                       # Single-draw-call bindless Vulkan 1.3 SDF renderer for /slate/*
 │   └── sdk/                      # Mosaic 2D Render ABI effect ("mosaic.render") + RenderQueue
-├── test/                         # Engine unit & integration tests + test fixtures (suite.tess)
+├── test/                         # Engine unit & integration tests + test fixtures (package.tess)
 └── examples/
     ├── demo.tess                 # Minimal single-file Vulkan 1.3 bindless + inline SPIR-V demo
     ├── gltf_demo.tess            # Interactive Vulkan 1.3 BDA glTF 2.0 viewer (greenman.glb, animation selector, orbit camera)
