@@ -5,20 +5,15 @@
 ;;; on BDA allocations, persistently maps host-visible blocks once per `VkDeviceMemory`,
 ;;; and falls back to dedicated allocations for large resources.
 
-Vk = ~/ffi/vk
-
 ;;; Minimum TLSF block granularity in bytes (`256 = 2^8`).
 public tlsf_min_block_size : U64 = 256
-private fl_shift_min : U32 = 8
-private sl_log2 : U32 = 4
-private sl_count : U32 = 16
-private fl_count : U32 = 24
-private invalid_node : U32 = 0xffff_ffff
 
 ;;; Default device-local memory pool block size (64 MiB).
 public default_device_block_size : U64 = 67_108_864
+
 ;;; Default host-visible memory pool block size (16 MiB).
 public default_host_block_size : U64 = 16_777_216
+
 ;;; Allocations at or above this byte size use dedicated `VkDeviceMemory`.
 public default_dedicated_threshold : U64 = 33_554_432
 
@@ -31,41 +26,6 @@ public TlsfBlock = struct {
     ;;; Allocated byte size (rounded up to `tlsf_min_block_size`).
     .size: U64 = 0
 }
-
-private TlsfNode = struct {
-    .offset: U64 = 0
-    .size: U64 = 0
-    .prev_phys: U32 = invalid_node
-    .next_phys: U32 = invalid_node
-    .prev_free: U32 = invalid_node
-    .next_free: U32 = invalid_node
-    .is_free: Bool = false
-    .in_use: Bool = false
-}
-
-private BinCoords = struct {
-    .fl: U32
-    .sl: U32
-}
-
-private mappingInsert = fun size: U64 -> BinCoords.
-    s = if size < tlsf_min_block_size. tlsf_min_block_size else size
-    msb : U32 = 63 - /instr/castWrap U32 (/bits/clz s)
-    fl = msb - fl_shift_min
-    when fl >= fl_count.
-        return BinCoords{ .fl = fl_count - 1, .sl = sl_count - 1 }
-    sl = /instr/castWrap U32 ((s bshr U64 (msb - sl_log2)) band U64 (sl_count - 1))
-    BinCoords{ .fl = fl, .sl = sl }
-
-private mappingSearch = fun size: U64 -> BinCoords.
-    s = if size < tlsf_min_block_size. tlsf_min_block_size else size
-    msb : U32 = 63 - /instr/castWrap U32 (/bits/clz s)
-    step : U64 = U64 1 bshl U64 (msb - sl_log2)
-    rounded = s + (step - 1)
-    mappingInsert rounded
-
-private binIndex = fun fl: U32, sl: U32 -> USize.
-    USize fl * USize sl_count + USize sl
 
 ;;; Target-independent O(1) Two-Level Segregated Fit (TLSF) block sub-allocator.
 public TlsfAllocator = newtype struct {
@@ -94,12 +54,14 @@ public TlsfAllocator = newtype struct {
         /ctrl/assert 'InvalidArgument (cap >= tlsf_min_block_size). "TlsfAllocator capacity must be >= 256 bytes"
         self = local Self{ .capacity = cap }
         unwind defer self.deinit ()
+
         root = self.newNode TlsfNode{
             .offset = 0
             .size = cap
             .is_free = true
             .in_use = true
         }
+
         self.first_phys <- root
         self.insertFree root
         self
@@ -113,6 +75,212 @@ public TlsfAllocator = newtype struct {
         self.live_count <- 0
         self.fl_bitmap <- 0
         self.first_phys <- invalid_node
+
+    ;;; Allocate a sub-region of at least `size` bytes aligned to power-of-two `align`, or `null` if full.
+    alloc = fun self: ptr $R Self, size: U64, align: U64 -> opt TlsfBlock
+        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+            req_size = /bits/alignUp (/math/max size tlsf_min_block_size) tlsf_min_block_size
+            eff_align = /math/max align tlsf_min_block_size
+
+            when req_size > self.capacity - self.used_bytes. return null
+
+            ;; Fast path: check exact size bin first when its head already satisfies `eff_align`.
+            chosen = local invalid_node
+            exact_coords = mappingSearch req_size
+            cand0 = self.findSuitable exact_coords.fl exact_coords.sl
+
+            when cand0 != invalid_node.
+                cp = self.nodes.getPtr (USize cand0) catch unreachable
+                aligned0 = /bits/alignUp cp.offset eff_align
+
+                when aligned0 + req_size <= cp.offset + cp.size.
+                    chosen <- cand0
+
+            ;; General aligned search: reserve worst-case front padding (`eff_align - tlsf_min_block_size`).
+            when chosen == invalid_node, eff_align > tlsf_min_block_size.
+                padded = req_size + (eff_align - tlsf_min_block_size)
+
+                when padded <= self.capacity.
+                    pad_coords = mappingSearch padded
+                    cand1 = self.findSuitable pad_coords.fl pad_coords.sl
+
+                    when cand1 != invalid_node.
+                        cp = self.nodes.getPtr (USize cand1) catch unreachable
+                        aligned1 = /bits/alignUp cp.offset eff_align
+
+                        when aligned1 + req_size <= cp.offset + cp.size.
+                            chosen <- cand1
+
+            when chosen == invalid_node. return null
+
+            self.removeFree chosen
+            blk_idx = chosen
+
+            ;; Split front alignment padding back into the free pool when needed.
+            cur_off = (self.nodes.getPtr (USize blk_idx) catch unreachable).offset
+            cur_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
+            aligned_off = /bits/alignUp cur_off eff_align
+            front_pad = aligned_off - cur_off
+
+            when front_pad > 0.
+                old_prev = (self.nodes.getPtr (USize blk_idx) catch unreachable).prev_phys
+
+                pad_idx = self.newNode TlsfNode{
+                    .offset = cur_off
+                    .size = front_pad
+                    .prev_phys = old_prev
+                    .next_phys = blk_idx
+                    .is_free = true
+                    .in_use = true
+                }
+
+                when old_prev != invalid_node.
+                    (self.nodes.getPtr (USize old_prev) catch unreachable).next_phys <- pad_idx
+
+                when self.first_phys == blk_idx.
+                    self.first_phys <- pad_idx
+
+                bp = self.nodes.getPtr (USize blk_idx) catch unreachable
+                bp.offset <- aligned_off
+                bp.size <- cur_sz - front_pad
+                bp.prev_phys <- pad_idx
+                self.insertFree pad_idx
+
+            ;; Split tail remainder back into the free pool when >= `tlsf_min_block_size`.
+            final_off = (self.nodes.getPtr (USize blk_idx) catch unreachable).offset
+            avail_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
+            rem = avail_sz - req_size
+
+            when rem >= tlsf_min_block_size.
+                old_next = (self.nodes.getPtr (USize blk_idx) catch unreachable).next_phys
+
+                tail_idx = self.newNode TlsfNode{
+                    .offset = final_off + req_size
+                    .size = rem
+                    .prev_phys = blk_idx
+                    .next_phys = old_next
+                    .is_free = true
+                    .in_use = true
+                }
+
+                when old_next != invalid_node.
+                    (self.nodes.getPtr (USize old_next) catch unreachable).prev_phys <- tail_idx
+
+                bp = self.nodes.getPtr (USize blk_idx) catch unreachable
+                bp.size <- req_size
+                bp.next_phys <- tail_idx
+                self.insertFree tail_idx
+
+            alloc_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
+            self.used_bytes <- self.used_bytes + alloc_sz
+            self.live_count <- self.live_count + 1
+
+            TlsfBlock{
+                .node_idx = blk_idx
+                .offset = final_off
+                .size = alloc_sz
+            }
+
+    ;;; Free a live sub-allocation by its `node_idx` and immediately coalesce adjacent free blocks.
+    free = fun self: ptr $R Self, node_idx: U32 -> ()
+        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+            /ctrl/assert 'InvalidArgument (USize node_idx < self.nodes.len ()). "TLSF node_idx out of range"
+            np = self.nodes.getPtr (USize node_idx) catch unreachable
+            /ctrl/assert 'DoubleFree (np.in_use and not np.is_free). "TLSF double-free or invalid node"
+
+            self.used_bytes <- self.used_bytes - np.size
+            self.live_count <- self.live_count - 1
+
+            cur = local node_idx
+
+            ;; Merge with physical predecessor when free.
+            prev = (self.nodes.getPtr (USize cur) catch unreachable).prev_phys
+
+            when prev != invalid_node, (self.nodes.getPtr (USize prev) catch unreachable).is_free.
+                self.removeFree prev
+                cur_n = (self.nodes.getPtr (USize cur) catch unreachable).*
+                pp = self.nodes.getPtr (USize prev) catch unreachable
+                pp.size <- pp.size + cur_n.size
+                pp.next_phys <- cur_n.next_phys
+
+                when cur_n.next_phys != invalid_node.
+                    (self.nodes.getPtr (USize cur_n.next_phys) catch unreachable).prev_phys <- prev
+
+                self.releaseNode cur
+                cur <- prev
+
+            ;; Merge with physical successor when free.
+            next = (self.nodes.getPtr (USize cur) catch unreachable).next_phys
+
+            when next != invalid_node, (self.nodes.getPtr (USize next) catch unreachable).is_free.
+                self.removeFree next
+                next_n = (self.nodes.getPtr (USize next) catch unreachable).*
+                cp = self.nodes.getPtr (USize cur) catch unreachable
+                cp.size <- cp.size + next_n.size
+                cp.next_phys <- next_n.next_phys
+
+                when next_n.next_phys != invalid_node.
+                    (self.nodes.getPtr (USize next_n.next_phys) catch unreachable).prev_phys <- cur
+
+                self.releaseNode next
+
+            self.insertFree cur
+
+    ;;; Return `true` when no sub-allocations are currently live.
+    isEmpty = fun self: ptr $R Self -> Bool with [/mem/Read R].
+        self.live_count == 0
+
+    ;;; Verify all TLSF physical adjacency, coalescing, bitmap, and accounting invariants.
+    validateInvariants = fun self: ptr $R Self -> () with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
+        cur = local self.first_phys
+        prev = local invalid_node
+        expect_off = local U64 0
+        sum_used = local U64 0
+        sum_free = local U64 0
+        live_seen = local U32 0
+        prev_was_free = local false
+
+        while cur != invalid_node.
+            n = (self.nodes.getPtr (USize cur) catch unreachable).*
+            /ctrl/assert 'TlsfInvariant n.in_use. "physical chain references released node"
+            /ctrl/assert 'TlsfInvariant (n.prev_phys == prev). "broken prev_phys back-pointer"
+            /ctrl/assert 'TlsfInvariant (n.offset == expect_off). "non-contiguous physical block offset"
+            /ctrl/assert 'TlsfInvariant (n.size >= tlsf_min_block_size). "node smaller than tlsf_min_block_size"
+
+            if n.is_free.
+                /ctrl/assert 'TlsfInvariant (not prev_was_free). "adjacent free blocks were not coalesced"
+                sum_free <- sum_free + n.size
+                prev_was_free <- true
+            else
+                sum_used <- sum_used + n.size
+                live_seen <- live_seen + 1
+                prev_was_free <- false
+
+            expect_off <- expect_off + n.size
+            prev <- cur
+            cur <- n.next_phys
+
+        /ctrl/assert 'TlsfInvariant (expect_off == self.capacity). "physical blocks do not sum to capacity"
+        /ctrl/assert 'TlsfInvariant (sum_used == self.used_bytes). "used_bytes accounting drift"
+        /ctrl/assert 'TlsfInvariant (live_seen == self.live_count). "live_count accounting drift"
+        /ctrl/assert 'TlsfInvariant (sum_used + sum_free == self.capacity). "used + free != capacity"
+
+        ;; Verify bitmaps match bin heads exactly.
+        fl = local U32 0
+
+        while fl < fl_count.
+            sl_m = (@self.sl_bitmap)[USize fl]
+            fl_bit = self.fl_bitmap band (U32 1 bshl fl) != 0
+            /ctrl/assert 'TlsfInvariant (fl_bit == (sl_m != 0)). "fl_bitmap disagrees with sl_bitmap"
+            sl = local U32 0
+
+            while sl < sl_count.
+                sl_bit = sl_m band (U32 1 bshl sl) != 0
+                head = (@self.heads)[binIndex fl sl]
+                /ctrl/assert 'TlsfInvariant (sl_bit == (head != invalid_node)). "sl_bitmap disagrees with bin head"
+                sl <- sl + 1
+
+            fl <- fl + 1
 
     private newNode = fun self: ptr $R Self, node: TlsfNode -> U32
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
@@ -143,9 +311,11 @@ public TlsfAllocator = newtype struct {
         np.is_free <- true
         np.prev_free <- invalid_node
         np.next_free <- old_head
+
         when old_head != invalid_node.
             hp = self.nodes.getPtr (USize old_head) catch unreachable
             hp.prev_free <- idx
+
         (@self.heads)[bi] <- idx
         self.fl_bitmap <- self.fl_bitmap bor (U32 1 bshl coords.fl)
         (@self.sl_bitmap)[USize coords.fl] <- (@self.sl_bitmap)[USize coords.fl] bor (U32 1 bshl coords.sl)
@@ -159,217 +329,48 @@ public TlsfAllocator = newtype struct {
         bi = binIndex coords.fl coords.sl
         prev = np.prev_free
         next = np.next_free
+
         if prev != invalid_node.
             pp = self.nodes.getPtr (USize prev) catch unreachable
             pp.next_free <- next
         else
             (@self.heads)[bi] <- next
+
         when next != invalid_node.
             xp = self.nodes.getPtr (USize next) catch unreachable
             xp.prev_free <- prev
+
         np.prev_free <- invalid_node
         np.next_free <- invalid_node
         np.is_free <- false
+
         when (@self.heads)[bi] == invalid_node.
             sl_m = (@self.sl_bitmap)[USize coords.fl] band bnot U32 1 bshl coords.sl
             (@self.sl_bitmap)[USize coords.fl] <- sl_m
+
             when sl_m == 0.
                 self.fl_bitmap <- self.fl_bitmap band bnot U32 1 bshl coords.fl
 
     private findSuitable = fun self: ptr $R Self, fl_in: U32, sl_in: U32 -> U32 with [/mem/Read R].
         when fl_in >= fl_count. return invalid_node
+
         sl_mask = (@self.sl_bitmap)[USize fl_in] band (U32 0xffff_ffff bshl sl_in)
+
         when sl_mask != 0.
             sl : U32 = /bits/ctz sl_mask
             bi = binIndex fl_in sl
+
             return (@self.heads)[bi]
+
         when fl_in + 1 >= fl_count. return invalid_node
+
         fl_mask = self.fl_bitmap band (U32 0xffff_ffff bshl (fl_in + 1))
+
         when fl_mask == 0. return invalid_node
+
         fl : U32 = /bits/ctz fl_mask
         sl2 : U32 = /bits/ctz (@self.sl_bitmap)[USize fl]
         (@self.heads)[binIndex fl sl2]
-
-    ;;; Allocate a sub-region of at least `size` bytes aligned to power-of-two `align`, or `null` if full.
-    alloc = fun self: ptr $R Self, size: U64, align: U64 -> opt TlsfBlock
-        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-            req_size = /bits/alignUp (/math/max size tlsf_min_block_size) tlsf_min_block_size
-            eff_align = /math/max align tlsf_min_block_size
-            when req_size > self.capacity - self.used_bytes. return null
-
-            ;; Fast path: check exact size bin first when its head already satisfies `eff_align`.
-            chosen = local invalid_node
-            exact_coords = mappingSearch req_size
-            cand0 = self.findSuitable exact_coords.fl exact_coords.sl
-            when cand0 != invalid_node.
-                cp = self.nodes.getPtr (USize cand0) catch unreachable
-                aligned0 = /bits/alignUp cp.offset eff_align
-                when aligned0 + req_size <= cp.offset + cp.size.
-                    chosen <- cand0
-
-            ;; General aligned search: reserve worst-case front padding (`eff_align - tlsf_min_block_size`).
-            when chosen == invalid_node, eff_align > tlsf_min_block_size.
-                padded = req_size + (eff_align - tlsf_min_block_size)
-                when padded <= self.capacity.
-                    pad_coords = mappingSearch padded
-                    cand1 = self.findSuitable pad_coords.fl pad_coords.sl
-                    when cand1 != invalid_node.
-                        cp = self.nodes.getPtr (USize cand1) catch unreachable
-                        aligned1 = /bits/alignUp cp.offset eff_align
-                        when aligned1 + req_size <= cp.offset + cp.size.
-                            chosen <- cand1
-
-            when chosen == invalid_node. return null
-
-            self.removeFree chosen
-            blk_idx = chosen
-
-            ;; Split front alignment padding back into the free pool when needed.
-            cur_off = (self.nodes.getPtr (USize blk_idx) catch unreachable).offset
-            cur_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
-            aligned_off = /bits/alignUp cur_off eff_align
-            front_pad = aligned_off - cur_off
-
-            when front_pad > 0.
-                old_prev = (self.nodes.getPtr (USize blk_idx) catch unreachable).prev_phys
-                pad_idx = self.newNode TlsfNode{
-                    .offset = cur_off
-                    .size = front_pad
-                    .prev_phys = old_prev
-                    .next_phys = blk_idx
-                    .is_free = true
-                    .in_use = true
-                }
-                when old_prev != invalid_node.
-                    (self.nodes.getPtr (USize old_prev) catch unreachable).next_phys <- pad_idx
-                when self.first_phys == blk_idx.
-                    self.first_phys <- pad_idx
-                bp = self.nodes.getPtr (USize blk_idx) catch unreachable
-                bp.offset <- aligned_off
-                bp.size <- cur_sz - front_pad
-                bp.prev_phys <- pad_idx
-                self.insertFree pad_idx
-
-            ;; Split tail remainder back into the free pool when >= `tlsf_min_block_size`.
-            final_off = (self.nodes.getPtr (USize blk_idx) catch unreachable).offset
-            avail_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
-            rem = avail_sz - req_size
-
-            when rem >= tlsf_min_block_size.
-                old_next = (self.nodes.getPtr (USize blk_idx) catch unreachable).next_phys
-                tail_idx = self.newNode TlsfNode{
-                    .offset = final_off + req_size
-                    .size = rem
-                    .prev_phys = blk_idx
-                    .next_phys = old_next
-                    .is_free = true
-                    .in_use = true
-                }
-                when old_next != invalid_node.
-                    (self.nodes.getPtr (USize old_next) catch unreachable).prev_phys <- tail_idx
-                bp = self.nodes.getPtr (USize blk_idx) catch unreachable
-                bp.size <- req_size
-                bp.next_phys <- tail_idx
-                self.insertFree tail_idx
-
-            alloc_sz = (self.nodes.getPtr (USize blk_idx) catch unreachable).size
-            self.used_bytes <- self.used_bytes + alloc_sz
-            self.live_count <- self.live_count + 1
-            TlsfBlock{
-                .node_idx = blk_idx
-                .offset = final_off
-                .size = alloc_sz
-            }
-
-    ;;; Free a live sub-allocation by its `node_idx` and immediately coalesce adjacent free blocks.
-    free = fun self: ptr $R Self, node_idx: U32 -> ()
-        with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-            /ctrl/assert 'InvalidArgument (USize node_idx < self.nodes.len ()). "TLSF node_idx out of range"
-            np = self.nodes.getPtr (USize node_idx) catch unreachable
-            /ctrl/assert 'DoubleFree (np.in_use and not np.is_free). "TLSF double-free or invalid node"
-
-            self.used_bytes <- self.used_bytes - np.size
-            self.live_count <- self.live_count - 1
-
-            cur = local node_idx
-
-            ;; Merge with physical predecessor when free.
-            prev = (self.nodes.getPtr (USize cur) catch unreachable).prev_phys
-            when prev != invalid_node, (self.nodes.getPtr (USize prev) catch unreachable).is_free.
-                self.removeFree prev
-                cur_n = (self.nodes.getPtr (USize cur) catch unreachable).*
-                pp = self.nodes.getPtr (USize prev) catch unreachable
-                pp.size <- pp.size + cur_n.size
-                pp.next_phys <- cur_n.next_phys
-                when cur_n.next_phys != invalid_node.
-                    (self.nodes.getPtr (USize cur_n.next_phys) catch unreachable).prev_phys <- prev
-                self.releaseNode cur
-                cur <- prev
-
-            ;; Merge with physical successor when free.
-            next = (self.nodes.getPtr (USize cur) catch unreachable).next_phys
-            when next != invalid_node, (self.nodes.getPtr (USize next) catch unreachable).is_free.
-                self.removeFree next
-                next_n = (self.nodes.getPtr (USize next) catch unreachable).*
-                cp = self.nodes.getPtr (USize cur) catch unreachable
-                cp.size <- cp.size + next_n.size
-                cp.next_phys <- next_n.next_phys
-                when next_n.next_phys != invalid_node.
-                    (self.nodes.getPtr (USize next_n.next_phys) catch unreachable).prev_phys <- cur
-                self.releaseNode next
-
-            self.insertFree cur
-
-    ;;; Return `true` when no sub-allocations are currently live.
-    isEmpty = fun self: ptr $R Self -> Bool with [/mem/Read R].
-        self.live_count == 0
-
-    ;;; Verify all TLSF physical adjacency, coalescing, bitmap, and accounting invariants.
-    validateInvariants = fun self: ptr $R Self -> () with [/mem/Read R, /mem/Read 'C, /ctrl/Err].
-        cur = local self.first_phys
-        prev = local invalid_node
-        expect_off = local U64 0
-        sum_used = local U64 0
-        sum_free = local U64 0
-        live_seen = local U32 0
-        prev_was_free = local false
-
-        while cur != invalid_node.
-            n = (self.nodes.getPtr (USize cur) catch unreachable).*
-            /ctrl/assert 'TlsfInvariant n.in_use. "physical chain references released node"
-            /ctrl/assert 'TlsfInvariant (n.prev_phys == prev). "broken prev_phys back-pointer"
-            /ctrl/assert 'TlsfInvariant (n.offset == expect_off). "non-contiguous physical block offset"
-            /ctrl/assert 'TlsfInvariant (n.size >= tlsf_min_block_size). "node smaller than tlsf_min_block_size"
-            if n.is_free.
-                /ctrl/assert 'TlsfInvariant (not prev_was_free). "adjacent free blocks were not coalesced"
-                sum_free <- sum_free + n.size
-                prev_was_free <- true
-            else
-                sum_used <- sum_used + n.size
-                live_seen <- live_seen + 1
-                prev_was_free <- false
-            expect_off <- expect_off + n.size
-            prev <- cur
-            cur <- n.next_phys
-
-        /ctrl/assert 'TlsfInvariant (expect_off == self.capacity). "physical blocks do not sum to capacity"
-        /ctrl/assert 'TlsfInvariant (sum_used == self.used_bytes). "used_bytes accounting drift"
-        /ctrl/assert 'TlsfInvariant (live_seen == self.live_count). "live_count accounting drift"
-        /ctrl/assert 'TlsfInvariant (sum_used + sum_free == self.capacity). "used + free != capacity"
-
-        ;; Verify bitmaps match bin heads exactly.
-        fl = local U32 0
-        while fl < fl_count.
-            sl_m = (@self.sl_bitmap)[USize fl]
-            fl_bit = self.fl_bitmap band (U32 1 bshl fl) != 0
-            /ctrl/assert 'TlsfInvariant (fl_bit == (sl_m != 0)). "fl_bitmap disagrees with sl_bitmap"
-            sl = local U32 0
-            while sl < sl_count.
-                sl_bit = sl_m band (U32 1 bshl sl) != 0
-                head = (@self.heads)[binIndex fl sl]
-                /ctrl/assert 'TlsfInvariant (sl_bit == (head != invalid_node)). "sl_bitmap disagrees with bin head"
-                sl <- sl + 1
-            fl <- fl + 1
 
 ;;; Resource tiling class separated into disjoint pools to satisfy `bufferImageGranularity`.
 public ResourceKind = enum [/attr/backing U8] {
@@ -447,25 +448,6 @@ public ImageAllocResult = struct {
     .alloc: Allocation = Allocation{}
 }
 
-private MemoryBlock = struct {
-    .alive: Bool = false
-    .mem_type_index: U32 = 0
-    .kind: ResourceKind = .linear
-    .bda: Bool = false
-    .host_visible: Bool = false
-    .memory: Vk/VkDeviceMemory = null
-    .size: U64 = 0
-    .mapped_base: opt ptr 'C Opaque = null
-    .tlsf: TlsfAllocator = TlsfAllocator{}
-}
-
-private offsetOpaquePtr = fun base: opt ptr 'C Opaque, byte_offset: U64 -> opt ptr 'C Opaque.
-    match base.
-        null => null
-        val p => /unsafe/eraseAction. do
-            raw_buf : ptr 'C buffer U8 = /refl/bitCast p
-            /refl/bitCast (opt ptr 'C Opaque) (@raw_buf[/instr/castWrap USize byte_offset])
-
 ;;; Pure-Tess Vulkan 1.3 sub-allocator managing TLSF memory pools and dedicated allocations.
 public VulkanAllocator = newtype struct {
     ;;; Owning Vulkan logical device handle.
@@ -519,18 +501,24 @@ public VulkanAllocator = newtype struct {
         /host/Interop
     ].
         i = local USize 0
+
         while i < self.blocks.len ().
             bp = self.blocks.getPtr i catch unreachable
+
             when bp.alive.
                 when bp.mapped_base != null.
                     Vk/vkUnmapMemory self.device bp.memory
                     bp.mapped_base <- null
+
                 when bp.memory != null.
                     Vk/vkFreeMemory self.device bp.memory null
                     bp.memory <- null
+
                 bp.tlsf.deinit ()
                 bp.alive <- false
+
             i <- i + 1
+
         self.blocks.deinit ()
         self.reserved_bytes <- 0
         self.used_bytes <- 0
@@ -551,162 +539,51 @@ public VulkanAllocator = newtype struct {
         want_host = /bits/hasFlag required_flags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
 
         i = local U32 0
+
         while i < self.mem_props.memoryTypeCount, i < 32.
             when type_bits band (U32 1 bshl i) != 0.
                 mt = (@self.mem_props.memoryTypes)[USize i]
+
                 when /bits/hasAllFlags mt.propertyFlags required_flags.
                     score = local I32 0
+
                     ;; Prefer matching preferred flags.
                     when preferred_flags != 0, /bits/hasAllFlags mt.propertyFlags preferred_flags.
                         score <- score + 4
+
                     ;; For device-only requests, prefer pure DEVICE_LOCAL without HOST_VISIBLE overhead.
                     when
                         not want_host
                         /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
                     .
                         score <- score + 2
+
                     when
                         not want_host
                         not /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                     .
                         score <- score + 1
+
                     ;; For host-visible requests, prefer HOST_COHERENT.
                     when
                         want_host
                         /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
                     .
                         score <- score + 2
+
                     hsz = if mt.heapIndex < self.mem_props.memoryHeapCount.
                         (@self.mem_props.memoryHeaps)[USize mt.heapIndex].size
                     else
                         U64 0
+
                     when best_idx == null or score > best_score or (score == best_score and hsz > best_heap_sz).
                         best_idx <- i
                         best_score <- score
                         best_heap_sz <- hsz
+
             i <- i + 1
 
         best_idx orelse /ctrl/fail 'NoSuitableMemoryType "no Vulkan memory type satisfies required flags"
-
-    private blockSizeForType = fun self: ptr $R Self, mem_type_idx: U32 -> U64 with [/mem/Read R].
-        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
-        is_host = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-        base_sz = if is_host. self.host_block_size else self.device_block_size
-        heap_sz = if mt.heapIndex < self.mem_props.memoryHeapCount.
-            (@self.mem_props.memoryHeaps)[USize mt.heapIndex].size
-        else
-            base_sz
-        ;; Clamp block size to at most 1/8th of the backing heap (minimum 1 MiB) so small BAR heaps never exhaust in one block.
-        eighth = heap_sz / 8
-        capped = if eighth >= 1_048_576 and eighth < base_sz. eighth else base_sz
-        /bits/alignUp capped tlsf_min_block_size
-
-    private vkAllocRaw = fun
-        self: ptr $R Self
-        size: U64
-        mem_type_idx: U32
-        bda: Bool
-    -> Vk/VkDeviceMemory with [/mem/Read R, /host/Interop, /ctrl/Err].
-        flags_info = local Vk/VkMemoryAllocateFlagsInfo{
-            .sType = Vk/VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO
-            .pNext = null
-            .flags = Vk/VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
-            .deviceMask = 0
-        }
-        ai = local Vk/VkMemoryAllocateInfo{
-            .sType = Vk/VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
-            .pNext = if bda. ~/util/asCOpaque @flags_info else null
-            .allocationSize = size
-            .memoryTypeIndex = mem_type_idx
-        }
-        mem = local Vk/VkDeviceMemory null
-        rc = Vk/vkAllocateMemory self.device (~/util/asCPtr @ai) null (~/util/asCPtr @mem)
-        ~/gpu/util/checkVk rc "vkAllocateMemory failed"
-        mem
-
-    private allocateDedicated = fun
-        self: ptr $R Self
-        size: U64
-        mem_type_idx: U32
-        bda: Bool
-    -> Allocation with [/mem/ReadWrite R, /host/Interop, /ctrl/Err].
-        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
-        host_vis = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-        alloc_sz = if host_vis. /bits/alignUp size self.non_coherent_atom_size else size
-        mem = self.vkAllocRaw alloc_sz mem_type_idx bda
-        unwind defer Vk/vkFreeMemory self.device mem null
-
-        mapped = local (opt ptr 'C Opaque) null
-        when host_vis.
-            rc_m = Vk/vkMapMemory self.device mem 0 alloc_sz 0 (~/util/asCPtr @mapped)
-            ~/gpu/util/checkVk rc_m "vkMapMemory failed for dedicated allocation"
-
-        self.dedicated_count <- self.dedicated_count + 1
-        self.dedicated_bytes <- self.dedicated_bytes + alloc_sz
-        self.live_allocations <- self.live_allocations + 1
-        self.reserved_bytes <- self.reserved_bytes + alloc_sz
-        self.used_bytes <- self.used_bytes + alloc_sz
-        when self.used_bytes > self.peak_used_bytes.
-            self.peak_used_bytes <- self.used_bytes
-
-        Allocation{
-            .memory = mem
-            .offset = 0
-            .size = alloc_sz
-            .mapped_ptr = mapped
-            .memory_type_index = mem_type_idx
-            .block_index = 0
-            .node_index = 0
-            .is_dedicated = true
-        }
-
-    private createPoolBlock = fun
-        self: ptr $R Self
-        mem_type_idx: U32
-        kind: ResourceKind
-        bda: Bool
-        block_size: U64
-    -> U32 with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
-        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
-        host_vis = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-        mem = self.vkAllocRaw block_size mem_type_idx bda
-        unwind defer Vk/vkFreeMemory self.device mem null
-
-        mapped = local (opt ptr 'C Opaque) null
-        when host_vis.
-            rc_m = Vk/vkMapMemory self.device mem 0 block_size 0 (~/util/asCPtr @mapped)
-            ~/gpu/util/checkVk rc_m "vkMapMemory failed for pool block"
-        unwind defer when mapped != null. Vk/vkUnmapMemory self.device mem
-
-        tlsf = local TlsfAllocator.init block_size
-        unwind defer tlsf.deinit ()
-
-        blk = MemoryBlock{
-            .alive = true
-            .mem_type_index = mem_type_idx
-            .kind = kind
-            .bda = bda
-            .host_visible = host_vis
-            .memory = mem
-            .size = block_size
-            .mapped_base = mapped
-            .tlsf = tlsf
-        }
-
-        ;; Reuse a dead block slot if available.
-        i = local USize 0
-        while i < self.blocks.len ().
-            bp = self.blocks.getPtr i catch unreachable
-            unless bp.alive.
-                bp.* <- blk
-                self.reserved_bytes <- self.reserved_bytes + block_size
-                return /instr/castWrap U32 i
-            i <- i + 1
-
-        idx = /instr/castWrap U32 (self.blocks.len ())
-        self.blocks.append blk
-        self.reserved_bytes <- self.reserved_bytes + block_size
-        idx
 
     ;;; Allocate Vulkan device memory matching `reqs`, `required_flags`, `kind`, and `bda`.
     allocate = fun
@@ -733,8 +610,10 @@ public VulkanAllocator = newtype struct {
 
         ;; Try existing alive blocks matching `(mem_type_idx, kind, bda)`.
         i = local USize 0
+
         while i < self.blocks.len ().
             bp = self.blocks.getPtr i catch unreachable
+
             when
                 bp.alive
                 bp.mem_type_index == mem_type_idx
@@ -744,8 +623,10 @@ public VulkanAllocator = newtype struct {
             .
                 self.live_allocations <- self.live_allocations + 1
                 self.used_bytes <- self.used_bytes + sub.size
+
                 when self.used_bytes > self.peak_used_bytes.
                     self.peak_used_bytes <- self.used_bytes
+
                 return Allocation{
                     .memory = bp.memory
                     .offset = sub.offset
@@ -756,6 +637,7 @@ public VulkanAllocator = newtype struct {
                     .node_index = sub.node_idx
                     .is_dedicated = false
                 }
+
             i <- i + 1
 
         ;; No existing block had room; allocate a fresh pool block and sub-allocate from it.
@@ -764,8 +646,10 @@ public VulkanAllocator = newtype struct {
         sub = nbp.tlsf.alloc reqs.size eff_align orelse /ctrl/fail 'OutOfDeviceMemory "sub-allocation failed on fresh pool block"
         self.live_allocations <- self.live_allocations + 1
         self.used_bytes <- self.used_bytes + sub.size
+
         when self.used_bytes > self.peak_used_bytes.
             self.peak_used_bytes <- self.used_bytes
+
         Allocation{
             .memory = nbp.memory
             .offset = sub.offset
@@ -781,15 +665,18 @@ public VulkanAllocator = newtype struct {
     free = fun self: ptr $R Self, alloc: Allocation -> ()
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
             when alloc.memory == null. return
+
             when alloc.is_dedicated.
                 when alloc.mapped_ptr != null.
                     Vk/vkUnmapMemory self.device alloc.memory
+
                 Vk/vkFreeMemory self.device alloc.memory null
                 self.dedicated_count <- self.dedicated_count - 1
                 self.dedicated_bytes <- self.dedicated_bytes - alloc.size
                 self.live_allocations <- self.live_allocations - 1
                 self.reserved_bytes <- self.reserved_bytes - alloc.size
                 self.used_bytes <- self.used_bytes - alloc.size
+
                 return
 
             /ctrl/assert 'InvalidArgument (USize alloc.block_index < self.blocks.len ()). "Allocation block_index out of range"
@@ -806,9 +693,11 @@ public VulkanAllocator = newtype struct {
                 key_bda = bp.bda
                 other_empty = local false
                 j = local USize 0
+
                 while j < self.blocks.len ().
                     when j != USize alloc.block_index.
                         ob = self.blocks.getPtr j catch unreachable
+
                         when
                             ob.alive
                             ob.mem_type_index == key_mt
@@ -817,11 +706,14 @@ public VulkanAllocator = newtype struct {
                             ob.tlsf.isEmpty ()
                         .
                             other_empty <- true
+
                     j <- j + 1
+
                 when other_empty.
                     when bp.mapped_base != null.
                         Vk/vkUnmapMemory self.device bp.memory
                         bp.mapped_base <- null
+
                     Vk/vkFreeMemory self.device bp.memory null
                     self.reserved_bytes <- self.reserved_bytes - bp.size
                     bp.memory <- null
@@ -850,6 +742,7 @@ public VulkanAllocator = newtype struct {
         Vk/vkGetBufferMemoryRequirements self.device vk_buf (~/util/asCPtr @reqs)
 
         needs_bda = /bits/hasFlag bci.usage Vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+
         pref : Vk/VkMemoryPropertyFlags = if /bits/hasFlag mem_flags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.
             Vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         else
@@ -868,6 +761,7 @@ public VulkanAllocator = newtype struct {
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
             when vk_buf != null.
                 Vk/vkDestroyBuffer self.device vk_buf null
+
             self.free alloc
 
     ;;; Create a `VkImage`, allocate and bind its memory, and return both handles.
@@ -892,6 +786,7 @@ public VulkanAllocator = newtype struct {
         Vk/vkGetImageMemoryRequirements self.device vk_img (~/util/asCPtr @reqs)
 
         kind : ResourceKind = if ici.tiling == Vk/VK_IMAGE_TILING_LINEAR. .linear else .optimal
+
         pref : Vk/VkMemoryPropertyFlags = if /bits/hasFlag mem_flags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT.
             Vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         else
@@ -910,6 +805,7 @@ public VulkanAllocator = newtype struct {
         with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
             when vk_img != null.
                 Vk/vkDestroyImage self.device vk_img null
+
             self.free alloc
 
     ;;; Convert an internal `Allocation` into a public `AllocationInfo` snapshot.
@@ -927,10 +823,13 @@ public VulkanAllocator = newtype struct {
     stats = fun self: ptr $R Self -> AllocatorStats with [/mem/Read R, /mem/Read 'C].
         alive_blocks = local U32 0
         i = local USize 0
+
         while i < self.blocks.len ().
             when (self.blocks.getPtr i catch unreachable).alive.
                 alive_blocks <- alive_blocks + 1
+
             i <- i + 1
+
         AllocatorStats{
             .block_count = alive_blocks
             .dedicated_count = self.dedicated_count
@@ -939,3 +838,206 @@ public VulkanAllocator = newtype struct {
             .used_bytes = self.used_bytes
             .peak_used_bytes = self.peak_used_bytes
         }
+
+    private blockSizeForType = fun self: ptr $R Self, mem_type_idx: U32 -> U64 with [/mem/Read R].
+        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
+        is_host = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+
+        base_sz = if is_host. self.host_block_size else self.device_block_size
+
+        heap_sz = if mt.heapIndex < self.mem_props.memoryHeapCount.
+            (@self.mem_props.memoryHeaps)[USize mt.heapIndex].size
+        else
+            base_sz
+
+        ;; Clamp block size to at most 1/8th of the backing heap (minimum 1 MiB) so small BAR heaps never exhaust in one block.
+        eighth = heap_sz / 8
+
+        capped = if eighth >= 1_048_576 and eighth < base_sz. eighth else base_sz
+
+        /bits/alignUp capped tlsf_min_block_size
+
+    private vkAllocRaw = fun
+        self: ptr $R Self
+        size: U64
+        mem_type_idx: U32
+        bda: Bool
+    -> Vk/VkDeviceMemory with [/mem/Read R, /host/Interop, /ctrl/Err].
+        flags_info = local Vk/VkMemoryAllocateFlagsInfo{
+            .sType = Vk/VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO
+            .pNext = null
+            .flags = Vk/VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
+            .deviceMask = 0
+        }
+
+        ai = local Vk/VkMemoryAllocateInfo{
+            .sType = Vk/VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO
+            .pNext = if bda. ~/util/asCOpaque @flags_info else null
+            .allocationSize = size
+            .memoryTypeIndex = mem_type_idx
+        }
+
+        mem = local Vk/VkDeviceMemory null
+        rc = Vk/vkAllocateMemory self.device (~/util/asCPtr @ai) null (~/util/asCPtr @mem)
+        ~/gpu/util/checkVk rc "vkAllocateMemory failed"
+        mem
+
+    private allocateDedicated = fun
+        self: ptr $R Self
+        size: U64
+        mem_type_idx: U32
+        bda: Bool
+    -> Allocation with [/mem/ReadWrite R, /host/Interop, /ctrl/Err].
+        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
+        host_vis = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+
+        alloc_sz = if host_vis. /bits/alignUp size self.non_coherent_atom_size else size
+
+        mem = self.vkAllocRaw alloc_sz mem_type_idx bda
+        unwind defer Vk/vkFreeMemory self.device mem null
+
+        mapped = local (opt ptr 'C Opaque) null
+
+        when host_vis.
+            rc_m = Vk/vkMapMemory self.device mem 0 alloc_sz 0 (~/util/asCPtr @mapped)
+            ~/gpu/util/checkVk rc_m "vkMapMemory failed for dedicated allocation"
+
+        self.dedicated_count <- self.dedicated_count + 1
+        self.dedicated_bytes <- self.dedicated_bytes + alloc_sz
+        self.live_allocations <- self.live_allocations + 1
+        self.reserved_bytes <- self.reserved_bytes + alloc_sz
+        self.used_bytes <- self.used_bytes + alloc_sz
+
+        when self.used_bytes > self.peak_used_bytes.
+            self.peak_used_bytes <- self.used_bytes
+
+        Allocation{
+            .memory = mem
+            .offset = 0
+            .size = alloc_sz
+            .mapped_ptr = mapped
+            .memory_type_index = mem_type_idx
+            .block_index = 0
+            .node_index = 0
+            .is_dedicated = true
+        }
+
+    private createPoolBlock = fun
+        self: ptr $R Self
+        mem_type_idx: U32
+        kind: ResourceKind
+        bda: Bool
+        block_size: U64
+    -> U32 with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
+        mt = (@self.mem_props.memoryTypes)[USize mem_type_idx]
+        host_vis = /bits/hasFlag mt.propertyFlags Vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+        mem = self.vkAllocRaw block_size mem_type_idx bda
+        unwind defer Vk/vkFreeMemory self.device mem null
+
+        mapped = local (opt ptr 'C Opaque) null
+
+        when host_vis.
+            rc_m = Vk/vkMapMemory self.device mem 0 block_size 0 (~/util/asCPtr @mapped)
+            ~/gpu/util/checkVk rc_m "vkMapMemory failed for pool block"
+        unwind defer when mapped != null. Vk/vkUnmapMemory self.device mem
+
+        tlsf = local TlsfAllocator.init block_size
+        unwind defer tlsf.deinit ()
+
+        blk = MemoryBlock{
+            .alive = true
+            .mem_type_index = mem_type_idx
+            .kind = kind
+            .bda = bda
+            .host_visible = host_vis
+            .memory = mem
+            .size = block_size
+            .mapped_base = mapped
+            .tlsf = tlsf
+        }
+
+        ;; Reuse a dead block slot if available.
+        i = local USize 0
+
+        while i < self.blocks.len ().
+            bp = self.blocks.getPtr i catch unreachable
+
+            unless bp.alive.
+                bp.* <- blk
+                self.reserved_bytes <- self.reserved_bytes + block_size
+
+                return /instr/castWrap U32 i
+
+            i <- i + 1
+
+        idx = /instr/castWrap U32 (self.blocks.len ())
+        self.blocks.append blk
+        self.reserved_bytes <- self.reserved_bytes + block_size
+        idx
+
+private fl_shift_min : U32 = 8
+private sl_log2 : U32 = 4
+private sl_count : U32 = 16
+private fl_count : U32 = 24
+private invalid_node : U32 = 0xffff_ffff
+
+private TlsfNode = struct {
+    .offset: U64 = 0
+    .size: U64 = 0
+    .prev_phys: U32 = invalid_node
+    .next_phys: U32 = invalid_node
+    .prev_free: U32 = invalid_node
+    .next_free: U32 = invalid_node
+    .is_free: Bool = false
+    .in_use: Bool = false
+}
+
+private BinCoords = struct {
+    .fl: U32
+    .sl: U32
+}
+
+private mappingInsert = fun size: U64 -> BinCoords.
+    s = if size < tlsf_min_block_size. tlsf_min_block_size else size
+
+    msb : U32 = 63 - /instr/castWrap U32 (/bits/clz s)
+    fl = msb - fl_shift_min
+
+    when fl >= fl_count.
+        return BinCoords{ .fl = fl_count - 1, .sl = sl_count - 1 }
+
+    sl = /instr/castWrap U32 ((s bshr U64 (msb - sl_log2)) band U64 (sl_count - 1))
+    BinCoords{ .fl = fl, .sl = sl }
+
+private mappingSearch = fun size: U64 -> BinCoords.
+    s = if size < tlsf_min_block_size. tlsf_min_block_size else size
+
+    msb : U32 = 63 - /instr/castWrap U32 (/bits/clz s)
+    step : U64 = U64 1 bshl U64 (msb - sl_log2)
+    rounded = s + (step - 1)
+    mappingInsert rounded
+
+private binIndex = fun fl: U32, sl: U32 -> USize.
+    USize fl * USize sl_count + USize sl
+
+private MemoryBlock = struct {
+    .alive: Bool = false
+    .mem_type_index: U32 = 0
+    .kind: ResourceKind = .linear
+    .bda: Bool = false
+    .host_visible: Bool = false
+    .memory: Vk/VkDeviceMemory = null
+    .size: U64 = 0
+    .mapped_base: opt ptr 'C Opaque = null
+    .tlsf: TlsfAllocator = TlsfAllocator{}
+}
+
+private offsetOpaquePtr = fun base: opt ptr 'C Opaque, byte_offset: U64 -> opt ptr 'C Opaque.
+    match base.
+        null => null
+
+        val p => /unsafe/eraseAction. do
+            raw_buf : ptr 'C buffer U8 = /refl/bitCast p
+            /refl/bitCast (opt ptr 'C Opaque) (@raw_buf[/instr/castWrap USize byte_offset])
+
+Vk = ~/ffi/vk

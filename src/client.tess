@@ -2,8 +2,6 @@
 ;;; Vulkan Instance, Device, Gpu, primary Window/SwapChain, and per-frame CommandBuffers in strict
 ;;; dependency order.
 
-KW = /grout/window
-
 public Client = newtype struct {
     .inst: opt ptr 'C ~/gpu/inst/Instance = null
     .device: opt ptr 'C ~/gpu/device/Device = null
@@ -24,6 +22,7 @@ public Client = newtype struct {
         unwind defer self_loc.deinit ()
 
         req_plat : KW/WindowPlatform = if config.render_doc_compat. .x11 else .any
+
         self_loc.glfw <- KW/GlfwRuntime.initWithPlatform req_plat
 
         /ctrl/assert 'VulkanUnsupported ((@self_loc.glfw).vulkanSupported ()).
@@ -33,6 +32,7 @@ public Client = newtype struct {
 
         inst_ptr = /mem/createZeroed 'C ~/gpu/inst/Instance
         self_loc.inst <- inst_ptr
+
         inst_ptr.* <- ~/gpu/inst/Instance.init
             config.validation
             config.application_name
@@ -63,6 +63,7 @@ public Client = newtype struct {
 
         self_loc
 
+    ;; tess-lint: allow(empty_catch) -- infallible Client teardown cannot unwind on GPU cleanup
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
         /mem/ReadWrite 'C
@@ -85,9 +86,11 @@ public Client = newtype struct {
 
         when self.main_window is val mw.
             mw.swap_chain.deinit ()
+
             match self.inst.
                 null => mw.deinit ()
                 val ip => mw.destroyPreinit ip
+
             /mem/destroy mw
             self.main_window <- null
 
@@ -125,6 +128,7 @@ public Client = newtype struct {
         /ctrl/Err
     ].
         cmd_opt = if frame_id == 0. self.cmd0 else self.cmd1
+
         cmd = cmd_opt orelse /ctrl/fail 'InvalidState "Client command buffer uninitialized"
         cmd.reset ()
         cmd
@@ -132,7 +136,10 @@ public Client = newtype struct {
     validationErrors = fun self: ptr $R Self -> U32 with [/mem/Read R, /mem/Read 'C].
         when self.inst is val ip.
             return ip.validationErrors ()
+
         0
 
     platform = fun self: ptr $R Self -> KW/WindowPlatform with [/mem/Read R].
         (@self.glfw).activePlatform ()
+
+KW = /grout/window

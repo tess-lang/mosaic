@@ -1,7 +1,5 @@
 ;;; Generational GPU buffer handle and pure-Tess `VulkanAllocator`-backed `BufferStore`.
 
-Alloc = ~/gpu/alloc
-
 ;;; Low-level untyped generational GPU buffer handle (used by `BufferStore` and `StagingBuffer`).
 public RawBuffer = newtype struct [/attr/bitpacked] {
     .storage_index: U32
@@ -48,8 +46,6 @@ public default_usage: ~/ffi/vk/VkBufferUsageFlags =
 public default_mem_flags: ~/ffi/vk/VkMemoryPropertyFlags =
     ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
 
-BufferPool = /mem/SlotMap 'C BufferEntry
-
 ;;; Generational pool managing GPU buffers backed by `VulkanAllocator`.
 public BufferStore = newtype struct {
     .device: ~/ffi/vk/VkDevice = null
@@ -64,6 +60,7 @@ public BufferStore = newtype struct {
             .../refl/defaults
         }
 
+    ;; tess-lint: allow(empty_catch) -- infallible BufferPool teardown cannot unwind on GPU destroy
     ;;; Destroy all remaining live buffers and release the slot pool.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
@@ -74,11 +71,15 @@ public BufferStore = newtype struct {
         when self.allocator is val alloc.
             slots = self.pool.slots.slice ()
             i = local USize 0
+
             while i < slots.len.
                 slot = slots[i]
+
                 when slot.alive.
                     alloc.destroyBuffer slot.value.state.handle slot.value.state.allocation catch ()
+
                 i <- i + 1
+
         self.pool.deinit ()
         self.allocator <- null
 
@@ -116,11 +117,13 @@ public BufferStore = newtype struct {
 
         h = self.pool.commitSlot storage_index {
             .size = size
+
             .state = {
                 .handle = res.buffer
                 .allocation = res.alloc
             }
         }
+
         RawBuffer{
             .storage_index = h.storage_index
             .generation = h.generation
@@ -182,11 +185,13 @@ public BufferStore = newtype struct {
         /ctrl/Err
     ].
         h = self.getHandle buf
+
         info = local ~/ffi/vk/VkBufferDeviceAddressInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO
             .pNext = null
             .buffer = h
         }
+
         ~/ffi/vk/vkGetBufferDeviceAddress self.device (~/util/asCPtr @info)
 
     ;;; Destroy `buf` and return its memory to `VulkanAllocator`.
@@ -200,3 +205,7 @@ public BufferStore = newtype struct {
         alloc = self.allocator orelse /ctrl/fail 'InvalidState "BufferStore missing VulkanAllocator"
         entry = self.pool.remove buf.storage_index buf.generation
         alloc.destroyBuffer entry.state.handle entry.state.allocation
+
+BufferPool = /mem/SlotMap 'C BufferEntry
+
+Alloc = ~/gpu/alloc

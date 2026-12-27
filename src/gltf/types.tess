@@ -3,25 +3,30 @@
 ;;; Contains zero FFI imports so inline `.spirv64` shaders can import it directly alongside host code.
 ;;; Every struct uses natural scalar alignment compatible with Vulkan 1.3 scalarBlockLayout & BDA.
 
-ST = ~/gpu/shader_types
-
 ;;; Sentinel `skin_base` value indicating an unskinned draw call (`0xFFFF_FFFF`).
 public unskinned_sentinel : U32 = 0xFFFF_FFFF
 
 ;;; Material flag bit: material has a valid `base_color_tex`.
 public mat_flag_base_tex : U32 = 1 bshl 0
+
 ;;; Material flag bit: material has a valid `mr_tex` (G=roughness, B=metallic).
 public mat_flag_mr_tex : U32 = 1 bshl 1
+
 ;;; Material flag bit: material has a valid tangent-space `normal_tex`.
 public mat_flag_normal_tex : U32 = 1 bshl 2
+
 ;;; Material flag bit: material has a valid `emissive_tex`.
 public mat_flag_emissive_tex : U32 = 1 bshl 3
+
 ;;; Material flag bit: material has a valid `occlusion_tex` (R=AO).
 public mat_flag_occlusion_tex : U32 = 1 bshl 4
+
 ;;; Material flag bit: alpha cutout (`alpha_mode == .mask`).
 public mat_flag_alpha_mask : U32 = 1 bshl 5
+
 ;;; Material flag bit: `KHR_materials_unlit`.
 public mat_flag_unlit : U32 = 1 bshl 6
+
 ;;; Material flag bit: `double_sided`.
 public mat_flag_double_sided : U32 = 1 bshl 7
 
@@ -184,3 +189,5 @@ public GltfGpuStats = struct {
     ;;; 64-bit Vulkan Buffer Device Address of the skin influence buffer (`0` if unskinned).
     .skin_bda: U64 = 0
 }
+
+ST = ~/gpu/shader_types

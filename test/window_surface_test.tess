@@ -39,6 +39,7 @@ test window_two_phase_init_and_swapchain = fun -> () with [
 
             dev = local /mosaic/gpu/device/Device.init @inst (val win.surface)
             defer dev.deinit ()
+
             /ctrl/assert 'AssertionFailed (dev.present != null). "Device.init with surface should populate present context"
 
             gpu = local /mosaic/gpu/gpu/Gpu.init @dev
@@ -53,5 +54,6 @@ test window_two_phase_init_and_swapchain = fun -> () with [
             /ctrl/assert 'AssertionFailed (win.swap_chain.extent[0] > 0 and win.swap_chain.extent[1] > 0). "SwapChain extent should be non-zero"
 
             gpu.waitDeviceIdle ()
+
             /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
                 "Vulkan validation layer reported errors during Window/SwapChain lifecycle"

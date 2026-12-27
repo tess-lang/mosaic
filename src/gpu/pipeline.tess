@@ -21,54 +21,6 @@ public ReloadStatus = enum {
     .failed
 }
 
-defaultStencilOp = fun -> ~/ffi/vk/VkStencilOpState.
-    keep: ~/ffi/vk/VkStencilOp = ~/ffi/vk/VK_STENCIL_OP_KEEP
-    ~/ffi/vk/VkStencilOpState{
-        .failOp = keep
-        .passOp = keep
-        .depthFailOp = keep
-        .compareOp = ~/ffi/vk/VK_COMPARE_OP_NEVER
-        .compareMask = 0
-        .writeMask = 0
-        .reference = 0
-    }
-
-depthStencilState2D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
-    st = defaultStencilOp ()
-    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
-        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
-        .pNext = null
-        .flags = 0
-        .depthTestEnable = ~/ffi/vk/VK_FALSE
-        .depthWriteEnable = ~/ffi/vk/VK_FALSE
-        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_ALWAYS
-        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
-        .stencilTestEnable = ~/ffi/vk/VK_FALSE
-        .front = st
-        .back = st
-        .minDepthBounds = 0.0
-        .maxDepthBounds = 1.0
-    }
-
-depthStencilState3D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
-    st = defaultStencilOp ()
-    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
-        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
-        .pNext = null
-        .flags = 0
-        .depthTestEnable = ~/ffi/vk/VK_TRUE
-        .depthWriteEnable = ~/ffi/vk/VK_TRUE
-        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_LESS
-        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
-        .stencilTestEnable = ~/ffi/vk/VK_FALSE
-        .front = st
-        .back = st
-        .minDepthBounds = 0.0
-        .maxDepthBounds = 1.0
-    }
-
-PushConstantList = /mem/ArrayList 'C ~/ffi/vk/VkPushConstantRange
-
 ;;; Low-level untyped Vulkan graphics pipeline (used internally by `Pipeline PC` and `CommandBuffer`).
 public RawPipeline = newtype struct {
     .kind: PipelineKind = .p2d
@@ -107,6 +59,7 @@ public RawPipeline = newtype struct {
 
         pc_list = local PushConstantList.empty
         layout = local ~/ffi/vk/VkPipelineLayout null
+
         unwind defer do
             when layout != null. ~/ffi/vk/vkDestroyPipelineLayout dev layout null
             pc_list.deinit ()
@@ -115,6 +68,7 @@ public RawPipeline = newtype struct {
         pc_sl = pc_list.slice ()
 
         dl = local gpu.descriptor_layout
+
         plci = local ~/ffi/vk/VkPipelineLayoutCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
             .pNext = null
@@ -129,9 +83,11 @@ public RawPipeline = newtype struct {
         ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout failed"
 
         color_fmt = local format
+
         depth_fmt: ~/ffi/vk/VkFormat = match dimensions.
             .d2d => ~/ffi/vk/VK_FORMAT_UNDEFINED
             .d3d | .d3d_double_sided => ~/ffi/vk/VK_FORMAT_D32_SFLOAT
+
         rendering_ci = local ~/ffi/vk/VkPipelineRenderingCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
             .pNext = null
@@ -164,6 +120,7 @@ public RawPipeline = newtype struct {
             U32 ~/ffi/vk/VK_DYNAMIC_STATE_VIEWPORT
             U32 ~/ffi/vk/VK_DYNAMIC_STATE_SCISSOR
         ]
+
         dyn_state_ci = local ~/ffi/vk/VkPipelineDynamicStateCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO
             .pNext = null
@@ -237,6 +194,7 @@ public RawPipeline = newtype struct {
                 .pName = vertex_entry
                 .pSpecializationInfo = null
             }
+
             ~/ffi/vk/VkPipelineShaderStageCreateInfo{
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
                 .pNext = null
@@ -271,6 +229,7 @@ public RawPipeline = newtype struct {
         }
 
         pipe = local ~/ffi/vk/VkPipeline null
+
         rc_gp = ~/ffi/vk/vkCreateGraphicsPipelines
             dev
             null
@@ -278,6 +237,7 @@ public RawPipeline = newtype struct {
             (~/util/asCPtr @gpci)
             null
             (~/util/asCPtr @pipe)
+
         ~/gpu/util/checkVk rc_gp "vkCreateGraphicsPipelines failed"
 
         Self{
@@ -325,6 +285,7 @@ public RawPipeline = newtype struct {
 
         pc_list = local PushConstantList.empty
         layout = local ~/ffi/vk/VkPipelineLayout null
+
         unwind defer do
             when layout != null. ~/ffi/vk/vkDestroyPipelineLayout dev layout null
             pc_list.deinit ()
@@ -333,6 +294,7 @@ public RawPipeline = newtype struct {
         pc_sl = pc_list.slice ()
 
         dl = local gpu.descriptor_layout
+
         plci = local ~/ffi/vk/VkPipelineLayoutCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO
             .pNext = null
@@ -342,6 +304,7 @@ public RawPipeline = newtype struct {
             .pushConstantRangeCount = /instr/castWrap U32 pc_sl.len
             .pPushConstantRanges = if pc_sl.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPushConstantRange) pc_sl.ptr else null
         }
+
         rc_pl = ~/ffi/vk/vkCreatePipelineLayout dev (~/util/asCPtr @plci) null (~/util/asCPtr @layout)
         ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout (compute) failed"
 
@@ -349,6 +312,7 @@ public RawPipeline = newtype struct {
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO
             .pNext = null
             .flags = 0
+
             .stage = ~/ffi/vk/VkPipelineShaderStageCreateInfo{
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO
                 .pNext = null
@@ -358,10 +322,12 @@ public RawPipeline = newtype struct {
                 .pName = compute_entry
                 .pSpecializationInfo = null
             }
+
             .layout = layout
             .basePipelineHandle = null
             .basePipelineIndex = -1
         }
+
         pipe = local ~/ffi/vk/VkPipeline null
         rc_cp = ~/ffi/vk/vkCreateComputePipelines dev null 1 (~/util/asCPtr @cpci) null (~/util/asCPtr @pipe)
         ~/gpu/util/checkVk rc_cp "vkCreateComputePipelines failed"
@@ -381,13 +347,16 @@ public RawPipeline = newtype struct {
         /host/Interop
     ].
         dev = gpu.deviceHandle ()
+
         when dev != null.
             when self.handle != null.
                 ~/ffi/vk/vkDestroyPipeline dev self.handle null
                 self.handle <- null
+
             when self.layout != null.
                 ~/ffi/vk/vkDestroyPipelineLayout dev self.layout null
                 self.layout <- null
+
         self.push_constants.deinit ()
 
     getPushConstantRange = fun self: ptr $R Self, idx: U32 -> ~/ffi/vk/VkPushConstantRange with [
@@ -423,6 +392,7 @@ public Pipeline = fun PC: Type -> Type.
             pc_align = /instr/castWrap U32 (USize (/refl/alignOf PC))
             pc_hash = /refl/layoutHash PC
             mf = @program.manifest
+
             /ctrl/assert 'ShaderManifestMismatch (mf.has_vertex and mf.has_fragment).
                 "graphics pipeline requires both vertex and fragment stages in .tess-spv.json"
 
@@ -433,8 +403,10 @@ public Pipeline = fun PC: Type -> Type.
             if pc_size == 0.
                 /ctrl/assert 'ShaderManifestMismatch (not mf.has_push_constant or mf.push_constant_size == 0).
                     "shader manifest expects push constants but Pipeline PC is zero-sized"
+
                 empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
                 empty_sl = (@empty_arr)[0 ..< 0]
+
                 raw = RawPipeline.graphicsWithEntries
                     gpu
                     program.module
@@ -445,6 +417,7 @@ public Pipeline = fun PC: Type -> Type.
                     vk_fmt
                     samples
                     empty_sl
+
                 Self{ .raw = raw }
             else do
                 /ctrl/assert 'ShaderManifestMismatch mf.has_push_constant.
@@ -494,6 +467,7 @@ public Pipeline = fun PC: Type -> Type.
         ].
             prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
             defer prog.deinit gpu
+
             fromProgram gpu @prog dimensions format samples
 
         ;;; Build a typed graphics pipeline from separate vertex/fragment modules with explicit stage flags.
@@ -508,6 +482,7 @@ public Pipeline = fun PC: Type -> Type.
         -> Self with [/mem/Read RG, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
             pc_size = /instr/castWrap U32 (/refl/sizeOf PC)
             vk_fmt = ~/gpu/types/formatToVk format
+
             if pc_size == 0.
                 empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
                 empty_sl = (@empty_arr)[0 ..< 0]
@@ -569,7 +544,9 @@ public HotPipeline = fun PC: Type -> Type.
         ].
             prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
             unwind defer prog.deinit gpu
+
             pipe = (Pipeline PC).fromProgram gpu @prog dimensions format samples
+
             Self{
                 .program = prog
                 .active = pipe
@@ -608,6 +585,7 @@ public HotPipeline = fun PC: Type -> Type.
             unwind defer prog.deinit gpu
 
             pipe = (Pipeline PC).fromProgram gpu @prog dimensions format samples
+
             Self{
                 .program = prog
                 .active = pipe
@@ -652,6 +630,7 @@ public HotPipeline = fun PC: Type -> Type.
         ].
             when blob.spv_hash != 0, blob.spv_hash == self.program.manifest.spv_hash.
                 return .unchanged
+
             do
                 new_prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
                 unwind defer new_prog.deinit gpu
@@ -691,6 +670,7 @@ public HotPipeline = fun PC: Type -> Type.
                     new_prog.manifest.spv_hash == self.program.manifest.spv_hash
                 .
                     new_prog.deinit gpu
+
                     return .unchanged
                 new_pipe = local (Pipeline PC).fromProgram gpu @new_prog self.dimensions self.format self.samples
                 unwind defer new_pipe.deinit gpu
@@ -720,6 +700,7 @@ public HotPipeline = fun PC: Type -> Type.
         ].
             when entry.spv_hash != 0, entry.spv_hash == self.program.manifest.spv_hash.
                 return .unchanged
+
             self.swapFromBytes gpu entry.spv_bytes entry.manifest_json
 
         ;;; Poll `.spv` and `.tess-spv.json` mtimes at `check_interval`; rebuild and swap on change.
@@ -737,9 +718,12 @@ public HotPipeline = fun PC: Type -> Type.
             /host/Interop
         ].
             unless self.is_disk_watched. return .unchanged
+
             elapsed = /time/elapsed self.last_check
+
             when elapsed.asNs () < self.check_interval.asNs ().
                 return .unchanged
+
             self.last_check <- /time/now ()
 
             do
@@ -771,3 +755,54 @@ public HotPipeline = fun PC: Type -> Type.
             where
                 /ctrl/Err => fun _: /ctrl/Error -> ReloadStatus.
                     .failed
+
+defaultStencilOp = fun -> ~/ffi/vk/VkStencilOpState.
+    keep: ~/ffi/vk/VkStencilOp = ~/ffi/vk/VK_STENCIL_OP_KEEP
+
+    ~/ffi/vk/VkStencilOpState{
+        .failOp = keep
+        .passOp = keep
+        .depthFailOp = keep
+        .compareOp = ~/ffi/vk/VK_COMPARE_OP_NEVER
+        .compareMask = 0
+        .writeMask = 0
+        .reference = 0
+    }
+
+depthStencilState2D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+    st = defaultStencilOp ()
+
+    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
+        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        .pNext = null
+        .flags = 0
+        .depthTestEnable = ~/ffi/vk/VK_FALSE
+        .depthWriteEnable = ~/ffi/vk/VK_FALSE
+        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_ALWAYS
+        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
+        .stencilTestEnable = ~/ffi/vk/VK_FALSE
+        .front = st
+        .back = st
+        .minDepthBounds = 0.0
+        .maxDepthBounds = 1.0
+    }
+
+depthStencilState3D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
+    st = defaultStencilOp ()
+
+    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
+        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+        .pNext = null
+        .flags = 0
+        .depthTestEnable = ~/ffi/vk/VK_TRUE
+        .depthWriteEnable = ~/ffi/vk/VK_TRUE
+        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_LESS
+        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
+        .stencilTestEnable = ~/ffi/vk/VK_FALSE
+        .front = st
+        .back = st
+        .minDepthBounds = 0.0
+        .maxDepthBounds = 1.0
+    }
+
+PushConstantList = /mem/ArrayList 'C ~/ffi/vk/VkPushConstantRange

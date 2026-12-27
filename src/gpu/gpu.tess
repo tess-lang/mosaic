@@ -11,6 +11,7 @@ public ShaderModule = newtype struct {
         bytecode: ptr $R slice U32
     -> Self with [/mem/Read R, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidShader (bytecode.len > 0). "empty SPIR-V bytecode"
+
         smci = local ~/ffi/vk/VkShaderModuleCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
             .pNext = null
@@ -18,6 +19,7 @@ public ShaderModule = newtype struct {
             .codeSize = bytecode.len * 4
             .pCode = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C U32) bytecode.ptr
         }
+
         h = local ~/ffi/vk/VkShaderModule null
         rc = ~/ffi/vk/vkCreateShaderModule dev (~/util/asCPtr @smci) null (~/util/asCPtr @h)
         ~/gpu/util/checkVk rc "vkCreateShaderModule failed"
@@ -31,6 +33,7 @@ public ShaderModule = newtype struct {
     -> Self with [/mem/Read R, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidShader (bytes.len >= 20 and bytes.len % 4 == 0).
             "SPIR-V byte length must be >= 20 and multiple of 4"
+
         smci = local ~/ffi/vk/VkShaderModuleCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO
             .pNext = null
@@ -38,6 +41,7 @@ public ShaderModule = newtype struct {
             .codeSize = bytes.len
             .pCode = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C U32) bytes.ptr
         }
+
         h = local ~/ffi/vk/VkShaderModule null
         rc = ~/ffi/vk/vkCreateShaderModule dev (~/util/asCPtr @smci) null (~/util/asCPtr @h)
         ~/gpu/util/checkVk rc "vkCreateShaderModule failed"
@@ -68,6 +72,7 @@ public Gpu = newtype struct {
         device: ptr $RD ~/gpu/device/Device
     -> Self with [/mem/Read RD, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
         idx_p = device.indexing_props
+
         max_samplers = /math/min
             ~/gpu/sampler/max_capacity
             (/math/min
@@ -81,6 +86,7 @@ public Gpu = newtype struct {
                 idx_p.maxDescriptorSetUpdateAfterBindSampledImages))
 
         global_limit = idx_p.maxUpdateAfterBindDescriptorsInAllPools
+
         while max_samplers + max_images > global_limit, max_images > 1.
             max_images <- max_images / 2
 
@@ -89,6 +95,7 @@ public Gpu = newtype struct {
                 .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE
                 .descriptorCount = max_images
             }
+
             ~/ffi/vk/VkDescriptorPoolSize{
                 .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
                 .descriptorCount = max_samplers
@@ -107,6 +114,7 @@ public Gpu = newtype struct {
         desc_pool = local ~/ffi/vk/VkDescriptorPool null
         desc_layout = local ~/ffi/vk/VkDescriptorSetLayout null
         cmd_pool = local ~/ffi/vk/VkCommandPool null
+
         unwind defer do
             when cmd_pool != null. ~/ffi/vk/vkDestroyCommandPool device.handle cmd_pool null
             when desc_layout != null. ~/ffi/vk/vkDestroyDescriptorSetLayout device.handle desc_layout null
@@ -117,6 +125,7 @@ public Gpu = newtype struct {
 
         bind_flag: ~/ffi/vk/VkDescriptorBindingFlags = ~/ffi/vk/VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
             bor ~/ffi/vk/VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
+
         bind_flags = local [bind_flag, bind_flag]
 
         bfci = local ~/ffi/vk/VkDescriptorSetLayoutBindingFlagsCreateInfo{
@@ -137,6 +146,7 @@ public Gpu = newtype struct {
                 .stageFlags = bindless_stages
                 .pImmutableSamplers = null
             }
+
             ~/ffi/vk/VkDescriptorSetLayoutBinding{
                 .binding = 1
                 .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
@@ -182,6 +192,7 @@ public Gpu = newtype struct {
         _ = device.inst orelse /ctrl/fail 'InvalidState "device missing instance pointer"
 
         alloc_ptr = /mem/create 'C ~/gpu/alloc/VulkanAllocator
+
         alloc_ptr.* <- ~/gpu/alloc/VulkanAllocator.init
             device.handle
             device.mem_props
@@ -221,9 +232,11 @@ public Gpu = newtype struct {
             when self.command_pool != null.
                 ~/ffi/vk/vkDestroyCommandPool dev.handle self.command_pool null
                 self.command_pool <- null
+
             when self.descriptor_layout != null.
                 ~/ffi/vk/vkDestroyDescriptorSetLayout dev.handle self.descriptor_layout null
                 self.descriptor_layout <- null
+
             when self.descriptor_pool != null.
                 ~/ffi/vk/vkDestroyDescriptorPool dev.handle self.descriptor_pool null
                 self.descriptor_pool <- null
@@ -231,6 +244,7 @@ public Gpu = newtype struct {
     deviceHandle = fun self: ptr $R Self -> ~/ffi/vk/VkDevice with [/mem/Read R, /mem/Read 'C].
         when self.device is val dev.
             return dev.handle
+
         null
 
     ;;; Return live memory usage and block statistics from the pure-Tess `VulkanAllocator`.
@@ -240,6 +254,7 @@ public Gpu = newtype struct {
     ].
         when self.allocator is val alloc_ptr.
             return alloc_ptr.stats ()
+
         ~/gpu/alloc/AllocatorStats{}
 
     waitDeviceIdle = fun self: ptr $R Self -> () with [
@@ -262,6 +277,7 @@ public Gpu = newtype struct {
         /ctrl/assert 'InvalidArgument (count > 0). "typed buffer element count must be > 0"
         byte_len = /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize count)
         raw = self.buffers.create byte_len ~/gpu/buf/default_usage ~/gpu/buf/default_mem_flags
+
         (~/gpu/buf/Buffer T){
             .raw = raw
             .len = count
@@ -284,6 +300,7 @@ public Gpu = newtype struct {
         /ctrl/assert 'InvalidArgument (count > 0). "typed buffer element count must be > 0"
         byte_len = /instr/castWrap U32 (/refl/sizeOf T * /instr/castWrap USize count)
         raw = self.buffers.create byte_len (usage.toVk ()) (mem_flags.toVk ())
+
         (~/gpu/buf/Buffer T){
             .raw = raw
             .len = count
@@ -509,10 +526,13 @@ public RingBuffer = fun T: Type -> Type.
             mb = gpu.createRawBufferAdvanced (/instr/castWrap U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
             mapped = gpu.buffers.getMappedPtr mb
             bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) mapped
+
             when bptr == null.
                 gpu.destroyRawBuffer mb
                 /ctrl/fail 'MemoryMapFailed "ring buffer allocation was not persistently mapped"
+
             bda = gpu.rawBufferAddress mb
+
             Self{
                 .managed_buffer = mb
                 .base_ptr = bptr
@@ -573,10 +593,13 @@ public SliceRingBuffer = fun T: Type -> Type.
                 mb = gpu.createRawBufferAdvanced (/refl/convert U32 total_bytes) (usage.toVk ()) (mem_flags.toVk ())
                 mapped = gpu.buffers.getMappedPtr mb
                 bptr = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer T) mapped
+
                 when bptr == null.
                     gpu.destroyRawBuffer mb
                     /ctrl/fail 'MemoryMapFailed "SliceRingBuffer allocation was not persistently mapped"
+
                 bda = gpu.rawBufferAddress mb
+
                 Self{
                     .managed_buffer = mb
                     .base_ptr = bptr

@@ -20,6 +20,7 @@ SpriteAtlasAsset{
     .tile_size = 16
     .atlas_width = 128
     .atlas_height = 128
+
     .sprites = [
         tile "floor" 0 0
         tile "floor_alt" 1 0

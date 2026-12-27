@@ -1,10 +1,6 @@
 ;;; Dual-target compiler-lowered `Render` SDK effect (`effect [/attr/abi "mosaic.render"]`),
 ;;; portable 2D instanced quad command queue, and native `runRender` handler.
 
-Vec2 = /math/Vec2
-Vec4 = /math/Vec4
-Vec2u = /math/UVec2
-
 public Color = Vec4
 
 ;;; 64-byte target-invariant quad command shared across Wasm32 guests and native host.
@@ -131,3 +127,7 @@ public runRender = fun
         Render.atlasImage () => rq.atlas_image
         Render.whiteImage () => rq.white_image
         Render.defaultSampler () => rq.default_sampler
+
+Vec2 = /math/Vec2
+Vec4 = /math/Vec4
+Vec2u = /math/UVec2

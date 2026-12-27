@@ -13,6 +13,7 @@ public CanonFloat = newtype struct {
 
     fromF32 = fun f: F32 -> Self with [/ctrl/Err].
         /ctrl/assert 'InvalidFloat (not /math/isNan f). "CanonFloat cannot represent NaN"
+
         if f == 0.0. Self{ .bits = 0 }
         else Self{ .bits = /refl/bitCast f }
 

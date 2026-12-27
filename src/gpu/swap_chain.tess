@@ -26,11 +26,15 @@ public chooseSurfaceFormat = fun
     pref_fmt: ~/ffi/vk/VkFormat = ~/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB
     pref_cs: ~/ffi/vk/VkColorSpaceKHR = ~/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
     i = local USize 0
+
     while i < formats.len.
         f = formats[i]
+
         when f.format == pref_fmt, f.colorSpace == pref_cs.
             return f
+
         i <- i + 1
+
     formats[0]
 
 ;;; Pure present mode selection from a slice: prefers `MAILBOX_KHR`, then `IMMEDIATE_KHR`, fallback `FIFO_KHR`.
@@ -42,11 +46,15 @@ public choosePresentMode = fun
     immediate: ~/ffi/vk/VkPresentModeKHR = ~/ffi/vk/VK_PRESENT_MODE_IMMEDIATE_KHR
     has_immediate = local false
     i = local USize 0
+
     while i < modes.len.
         m = modes[i]
+
         when m == mailbox. return mailbox
         when m == immediate. has_immediate <- true
+
         i <- i + 1
+
     if has_immediate. immediate else fifo
 
 ;;; Pure composite alpha selection from surface capabilities bitmask.
@@ -135,6 +143,7 @@ public SwapChain = newtype struct {
 
         fmts = /mem/allocZeroed 'C ~/ffi/vk/VkSurfaceFormatKHR cnt
         defer /mem/free fmts
+
         rc1 = ~/ffi/vk/vkGetPhysicalDeviceSurfaceFormatsKHR dev.pdev pres.surface (~/util/asCPtr @cnt) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkSurfaceFormatKHR) fmts.ptr)
         ~/gpu/util/checkVk rc1 "vkGetPhysicalDeviceSurfaceFormatsKHR list failed"
         chooseSurfaceFormat fmts
@@ -153,10 +162,12 @@ public SwapChain = newtype struct {
         cnt = local U32 0
         rc0 = ~/ffi/vk/vkGetPhysicalDeviceSurfacePresentModesKHR dev.pdev pres.surface (~/util/asCPtr @cnt) null
         ~/gpu/util/checkVk rc0 "vkGetPhysicalDeviceSurfacePresentModesKHR count failed"
+
         when cnt == 0. return ~/ffi/vk/VK_PRESENT_MODE_FIFO_KHR
 
         modes = /mem/allocZeroed 'C ~/ffi/vk/VkPresentModeKHR cnt
         defer /mem/free modes
+
         rc1 = ~/ffi/vk/vkGetPhysicalDeviceSurfacePresentModesKHR dev.pdev pres.surface (~/util/asCPtr @cnt) (/unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPresentModeKHR) modes.ptr)
         ~/gpu/util/checkVk rc1 "vkGetPhysicalDeviceSurfacePresentModesKHR list failed"
         choosePresentMode modes
@@ -181,7 +192,9 @@ public SwapChain = newtype struct {
         /ctrl/assert 'InvalidSurfaceDimensions (actual[0] > 0 and actual[1] > 0). "swapchain surface has zero extent"
 
         has_cached = self.surface_format.format != 0
+
         sfmt = if has_cached. self.surface_format else self.findSurfaceFormat ()
+
         pmode: ~/ffi/vk/VkPresentModeKHR = if has_cached.
             self.present_mode
         else if self.vsync.
@@ -190,6 +203,7 @@ public SwapChain = newtype struct {
             self.findPresentMode ()
 
         img_cnt = local (if caps.minImageCount >= 3. caps.minImageCount else caps.minImageCount + 1)
+
         when caps.maxImageCount > 0, img_cnt > caps.maxImageCount.
             img_cnt <- caps.maxImageCount
 
@@ -197,6 +211,7 @@ public SwapChain = newtype struct {
         pf = pres.queue.family
         qfi = local [gf, pf]
         is_concurrent = gf != pf
+
         sharing: ~/ffi/vk/VkSharingMode = if is_concurrent.
             ~/ffi/vk/VK_SHARING_MODE_CONCURRENT
         else
@@ -256,6 +271,7 @@ public SwapChain = newtype struct {
         ~/gpu/util/checkVk rc_ic1 "vkGetSwapchainImagesKHR list failed"
 
         ident: ~/ffi/vk/VkComponentSwizzle = ~/ffi/vk/VK_COMPONENT_SWIZZLE_IDENTITY
+
         sema_ci = local ~/ffi/vk/VkSemaphoreCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO
             .pNext = null
@@ -263,6 +279,7 @@ public SwapChain = newtype struct {
         }
 
         i = local USize 0
+
         while i < sc_count_sz.
             vci = local ~/ffi/vk/VkImageViewCreateInfo{
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
@@ -272,6 +289,7 @@ public SwapChain = newtype struct {
                 .viewType = ~/ffi/vk/VK_IMAGE_VIEW_TYPE_2D
                 .format = sfmt.format
                 .components = { .r = ident, .g = ident, .b = ident, .a = ident }
+
                 .subresourceRange = {
                     .aspectMask = ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
                     .baseMipLevel = 0
@@ -280,6 +298,7 @@ public SwapChain = newtype struct {
                     .layerCount = 1
                 }
             }
+
             vw = local ~/ffi/vk/VkImageView null
             rc_v = ~/ffi/vk/vkCreateImageView dev.handle (~/util/asCPtr @vci) null (~/util/asCPtr @vw)
             ~/gpu/util/checkVk rc_v "vkCreateImageView (swapchain) failed"
@@ -299,23 +318,34 @@ public SwapChain = newtype struct {
     ].
         when self.swap_semaphores is val sb.
             i = local USize 0
+
             while i < sb.len.
                 s = sb[i]
+
                 when s != null. ~/ffi/vk/vkDestroySemaphore dev s null
+
                 i <- i + 1
+
             /mem/free sb
             self.swap_semaphores <- null
+
         when self.swap_views is val vb.
             i = local USize 0
+
             while i < vb.len.
                 v = vb[i]
+
                 when v != null. ~/ffi/vk/vkDestroyImageView dev v null
+
                 i <- i + 1
+
             /mem/free vb
             self.swap_views <- null
+
         when self.swap_images is val ib.
             /mem/free ib
             self.swap_images <- null
+
         self.swap_image_count <- 0
 
     deinit = fun self: ptr $R Self -> () with [
@@ -326,16 +356,21 @@ public SwapChain = newtype struct {
     ].
         when self.gpu is val gpu.
             dev = gpu.deviceHandle ()
+
             when dev != null.
                 self.destroySwapResources dev
                 s0 = self.avail_semaphores[0]
                 s1 = self.avail_semaphores[1]
+
                 when s0 != null. ~/ffi/vk/vkDestroySemaphore dev s0 null
                 when s1 != null. ~/ffi/vk/vkDestroySemaphore dev s1 null
+
                 self.avail_semaphores <- [null, null]
+
                 when self.handle != null.
                     ~/ffi/vk/vkDestroySwapchainKHR dev self.handle null
                     self.handle <- null
+
         self.gpu <- null
 
     recreate = fun self: ptr $R Self, new_extent: /math/UVec2 -> () with [
@@ -360,9 +395,12 @@ public SwapChain = newtype struct {
     ].
         gpu = self.gpu orelse /ctrl/fail 'InvalidState "SwapChain missing gpu"
         dev = gpu.deviceHandle ()
+
         avail = if frame_id == 0. self.avail_semaphores[0] else self.avail_semaphores[1]
+
         idx = local U32 0
         rc = ~/ffi/vk/vkAcquireNextImageKHR dev self.handle (/math/maxInt U64) avail null (~/util/asCPtr @idx)
+
         if rc == ~/ffi/vk/VK_ERROR_OUT_OF_DATE_KHR.
             false
         else if rc == ~/ffi/vk/VK_SUCCESS.
@@ -395,12 +433,15 @@ public SwapChain = newtype struct {
             self.recreate size
 
         acquired = local self.acquireNextImage frame_id
+
         unless acquired.
             self.recreate size
             acquired <- self.acquireNextImage frame_id
+
             unless acquired. return null
 
         avail = if frame_id == 0. self.avail_semaphores[0] else self.avail_semaphores[1]
+
         commands.addWaitSemaphore avail
 
         idx = /instr/castWrap USize self.image_index
@@ -408,6 +449,7 @@ public SwapChain = newtype struct {
         swap_view = (self.swap_views orelse unreachable)[idx]
 
         cao: ~/ffi/vk/VkPipelineStageFlags = ~/ffi/vk/VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+
         commands.transitionImageLayout
             swap_image
             ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
@@ -416,6 +458,7 @@ public SwapChain = newtype struct {
             0
             cao
             ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+
         swap_view
 
     endFrame = fun
@@ -441,6 +484,7 @@ public SwapChain = newtype struct {
             ~/ffi/vk/VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
             ~/ffi/vk/VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
             0
+
         commands.addSignalSemaphore swap_sema
 
     presentImage = fun self: ptr $R Self -> PresentState with [
@@ -458,6 +502,7 @@ public SwapChain = newtype struct {
         sm = local swap_sema
         sc_h = local self.handle
         im_idx = local self.image_index
+
         pi = local ~/ffi/vk/VkPresentInfoKHR{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PRESENT_INFO_KHR
             .pNext = null
@@ -468,7 +513,9 @@ public SwapChain = newtype struct {
             .pImageIndices = ~/util/asCPtr @im_idx
             .pResults = null
         }
+
         rc = ~/ffi/vk/vkQueuePresentKHR pres.queue.handle (~/util/asCPtr @pi)
+
         if rc == ~/ffi/vk/VK_SUCCESS. .optimal
         else if rc == ~/ffi/vk/VK_SUBOPTIMAL_KHR or rc == ~/ffi/vk/VK_ERROR_OUT_OF_DATE_KHR. do
             self.needs_recreate <- true

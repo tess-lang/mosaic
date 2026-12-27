@@ -92,9 +92,11 @@ public ShaderStageFlags = newtype U32 with
 
     toVk = fun self: Self -> ~/ffi/vk/VkShaderStageFlags.
         out = local U32 0
+
         when self.has vertex. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_VERTEX_BIT
         when self.has fragment. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_FRAGMENT_BIT
         when self.has compute. out <- out bor ~/ffi/vk/VK_SHADER_STAGE_COMPUTE_BIT
+
         out
 
 ;;; GPU buffer usage flags.
@@ -116,6 +118,7 @@ public BufferUsage = newtype U32 with
 
     toVk = fun self: Self -> ~/ffi/vk/VkBufferUsageFlags.
         out = local U32 0
+
         when self.has transfer_src. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
         when self.has transfer_dst. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT
         when self.has shader_device_address. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
@@ -123,6 +126,7 @@ public BufferUsage = newtype U32 with
         when self.has uniform. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
         when self.has index. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_INDEX_BUFFER_BIT
         when self.has vertex. out <- out bor ~/ffi/vk/VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+
         out
 
 ;;; GPU memory property flags.
@@ -141,10 +145,12 @@ public MemoryFlags = newtype U32 with
 
     toVk = fun self: Self -> ~/ffi/vk/VkMemoryPropertyFlags.
         out = local U32 0
+
         when self.has device_local. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
         when self.has host_visible. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
         when self.has host_coherent. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_COHERENT_BIT
         when self.has host_cached. out <- out bor ~/ffi/vk/VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+
         out
 
 ;;; GPU image usage flags.
@@ -165,12 +171,14 @@ public ImageUsage = newtype U32 with
 
     toVk = fun self: Self -> ~/ffi/vk/VkImageUsageFlags.
         out = local U32 0
+
         when self.has transfer_src. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_SRC_BIT
         when self.has transfer_dst. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_TRANSFER_DST_BIT
         when self.has sampled. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_SAMPLED_BIT
         when self.has storage. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_STORAGE_BIT
         when self.has color_attachment. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
         when self.has depth_stencil_attachment. out <- out bor ~/ffi/vk/VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
+
         out
 
 ;;; GPU image layout abstraction.

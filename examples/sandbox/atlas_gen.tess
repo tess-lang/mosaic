@@ -1,46 +1,8 @@
 ;;; Procedural 128x128 (8x8 x 16x16) pixel-art roguelike tileset generator for the Mosaic 2D sandbox.
 
-Tga = /mosaic/render2d/tga
-
 public sandbox_atlas_cols : U32 = 8
 public sandbox_atlas_rows : U32 = 8
 public sandbox_tile_px : U32 = 16
-
-private fillTileRect = fun
-    img: ptr $R (Tga/RgbaImage $RM)
-    col: U32
-    row: U32
-    x0: U32
-    y0: U32
-    w: U32
-    h: U32
-    r: U8
-    g: U8
-    b: U8
-    a: U8
--> () with [/mem/Read R, /mem/ReadWrite RM].
-    bx = col * sandbox_tile_px
-    by = row * sandbox_tile_px
-    dy = local U32 0
-    while dy < h.
-        dx = local U32 0
-        while dx < w.
-            img.setPixel (bx + x0 + dx) (by + y0 + dy) r g b a
-            dx <- dx + 1
-        dy <- dy + 1
-
-private setTilePx = fun
-    img: ptr $R (Tga/RgbaImage $RM)
-    col: U32
-    row: U32
-    lx: U32
-    ly: U32
-    r: U8
-    g: U8
-    b: U8
-    a: U8
--> () with [/mem/Read R, /mem/ReadWrite RM].
-    img.setPixel (col * sandbox_tile_px + lx) (row * sandbox_tile_px + ly) r g b a
 
 ;;; Synthesize the 128x128 pixel-art RGBA image for the roguelike sandbox tileset.
 public generateSandboxAtlasImage = fun RM: Region -> Tga/RgbaImage RM
@@ -166,3 +128,44 @@ public generateSandboxAtlasImage = fun RM: Region -> Tga/RgbaImage RM
 
 ;;; Canonical JSON sprite manifest matching `generateSandboxAtlasImage`.
 public sandbox_atlas_json : str 'Constant = "{\"tile_size\":16,\"sprites\":[{\"name\":\"floor\",\"x\":0,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"floor_alt\",\"x\":16,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"wall\",\"x\":32,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"wall_cracked\",\"x\":48,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"lava\",\"x\":64,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"frost\",\"x\":80,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"hero\",\"x\":96,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"goblin\",\"x\":112,\"y\":0,\"w\":16,\"h\":16},{\"name\":\"wraith\",\"x\":0,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"sword\",\"x\":16,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"armor\",\"x\":32,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"phase_aura\",\"x\":48,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"spark\",\"x\":64,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"projectile\",\"x\":80,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"heart\",\"x\":96,\"y\":16,\"w\":16,\"h\":16},{\"name\":\"white\",\"x\":112,\"y\":16,\"w\":16,\"h\":16}]}"
+
+private fillTileRect = fun
+    img: ptr $R (Tga/RgbaImage $RM)
+    col: U32
+    row: U32
+    x0: U32
+    y0: U32
+    w: U32
+    h: U32
+    r: U8
+    g: U8
+    b: U8
+    a: U8
+-> () with [/mem/Read R, /mem/ReadWrite RM].
+    bx = col * sandbox_tile_px
+    by = row * sandbox_tile_px
+    dy = local U32 0
+
+    while dy < h.
+        dx = local U32 0
+
+        while dx < w.
+            img.setPixel (bx + x0 + dx) (by + y0 + dy) r g b a
+            dx <- dx + 1
+
+        dy <- dy + 1
+
+private setTilePx = fun
+    img: ptr $R (Tga/RgbaImage $RM)
+    col: U32
+    row: U32
+    lx: U32
+    ly: U32
+    r: U8
+    g: U8
+    b: U8
+    a: U8
+-> () with [/mem/Read R, /mem/ReadWrite RM].
+    img.setPixel (col * sandbox_tile_px + lx) (row * sandbox_tile_px + ly) r g b a
+
+Tga = /mosaic/render2d/tga

@@ -1,33 +1,6 @@
 ;;; Dual-target simulation plugin compiled directly to both native and Wasm32
 ;;; against Layer 2 `/grout/ecs` and `/grout/app` SDK effects.
 
-Ecs = /grout/ecs
-Ev = /mosaic/events
-App = /grout/app
-
-EntityId = Ecs/EntityId
-Component = Ecs/Component
-Event = Ecs/Event
-EventId = Ecs/EventId
-Relation = Ecs/Relation
-EventResult = Ecs/EventResult
-Propagation = Ecs/Propagation
-GroutEcs = Ecs/GroutEcs
-GroutEcsSlab = Ecs/GroutEcsSlab
-GroutEvents = Ecs/GroutEvents
-EcsMem = Ecs/EcsMem
-priority_early = Ecs/priority_early
-priority_normal = Ecs/priority_normal
-
-Position = ~/plugins/sim_types/Position
-Velocity = ~/plugins/sim_types/Velocity
-Vec2 = /math/Vec2
-Health = ~/plugins/sim_types/Health
-Armor = ~/plugins/sim_types/Armor
-PhaseShifted = ~/plugins/sim_types/PhaseShifted
-DamageEvent = ~/plugins/sim_types/DamageEvent
-CounterEvent = ~/plugins/sim_types/CounterEvent
-
 public SimHandles = struct {
     .pos_c: Component Position
     .vel_c: Component Velocity
@@ -53,23 +26,20 @@ public registerHandles = fun -> SimHandles with [GroutEcs, /ctrl/Err].
         .effect_of = Ecs/sdkRegisterRelation "sim.EffectOf" .multi
     }
 
-private g_handles : SimHandles = shared undefined
-private g_eng_events : Ev/EngineEvents = shared undefined
-private g_frame_begin_seen : I32 = shared 0
-private g_queued_counter_sum : I32 = shared 0
-private g_counter_cursor : Ev/EventCursor = shared Ev/EventCursor.zero
-
 ;;; v1 handler (priority_early): reduces damage by `armor.defense`, fires nested `CounterEvent`,
 ;;; and enqueues `CounterEvent` onto the double-buffered queue using stateful `Ev/onWith`.
 public armorHandlerV1 : Ev/StatefulHandlerFn Armor DamageEvent SimHandles = fun _entity, armor, ev, h.
     def_val = armor.defense
     thorns_val = armor.thorns
     ev.applied_armor <- ev.applied_armor + def_val
+
     ev.amount <- if ev.amount > def_val. ev.amount - def_val else 0
+
     when thorns_val > 0, ev.attacker_raw != 0.
         cev = local CounterEvent{ .thorns_damage = thorns_val }
         _ = Ev/fireSelf h.counter_ev (EntityId ev.attacker_raw) @cev
         Ev/send h.counter_ev cev
+
     .continue
 
 ;;; Global handler verifying automatic `FrameBeginEvent` dispatch to both native and Wasm32 plugins.
@@ -81,7 +51,9 @@ public onFrameBegin : Ev/GlobalHandlerFn Ev/FrameBeginEvent = fun _ev.
 public armorHandlerV2 : Ecs/SdkHandlerFn Armor DamageEvent = fun _entity, armor, ev.
     def_val = armor.defense * 2
     ev.applied_armor <- ev.applied_armor + def_val
+
     ev.amount <- if ev.amount > def_val. ev.amount - def_val else 0
+
     .continue
 
 ;;; Tag handler: PhaseShifted vetoes incoming damage.
@@ -144,6 +116,7 @@ public onInit = fun -> SimHandles with [
         Ecs/sdkLink iron_plate h.equipped_by hero
 
         Ecs/sdkFlush ()
+
     h
 
 ;;; Hot-reload lifecycle: re-bind existing handles and register v2 handlers without duplicating entities.
@@ -168,8 +141,10 @@ public onTickV1 = fun h: SimHandles -> ()
         /mem/ReadWrite EcsMem
     ].
         dt = App/deltaSeconds ()
+
         Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
             i = local USize 0
+
             while i < ents.len.
                 p = Vec2 pos[i]
                 v = vel[i]
@@ -178,14 +153,18 @@ public onTickV1 = fun h: SimHandles -> ()
 
         hero_ent = local EntityId.null_entity
         attacker_ent = local EntityId.null_entity
+
         Ecs/sdkQuery1 h.hp_c fun ents, _hps.
             i = local USize 0
+
             while i < ents.len.
                 e = ents[i]
+
                 if Ecs/sdkHas e h.pos_c.
                     hero_ent <- e
                 else
                     attacker_ent <- e
+
                 i <- i + 1
 
         unless hero_ent.isNull ().
@@ -194,9 +173,12 @@ public onTickV1 = fun h: SimHandles -> ()
                 .amount = 10
                 .applied_armor = 0
             }
+
             res = Ev/fireDown2 h.dmg_ev hero_ent @dmg h.equipped_by h.effect_of
+
             when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
                 hp_ptr.hp <- hp_ptr.hp - dmg.amount
+
             _ = Ev/read h.counter_ev @g_counter_cursor fun cev.
                 g_queued_counter_sum <- g_queued_counter_sum + cev.thorns_damage
 
@@ -211,8 +193,10 @@ public onTickV2 = fun h: SimHandles -> ()
         /mem/ReadWrite EcsMem
     ].
         dt = App/deltaSeconds ()
+
         Ecs/sdkQuery2 h.pos_c h.vel_c fun ents, pos, vel.
             i = local USize 0
+
             while i < ents.len.
                 p = Vec2 pos[i]
                 v = vel[i]
@@ -220,6 +204,7 @@ public onTickV2 = fun h: SimHandles -> ()
                 i <- i + 1
 
         hero_ent = local EntityId.null_entity
+
         Ecs/sdkQuery2 h.pos_c h.hp_c fun ents, _ps, _hps.
             when ents.len > 0.
                 hero_ent <- ents[0]
@@ -230,9 +215,12 @@ public onTickV2 = fun h: SimHandles -> ()
                 .amount = 10
                 .applied_armor = 0
             }
+
             res = Ev/fireDown2 h.dmg_ev hero_ent @dmg h.equipped_by h.effect_of
+
             when res != .veto, Ecs/sdkGet hero_ent h.hp_c is val hp_ptr.
                 hp_ptr.hp <- hp_ptr.hp - dmg.amount
+
             _ = Ev/read h.counter_ev @g_counter_cursor fun cev.
                 g_queued_counter_sum <- g_queued_counter_sum + cev.thorns_damage
 
@@ -263,7 +251,6 @@ public mod_ready = fun -> () with [GroutEcs, /mem/Read 'Shared].
         Ecs/sdkFlush ()
 
 public on_reload = fun -> (). ()
-
 public on_unload = fun -> (). ()
 
 public on_tick = fun _dt: F32 -> ()
@@ -278,11 +265,38 @@ public on_tick = fun _dt: F32 -> ()
         onTickV1 g_handles
 
 public get_gen = fun -> I32. 101
-
 public get_frame_begin_seen = fun -> I32 with [/mem/Read 'Shared]. g_frame_begin_seen
-
 public get_queued_counter_sum = fun -> I32 with [/mem/Read 'Shared]. g_queued_counter_sum
-
 public probe_health = fun h: Health -> I32. h.hp
-
 public grout_dispatch_event = Ev/dispatch
+
+EntityId = Ecs/EntityId
+Component = Ecs/Component
+Event = Ecs/Event
+EventId = Ecs/EventId
+Relation = Ecs/Relation
+EventResult = Ecs/EventResult
+Propagation = Ecs/Propagation
+GroutEcs = Ecs/GroutEcs
+GroutEcsSlab = Ecs/GroutEcsSlab
+GroutEvents = Ecs/GroutEvents
+EcsMem = Ecs/EcsMem
+priority_early = Ecs/priority_early
+priority_normal = Ecs/priority_normal
+Position = ~/plugins/sim_types/Position
+Velocity = ~/plugins/sim_types/Velocity
+Vec2 = /math/Vec2
+Health = ~/plugins/sim_types/Health
+Armor = ~/plugins/sim_types/Armor
+PhaseShifted = ~/plugins/sim_types/PhaseShifted
+DamageEvent = ~/plugins/sim_types/DamageEvent
+CounterEvent = ~/plugins/sim_types/CounterEvent
+private g_handles : SimHandles = shared undefined
+private g_eng_events : Ev/EngineEvents = shared undefined
+private g_frame_begin_seen : I32 = shared 0
+private g_queued_counter_sum : I32 = shared 0
+private g_counter_cursor : Ev/EventCursor = shared Ev/EventCursor.zero
+
+Ecs = /grout/ecs
+Ev = /mosaic/events
+App = /grout/app

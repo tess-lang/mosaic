@@ -5,8 +5,6 @@
 ;;; - Imported `'Ecs` zero-copy `slice<ecs, Pair>`
 ;;; - Wasm EH `Unwind` error tag (`__tag_BadInput`)
 
-Ecs = external "grout"/"ecs" [/attr/minPages 1, /attr/maxPages 1024] Region
-
 public BadInput = /ctrl/Unwind I32
 
 public Pair = newtype struct {
@@ -39,19 +37,26 @@ public transform_big = fun r: BigRec, bias: F32 -> BigRec.
 public hash_bytes = fun s: str 'Constant -> U32.
     acc = local U32 0
     i = local USize 0
+
     while i < s.len.
         acc <- acc + /instr/castWrap U32 s[i]
         i <- i + 1
+
     acc
 
 public scale_ecs_pairs = fun items: ptr Ecs slice Pair, factor: F32 -> U32 with [/mem/ReadWrite Ecs].
     i = local USize 0
+
     while i < items.len.
         cur = items[i]
         items[i] <- Pair{ .a = cur.a * factor, .b = cur.b * factor }
         i <- i + 1
+
     /instr/castWrap U32 items.len
 
 public checked_div = fun a: I32, b: I32 -> I32 with [BadInput].
     when b == 0. unwind (I32 -1)
+
     a / b
+
+Ecs = external "grout"/"ecs" [/attr/minPages 1, /attr/maxPages 1024] Region

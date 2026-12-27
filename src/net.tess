@@ -4,10 +4,6 @@
 ;;; game channels, and the `"grout.net"` boundary effect, and provides `MosaicNet` — an RAII
 ;;; desktop wrapper owning a heap-pinned `NetEngine 'C` ready for `WasmHost.setNetEngine`.
 
-GN = /grout/net
-net = /net
-crypto = /crypto
-
 public HttpReqId = GN/HttpReqId
 public WsId = GN/WsId
 public PeerId = GN/PeerId
@@ -63,6 +59,7 @@ public MosaicNet = newtype struct {
     ].
         ebox = /mem/alloc 'C (GN/NetEngine 'C) 1
         unwind defer /mem/free ebox
+
         (@ebox[0]).* <- (GN/NetEngine 'C).init policy channel_cfg
         Self{ .engine_box = ebox }
 
@@ -119,3 +116,7 @@ public MosaicNet = newtype struct {
     ].
         ep = self.enginePtr ()
         GN/runWithNetEngine ep body
+
+GN = /grout/net
+net = /net
+crypto = /crypto

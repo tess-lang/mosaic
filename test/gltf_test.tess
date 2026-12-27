@@ -5,6 +5,8 @@
 ;;; - `GpuModel.uploadBytes` static `DEVICE_LOCAL` BDA mega-buffers + bindless mipmapped textures
 ;;; - Multi-frame depth-buffered 3D offscreen rendering with zero Vulkan validation errors.
 
+private greenman_glb : str 'Constant = /comptime/embedFile "../assets/models/greenman.glb"
+
 mg = /mosaic/gltf
 mi = /mosaic/image
 gpu_mod = /mosaic/gpu/gpu
@@ -12,8 +14,6 @@ inst_mod = /mosaic/gpu/inst
 ty = /mosaic/gpu/types
 fr = /mosaic/frame
 ph = /mosaic/plugin/host
-
-private greenman_glb : str 'Constant = /comptime/embedFile "../assets/models/greenman.glb"
 
 test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> () with [
     /mem/ReadWrite 'C
@@ -30,6 +30,7 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
         ;; Verify PluginHost attachGltfs & detach.
         host = local ph/PluginHost.init ()
         defer (host.deinit () catch ())
+
         host.attachGltfs (gltfs.storePtr ())
         /testing/expect. (host.hostContext ()).gltfs != null
         host.attachGltfs null
@@ -43,6 +44,7 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
             /testing/expectEqual (U32 1) (mg/GroutGltf.skinCount gid)
             /testing/expectEqual (U32 1) (mg/GroutGltf.imageCount gid)
             mg/GroutGltf.unload gid
+
         /testing/expectEqual (U32 0) (gltfs.activeCount ())
 
         ;; Create headless Vulkan 1.3 instance + Device + Gpu + CommandBuffer + offscreen color target.
@@ -50,10 +52,13 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
         ext_sl = empty_exts[0 ..< 0]
         inst = local inst_mod/Instance.init true "mosaic_gltf_test" /mosaic/api/engine_version ext_sl
         defer inst.deinit ()
+
         dev = local /mosaic/gpu/device/Device.init @inst null
         defer dev.deinit ()
+
         gpu = local gpu_mod/Gpu.init @dev
         defer gpu.deinit ()
+
         cmd = local /mosaic/gpu/cmd/CommandBuffer.init @gpu
         defer (cmd.deinit () catch ())
 
@@ -74,6 +79,7 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
             (ren.samplerHandle ())
             greenman_glb
             true
+
         defer do
             gpu.waitDeviceIdle () catch ()
             model.deinit @gpu
@@ -99,14 +105,17 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
         ;; Render two animated frames across different animation clips with depth testing & GPU skinning.
         animator = local mg/GltfAnimator.init @model 1
         defer animator.deinit ()
+
         cam = local mg/OrbitCamera{}
         cam.frameBounds model.bounds
 
         color_tgt = gpu.imageRenderTarget color_img
         f = local U64 0
+
         while f < 2.
             when f == 1.
                 animator.selectAnimation @model 3
+
             animator.update @model 0.25
             cam.tick 0.25
 
@@ -115,10 +124,12 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
             cmd.transitionImageForRender color_img
 
             eye = cam.eyePosition ()
+
             ren.beginFrame fid mg/GpuSceneUniform{
                 .view_proj = cam.viewProjMatrix 1.0
                 .camera_pos = [eye[0], eye[1], eye[2], 1.0]
             }
+
             ren.submitModel fid @model @animator /math/Mat4.identity
             /testing/expect. ren.frameDrawCount () >= 1
             /testing/expectEqual (U32 12) (ren.frameJointCount ())

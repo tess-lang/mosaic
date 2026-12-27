@@ -37,7 +37,9 @@ public Device = newtype struct {
             ~/util/cStr ~/ffi/vk/VK_KHR_VARIABLE_POINTERS_EXTENSION_NAME
             ~/util/cStr ~/ffi/vk/VK_KHR_SWAPCHAIN_EXTENSION_NAME
         ]
+
         ext_len: USize = if surface == null. 2 else 3
+
         ext_sl = (@all_exts)[0 ..< ext_len]
 
         candidate = inst.pickPhysicalDevice surface req_feats ext_sl
@@ -55,6 +57,7 @@ public Device = newtype struct {
         }
 
         queue_count = local U32 1
+
         when candidate.queues.present_family is val pf, pf != candidate.queues.graphics_family.
             qci[1] <- {
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO
@@ -64,6 +67,7 @@ public Device = newtype struct {
                 .queueCount = 1
                 .pQueuePriorities = ~/util/asCPtr @priority
             }
+
             queue_count <- 2
 
         t: ~/ffi/vk/VkBool32 = ~/ffi/vk/VK_TRUE
@@ -106,8 +110,10 @@ public Device = newtype struct {
         ~/gpu/util/checkVk rc "vkCreateDevice failed"
 
         gfx_q = getQueue dev_handle candidate.queues.graphics_family
+
         present_ctx: opt PresentContext = match surface.
             null => null
+
             val srf => do
                 pf = candidate.queues.present_family orelse candidate.queues.graphics_family
                 PresentContext{

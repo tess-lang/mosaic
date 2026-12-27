@@ -31,11 +31,13 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
 
         rt_img = gpu.createImage 640 480
         defer (gpu.destroyImage rt_img catch ())
+
         rt_tgt = gpu.imageRenderTarget rt_img
 
         cmd.reset ()
         ren = local (mui/MosaicUiRenderer 'C).init @gpu @cmd .r8g8b8a8_unorm 4096
         defer ren.deinit @gpu
+
         cmd.submit ()
         gpu.waitDeviceIdle ()
 
@@ -49,9 +51,11 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
             _ = sc/col {
                 .class = sc/class_card
                 .sizing = sc/fixed2 420.0 320.0
+
                 .style = {
                     .padding = sc/pad 14.0
                     .gap = 10.0
+
                     .shadow = {
                         .color = sc/rgba 0.0 0.0 0.0 0.40
                         .offset = [0.0, 6.0]
@@ -61,6 +65,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
             } fun.
                 sw/label "Mosaic Vulkan SDF UI" { .class = sc/class_heading }
                 sw/button "Primary Button" { .id = "btn_1", .class = sc/class_button_primary }
+
                 sw/scrollView {
                     .id = "sv_1"
                     .sizing = sc/fixed2 360.0 120.0
@@ -71,10 +76,12 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
         ;; Frame 1: warmup rasterizes glyphs into `R8_UNORM` atlas, uploads dirty sub-rect once, draws >=2 scissor batches.
         ren.runTextShaper fun.
             ui_ctx.runFrame @inp build_ui
+
         /testing/expect. sc/validateCommandStream (ui_ctx.commands ()) (ui_ctx.shapedGlyphs ()).len
 
         cmd.reset ()
         cmd.transitionImageForRender rt_img
+
         st1 = ren.renderFrame
             @gpu
             @cmd
@@ -86,6 +93,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
             1.0
             (ui_ctx.commands ())
             (ui_ctx.shapedGlyphs ())
+
         cmd.submit ()
         gpu.waitDeviceIdle ()
 
@@ -100,6 +108,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
 
         cmd.reset ()
         cmd.transitionImageForRender rt_img
+
         st2 = ren.renderFrame
             @gpu
             @cmd
@@ -111,6 +120,7 @@ test headless_vulkan_ui_renderer_scissor_batches_and_incremental_atlas = fun -> 
             1.0
             (ui_ctx.commands ())
             (ui_ctx.shapedGlyphs ())
+
         cmd.submit ()
         gpu.waitDeviceIdle ()
 
@@ -130,6 +140,7 @@ test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun -> () with 
             .width = 1280
             .height = 720
         }
+
         ws.content_scale <- 2.0
         inp = local KW/InputState{}
         inp.setMousePos 150.0 220.0
@@ -160,6 +171,7 @@ test mosaic_ui_input_bridge_from_input_state_and_engine_events = fun -> () with 
         ;; Verify queued `EngineEvents` bridging (resize, mouse move/click, scroll, key, chars).
         world = local (Ecs/World 'C 'C).initWithId (Ecs/WorldId 1)
         defer (world.deinit () catch ())
+
         evs = Ev/registerOnWorld @world
 
         world.send evs.window_resize Ev/WindowResizeEvent{ .width = 1024, .height = 768 }

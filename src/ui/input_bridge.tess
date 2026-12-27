@@ -1,22 +1,6 @@
 ;;; Mosaic `Window`, `/grout/window/InputState`, and `/mosaic/events/EngineEvents` input bridge
 ;;; feeding Slate's `/slate/core/FrameInput` and applying `/slate/core/FrameOutput` hints.
 
-KW = /grout/window
-Ecs = /grout/ecs
-Ev = ~/events
-sc = /slate/core
-
-private mapCursorToGrout = fun c: sc/CursorShape -> KW/CursorShape.
-    match c.
-        .default => .default
-        .pointer => .pointer
-        .text => .text
-        .resize_ew => .resize_ew
-        .resize_ns => .resize_ns
-        .grab => .grab
-        .grabbing => .grabbing
-        .not_allowed => .not_allowed
-
 ;;; Stateful bridge converting Mosaic window/input and `EngineEvents` streams into Slate `FrameInput`.
 public UiInputBridge = newtype struct {
     ;;; Previous mouse button bitmask used for event-driven transitions.
@@ -52,9 +36,11 @@ public UiInputBridge = newtype struct {
         /mem/ReadWrite Ro
     ].
         out.nextFrame dt
+
         out.viewport_w <- if win_state.width > 0. /refl/convert F32 win_state.width else 1.0
         out.viewport_h <- if win_state.height > 0. /refl/convert F32 win_state.height else 1.0
         out.scale_factor <- if win_state.content_scale > 0.0. win_state.content_scale else 1.0
+
         out.setPointer inp.mouse_x inp.mouse_y
 
         out.mouse_down <- inp.mouse_buttons
@@ -66,25 +52,33 @@ public UiInputBridge = newtype struct {
         out.scroll_dy <- inp.scroll_y * self.scroll_scale
 
         mods = local sc/Modifiers.none
+
         when inp.isKeyDown KW/key_shift. mods <- mods.withBit sc/Modifiers.bit_shift
         when inp.isKeyDown KW/key_ctrl. mods <- mods.withBit sc/Modifiers.bit_ctrl
         when inp.isKeyDown KW/key_alt. mods <- mods.withBit sc/Modifiers.bit_alt
         when inp.isKeyDown KW/key_super. mods <- mods.withBit sc/Modifiers.bit_super
+
         out.modifiers <- mods
 
         k = local U16 1
+
         while k < 140.
             pressed = inp.isKeyPressed k
             repeated = inp.isKeyRepeated k
+
             when pressed or repeated.
                 out.pushKey k true (repeated and not pressed) mods
+
             k <- k + 1
 
         cc = inp.charCount ()
         ci = local U32 0
+
         while ci < cc.
             cp = inp.charAt ci
+
             when cp != 0. out.pushChar cp
+
             ci <- ci + 1
 
     ;;; Populate `out` from a live desktop `Window` and polled `InputState`, including OS clipboard paste.
@@ -105,10 +99,12 @@ public UiInputBridge = newtype struct {
     ].
         self.feedFromInputState @win.state inp dt out
         ctrl_v = out.modifiers.ctrl () and inp.isKeyPressed KW/key_v
+
         when self.pending_paste or ctrl_v.
             self.pending_paste <- false
             clip_buf = local [U8 0] ** 1024
             got = win.clipboardText clip_buf[0 ..< 1024]
+
             when got > 0.
                 n = /math/min (USize got) (USize 1024)
                 out.setPasteText clip_buf[0 ..< n]
@@ -129,6 +125,7 @@ public UiInputBridge = newtype struct {
         /ctrl/Err
     ].
         out.nextFrame dt
+
         out.scale_factor <- if scale_factor > 0.0. scale_factor else 1.0
 
         ;; Apply any queued viewport resize events.
@@ -140,12 +137,16 @@ public UiInputBridge = newtype struct {
         _ = world.readEvents events.key @self.key_cursor fun ev.
             when ev.key == KW/key_shift.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_shift else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_shift)
+
             when ev.key == KW/key_ctrl.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_ctrl else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_ctrl)
+
             when ev.key == KW/key_alt.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_alt else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_alt)
+
             when ev.key == KW/key_super.
                 out.modifiers <- if ev.down. out.modifiers.withBit sc/Modifiers.bit_super else sc/Modifiers (U8 out.modifiers band bnot sc/Modifiers.bit_super)
+
             when ev.pressed.
                 out.pushKey ev.key true ev.repeat out.modifiers
 
@@ -161,6 +162,7 @@ public UiInputBridge = newtype struct {
         ;; Apply queued mouse button transitions.
         _ = world.readEvents events.mouse_button @self.mouse_btn_cursor fun ev.
             out.setPointer ev.x ev.y
+
             when ev.pressed. out.pressMouse ev.button
             when ev.released. out.releaseMouse ev.button
 
@@ -185,7 +187,25 @@ public UiInputBridge = newtype struct {
         when output.cursor_shape != self.last_cursor.
             self.last_cursor <- output.cursor_shape
             win.setCursorShape (mapCursorToGrout output.cursor_shape)
+
         when output.clipboard_copy_len > 0.
             win.setClipboardText (output.clipboardCopySlice ())
+
         when output.request_clipboard_paste.
             self.pending_paste <- true
+
+private mapCursorToGrout = fun c: sc/CursorShape -> KW/CursorShape.
+    match c.
+        .default => .default
+        .pointer => .pointer
+        .text => .text
+        .resize_ew => .resize_ew
+        .resize_ns => .resize_ns
+        .grab => .grab
+        .grabbing => .grabbing
+        .not_allowed => .not_allowed
+
+KW = /grout/window
+Ecs = /grout/ecs
+Ev = ~/events
+sc = /slate/core

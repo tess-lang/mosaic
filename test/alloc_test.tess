@@ -3,9 +3,6 @@
 ;;; - Real Vulkan 1.3 pooled linear/optimal separation, BDA addresses, persistent mapping, dedicated fallback,
 ;;;   block reclamation, and zero validation errors.
 
-Alloc = /mosaic/gpu/alloc
-Vk = /mosaic/ffi/vk
-
 private xorshift64 = fun state: ptr $R U64 -> U64 with [/mem/ReadWrite R].
     x = local state.*
     x <- x bxor (x bshl 13)
@@ -13,6 +10,9 @@ private xorshift64 = fun state: ptr $R U64 -> U64 with [/mem/ReadWrite R].
     x <- x bxor (x bshl 17)
     state.* <- x
     x
+
+Alloc = /mosaic/gpu/alloc
+Vk = /mosaic/ffi/vk
 
 test tlsf_split_coalesce_and_alignment = fun -> () with [
     /mem/ReadWrite 'C
@@ -22,6 +22,7 @@ test tlsf_split_coalesce_and_alignment = fun -> () with [
     /c/c_allocator.run fun.
         tlsf = local Alloc/TlsfAllocator.init 65536
         defer tlsf.deinit ()
+
         tlsf.validateInvariants ()
         /testing/expect. tlsf.isEmpty ()
 
@@ -56,9 +57,11 @@ test tlsf_split_coalesce_and_alignment = fun -> () with [
         full = tlsf.alloc 65536 256 orelse /ctrl/fail 'AllocFailed "full-block alloc after coalesce failed"
         /testing/expectEqual (U64 0) full.offset
         /testing/expectEqual (U64 65536) full.size
+
         oom = match tlsf.alloc 256 256.
             null => true
             val _ => false
+
         /testing/expect oom
         tlsf.free full.node_idx
         tlsf.validateInvariants ()
@@ -78,9 +81,11 @@ test tlsf_randomized_stress_invariants = fun -> () with [
 
         rng = local U64 0x9e37_79b9_7f4a_7c15
         step = local U32 0
+
         while step < 500.
             r = xorshift64 @rng
             do_free = live.len () > 0 and (live.len () >= 64 or r band 3 == 0)
+
             if do_free.
                 idx = /instr/castWrap USize ((r bshr 8) % U64 (live.len ()))
                 blk = live.swapRemove idx catch unreachable
@@ -89,18 +94,22 @@ test tlsf_randomized_stress_invariants = fun -> () with [
                 sz = 256 + ((r bshr 4) % 32768)
                 align_pow = U64 (8 + ((r bshr 20) % 5))
                 al = U64 1 bshl align_pow
+
                 when tlsf.alloc sz al is val blk.
                     /testing/expectEqual (U64 0) (blk.offset % al)
                     /testing/expect. blk.size >= sz
                     live.append blk
+
             when step % 25 == 0.
                 tlsf.validateInvariants ()
+
             step <- step + 1
 
         ;; Drain all remaining live blocks and verify total reclamation.
         while live.len () > 0.
             blk = live.pop () orelse unreachable
             tlsf.free blk.node_idx
+
         tlsf.validateInvariants ()
         /testing/expect. tlsf.isEmpty ()
         /testing/expectEqual (U64 0) tlsf.used_bytes
@@ -114,8 +123,10 @@ test vulkan_allocator_pools_dedicated_and_stats = fun -> () with [
         empty_exts = local [null : /c/CStr]
         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_alloc_test" /mosaic/api/engine_version empty_exts[0 ..< 0]
         defer inst.deinit ()
+
         dev = local /mosaic/gpu/device/Device.init @inst null
         defer dev.deinit ()
+
         gpu = local /mosaic/gpu/gpu/Gpu.init @dev
         defer gpu.deinit ()
 
@@ -151,6 +162,7 @@ test vulkan_allocator_pools_dedicated_and_stats = fun -> () with [
         m0 = gpu.buffers.getMappedPtr hv0 orelse /ctrl/fail 'MemoryMapFailed "hv0 not mapped"
         m1 = gpu.buffers.getMappedPtr hv1 orelse /ctrl/fail 'MemoryMapFailed "hv1 not mapped"
         /testing/expect. m0 != m1
+
         /unsafe/eraseAction. do
             p0 : ptr 'C buffer U32 = /refl/bitCast m0
             p1 : ptr 'C buffer U32 = /refl/bitCast m1

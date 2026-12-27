@@ -7,8 +7,6 @@
 ;;;   `GpuSceneUniform`, `GpuDrawCall`, `GltfPushConstants`, `GpuModel`, `GltfAnimator`, `OrbitCamera`,
 ;;;   `GltfRenderer`, `mosaic_gltf_shader`, `stage_grid_shader`).
 
-GG = /grout/gltf
-
 public max_gltf_docs = GG/max_gltf_docs
 public GltfId = GG/GltfId
 public ComponentType = GG/ComponentType
@@ -27,7 +25,6 @@ public GltfVertex = GG/GltfVertex
 public GltfMeshData = GG/GltfMeshData
 public GltfPose = GG/GltfPose
 public GltfSkinPalette = GG/GltfSkinPalette
-
 public isGlb = GG/isGlb
 public parseGlb = GG/parseGlb
 public parseGltf = GG/parseGltf
@@ -45,11 +42,9 @@ public GltfBuilder = GG/GltfBuilder
 public GltfStore = GG/GltfStore
 public GroutGltf = GG/GroutGltf
 public runWithGltfStore = GG/runWithGltfStore
-
 public types = ~/gltf/types
 public gltf_shader = ~/gltf/shader
 public renderer = ~/gltf/renderer
-
 public unskinned_sentinel = ~/gltf/types/unskinned_sentinel
 public mat_flag_base_tex = ~/gltf/types/mat_flag_base_tex
 public mat_flag_mr_tex = ~/gltf/types/mat_flag_mr_tex
@@ -67,10 +62,8 @@ public GpuDrawCall = ~/gltf/types/GpuDrawCall
 public GltfPushConstants = ~/gltf/types/GltfPushConstants
 public GridPushConstants = ~/gltf/types/GridPushConstants
 public GltfGpuStats = ~/gltf/types/GltfGpuStats
-
 public mosaic_gltf_shader = ~/gltf/shader/mosaic_gltf_shader
 public stage_grid_shader = ~/gltf/shader/stage_grid_shader
-
 public GpuPrimitiveRange = ~/gltf/renderer/GpuPrimitiveRange
 public GpuModel = ~/gltf/renderer/GpuModel
 public GltfAnimator = ~/gltf/renderer/GltfAnimator
@@ -86,6 +79,7 @@ public MosaicGltf = newtype struct {
     init = fun -> Self with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         sbox = /mem/alloc 'C (GG/GltfStore 'C) 1
         unwind defer /mem/free sbox
+
         sp = @sbox[0]
         sp.* <- (GG/GltfStore 'C).init ()
         Self{ .store_box = sbox }
@@ -119,3 +113,5 @@ public MosaicGltf = newtype struct {
         match self.store_box.
             val sbox => (@sbox[0]).activeCount ()
             null => 0
+
+GG = /grout/gltf

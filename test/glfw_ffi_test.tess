@@ -22,11 +22,15 @@ test glfw_init_and_vulkan_extensions = fun -> () with [
         want_surface = /unsafe/eraseAction. /c/cStr "VK_KHR_surface"
         found_surface = local false
         i = local USize 0
+
         while i < exts_sl.len.
             name = exts_sl[i]
+
             when name != null, /c/cStrEql name want_surface.
                 found_surface <- true
+
             i <- i + 1
+
         /ctrl/assert 'AssertionFailed found_surface. "VK_KHR_surface missing from GLFW required instance extensions"
 
 test api_config_and_composite_alpha = fun -> () with [/ctrl/Err].

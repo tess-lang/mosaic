@@ -1,7 +1,5 @@
 ;;; Primary desktop window, Vulkan surface, and SwapChain abstraction built on Layer 2 `/grout/window`.
 
-KW = /grout/window
-
 ;;; Render target returned by `Window.beginFrame` / `Window.withFrame` when a swapchain image is acquired.
 public FrameTarget = struct {
     .target: ~/gpu/types/RenderTarget
@@ -37,6 +35,7 @@ public Window = newtype struct {
         surf_opaque = local (opt ptr 'C Opaque) null
         vk_inst_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C Opaque) inst.handle
         rc = kwin.createVulkanSurfaceRaw vk_inst_opaque @surf_opaque
+
         when rc != ~/ffi/vk/VK_SUCCESS.
             ~/gpu/util/checkVk rc "glfwCreateWindowSurface failed"
 
@@ -82,6 +81,7 @@ public Window = newtype struct {
         when self.surface != null, inst.handle != null.
             ~/ffi/vk/vkDestroySurfaceKHR inst.handle self.surface null
             self.surface <- null
+
         (@self.grout_win).destroy ()
 
     ;;; Convenience one-shot initialization for windows created after `Gpu` already exists.
@@ -100,6 +100,7 @@ public Window = newtype struct {
         inst = dev.inst orelse /ctrl/fail 'InvalidState "Device missing instance"
         w = local beginPreinit inst config
         unwind defer w.destroyPreinit inst
+
         w.finalizePreinit gpu
         w
 
@@ -112,8 +113,10 @@ public Window = newtype struct {
         /host/Interop
     ].
         self.swap_chain.deinit ()
+
         when self.gpu is val gpu, gpu.device is val dev, dev.inst is val inst.
             self.destroyPreinit inst
+
         (@self.grout_win).destroy ()
         self.gpu <- null
 
@@ -224,9 +227,12 @@ public Window = newtype struct {
     ].
         size = self.extent ()
         view = self.swap_chain.beginFrame frame_id size cmd
+
         when view == null. return null
+
         fmt = self.surfaceFormat ()
         ext = self.swap_chain.extent
+
         FrameTarget{
             .target = ~/gpu/types/RenderTarget.fromVkView view ext fmt
             .extent = ext
@@ -273,9 +279,12 @@ public Window = newtype struct {
             null => do
                 cmd.submit ()
                 false
+
             val tgt => do
                 body tgt
                 self.endFrame cmd
                 cmd.submit ()
                 self.present ()
                 true
+
+KW = /grout/window

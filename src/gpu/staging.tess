@@ -16,9 +16,11 @@ public StagingBuffer = newtype struct {
         mb = buffers.create capacity usage mem_flags
         mapped = buffers.getMappedPtr mb
         mptr: opt ptr 'C buffer U8 = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C buffer U8) mapped
+
         when mptr == null.
             buffers.destroy mb
             /ctrl/fail 'MemoryMapFailed "staging buffer allocation was not persistently mapped"
+
         Self{
             .managed_buffer = mb
             .mapped_ptr = mptr
@@ -61,10 +63,12 @@ public StagingBuffer = newtype struct {
         byte_len = /instr/castWrap U64 bytes.len
         /ctrl/assert 'StagingBufferOverflow (start + byte_len <= self.capacity). "staging buffer capacity exceeded"
         base_ptr = self.mapped_ptr orelse /ctrl/fail 'InvalidState "staging buffer uninitialized"
+
         when bytes.len > 0.
             start_sz = /instr/castWrap USize start
             dst = /unsafe/eraseAction. base_ptr[start_sz ..< start_sz + bytes.len]
             /mem/copy dst bytes
+
         self.offset <- start + byte_len
         start
 

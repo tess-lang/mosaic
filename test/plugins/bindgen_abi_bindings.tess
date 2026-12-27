@@ -52,6 +52,7 @@ public ImportFuncDesc = struct {
 
 public WasmBridge = struct {
     .ctx: ptr 'C Opaque
+
     .call_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         name: str 'Constant
@@ -59,32 +60,39 @@ public WasmBridge = struct {
         results: ptr 'C slice WasmVal
         exn_fields_out: ptr 'C slice WasmVal
     -> WasmCallOut with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err])
+
     .save_scratch_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
     -> U32 with [/mem/Read 'C, /host/Interop])
+
     .reset_scratch_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         mark: U32
     -> () with [/mem/ReadWrite 'C, /host/Interop])
+
     .alloc_scratch_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         byte_len: U32
         align: U32
     -> U32 with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err])
+
     .write_mem0_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         offset: U32
         src: str 'C
     -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err])
+
     .read_mem0_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         offset: U32
         dst: str 'C
     -> () with [/mem/ReadWrite 'C, /host/Interop, /ctrl/Err])
+
     .resolve_tag_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         export_name: str 'Constant
     -> opt U32 with [/mem/Read 'C, /host/Interop])
+
     .tag_eq_fn: ptr 'C (fun
         ctx: ptr 'C Opaque
         a: U32
@@ -92,100 +100,15 @@ public WasmBridge = struct {
     -> Bool with [/mem/Read 'C, /host/Interop])
 }
 
-valI32 = fun v: I32 -> WasmVal.
-    { .kind = 0, .bits = /instr/castWrap U64 (/instr/castWrap U32 v) }
-
-valU32 = fun v: U32 -> WasmVal.
-    { .kind = 0, .bits = v }
-
-valI64 = fun v: I64 -> WasmVal.
-    { .kind = 1, .bits = /instr/castWrap U64 v }
-
-valU64 = fun v: U64 -> WasmVal.
-    { .kind = 1, .bits = v }
-
-valF32 = fun v: F32 -> WasmVal.
-    { .kind = 2, .bits = /refl/bitCast U32 v }
-
-valF64 = fun v: F64 -> WasmVal.
-    { .kind = 3, .bits = /refl/bitCast U64 v }
-
-valBool = fun v: Bool -> WasmVal.
-    { .kind = 0, .bits = if v. 1 else 0 }
-
-asI32 = fun v: WasmVal -> I32.
-    /instr/castWrap I32 (/instr/castWrap U32 v.bits)
-
-asU32 = fun v: WasmVal -> U32.
-    /instr/castWrap U32 v.bits
-
-asI64 = fun v: WasmVal -> I64.
-    /instr/castWrap I64 v.bits
-
-asU64 = fun v: WasmVal -> U64.
-    v.bits
-
-asF32 = fun v: WasmVal -> F32.
-    /refl/bitCast (/instr/castWrap U32 v.bits)
-
-asF64 = fun v: WasmVal -> F64.
-    /refl/bitCast v.bits
-
-asBool = fun v: WasmVal -> Bool.
-    /instr/castWrap U32 v.bits != 0
-
-zeroBytes = fun raw: ptr 'C buffer U8, byte_len: USize -> ().
-    i = local USize 0
-    while i < byte_len.
-        /unsafe/eraseAction (raw[i] <- 0)
-        i <- i + 1
-
-readAtomU32 = fun raw: ptr 'C buffer U8, off: U32, width: U32, signed: Bool -> U32.
-    acc = local U32 0
-    bi = local U32 0
-    while bi < width.
-        b: U32 = /unsafe/eraseAction raw[off + bi]
-        shift = bi * 8
-        acc <- acc bor /instr/shlWrap U32 b shift
-        bi <- bi + 1
-    when signed, width < 4, width > 0.
-        sign_bit = /instr/shlWrap U32 1 (width * 8 - 1)
-        when acc band sign_bit != 0.
-            mask = bnot /instr/shlWrap U32 1 (width * 8) - 1
-            acc <- acc bor mask
-    acc
-
-readAtomU64 = fun raw: ptr 'C buffer U8, off: U32, width: U32 -> U64.
-    acc = local U64 0
-    bi = local U32 0
-    while bi < width.
-        b: U64 = /unsafe/eraseAction raw[off + bi]
-        shift: U64 = bi * 8
-        acc <- acc bor /instr/shlWrap U64 b shift
-        bi <- bi + 1
-    acc
-
-writeAtomU32 = fun raw: ptr 'C buffer U8, off: U32, width: U32, v: U32 -> ().
-    bi = local U32 0
-    while bi < width.
-        shift = bi * 8
-        /unsafe/eraseAction (raw[off + bi] <- /instr/castWrap U8 (/instr/shrWrap U32 v shift))
-        bi <- bi + 1
-
-writeAtomU64 = fun raw: ptr 'C buffer U8, off: U32, width: U32, v: U64 -> ().
-    bi = local U32 0
-    while bi < width.
-        shift: U64 = bi * 8
-        /unsafe/eraseAction (raw[off + bi] <- /instr/castWrap U8 (/instr/shrWrap U64 v shift))
-        bi <- bi + 1
-
 public imported_memory_count : U32 = 1
+
 public imported_memories : array 1 ImportedMemoryDesc = [
     { .name = "ecs", .module = "grout", .symbol = "ecs", .wasm_index = 0, .initial_pages = 1, .has_max = true, .max_pages = 1024, .access = "read_write" }
 ]
 
 public imported_func_count : U32 = 0
 public exported_tag_count : U32 = 2
+
 public exported_tags : array 2 TagDesc = [
     { .export_name = "__tag_Reject", .display_name = "Reject", .payload_type = "unit" }
     { .export_name = "__tag_1", .display_name = "__tag_1", .payload_type = "i32" }
@@ -213,28 +136,6 @@ public verifyLayouts = fun -> () with [/ctrl/Err].
     /ctrl/assert 'LayoutMismatch (USize (/refl/alignOf BigRec) == 4). "BigRec alignment mismatch"
     /ctrl/assert 'LayoutMismatch (/refl/layoutHash BigRec == 0xc3e183594f2603c3). "BigRec layout_hash mismatch"
     ()
-
-checkCallOutcome = fun
-    bridge: ptr 'C WasmBridge
-    _fn_name: str 'Constant
-    out: WasmCallOut
--> () with [/mem/Read 'C, /host/Interop, /ctrl/Err].
-    when out.status == 0. return
-    when out.status == 2.
-        when
-            (bridge.resolve_tag_fn) bridge.ctx "__tag_Reject" is val tid
-            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
-        .
-            /ctrl/fail 'WasmException "Reject"
-        when
-            (bridge.resolve_tag_fn) bridge.ctx "__tag_1" is val tid
-            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
-        .
-            /ctrl/fail 'WasmException "__tag_1"
-        /ctrl/fail 'WasmException "uncaught Wasm exception"
-    when out.status == 1.
-        /ctrl/fail 'WasmTrap "Wasm trap during guest call"
-    /ctrl/fail 'WasmRuntimeError "Wasm runtime failure during guest call"
 
 public Guest = newtype struct {
     .bridge: WasmBridge
@@ -285,6 +186,7 @@ public Guest = newtype struct {
         b_ptr: ptr 'C WasmBridge = /unsafe/eraseAction (/refl/bitCast (ptr 'C WasmBridge) @b_loc)
         scratch_mark = (b_ptr.save_scratch_fn) b_ptr.ctx
         defer (b_ptr.reset_scratch_fn) b_ptr.ctx scratch_mark
+
         args_arr = local (undefined : array 3 WasmVal)
         args_p = @args_arr
         sret_off = (b_ptr.alloc_scratch_fn) b_ptr.ctx 24 4
@@ -317,14 +219,17 @@ public Guest = newtype struct {
         b_ptr: ptr 'C WasmBridge = /unsafe/eraseAction (/refl/bitCast (ptr 'C WasmBridge) @b_loc)
         scratch_mark = (b_ptr.save_scratch_fn) b_ptr.ctx
         defer (b_ptr.reset_scratch_fn) b_ptr.ctx scratch_mark
+
         args_arr = local (undefined : array 2 WasmVal)
         args_p = @args_arr
         p0_len = /instr/castWrap U32 arg0.len
+
         p0_off = if p0_len == 0. U32 0 else do
             off = (b_ptr.alloc_scratch_fn) b_ptr.ctx p0_len 1
             p0_c_buf: ptr 'C buffer U8 = /unsafe/eraseAction (/refl/bitCast (ptr 'C buffer U8) arg0.ptr)
             (b_ptr.write_mem0_fn) b_ptr.ctx off (/unsafe/eraseAction p0_c_buf[0 ..< arg0.len])
             off
+
         args_p[0] <- valU32 p0_off
         args_p[1] <- valU32 p0_len
         args_buf: ptr 'C buffer WasmVal = /unsafe/eraseAction (/refl/bitCast (ptr 'C buffer WasmVal) @args_arr)
@@ -388,3 +293,126 @@ public Guest = newtype struct {
         checkCallOutcome b_ptr "checked_div" call_out
         r0 = res_arr[0]
         asI32 r0
+
+valI32 = fun v: I32 -> WasmVal.
+    { .kind = 0, .bits = /instr/castWrap U64 (/instr/castWrap U32 v) }
+
+valU32 = fun v: U32 -> WasmVal.
+    { .kind = 0, .bits = v }
+
+valI64 = fun v: I64 -> WasmVal.
+    { .kind = 1, .bits = /instr/castWrap U64 v }
+
+valU64 = fun v: U64 -> WasmVal.
+    { .kind = 1, .bits = v }
+
+valF32 = fun v: F32 -> WasmVal.
+    { .kind = 2, .bits = /refl/bitCast U32 v }
+
+valF64 = fun v: F64 -> WasmVal.
+    { .kind = 3, .bits = /refl/bitCast U64 v }
+
+valBool = fun v: Bool -> WasmVal.
+    { .kind = 0, .bits = if v. 1 else 0 }
+
+asI32 = fun v: WasmVal -> I32.
+    /instr/castWrap I32 (/instr/castWrap U32 v.bits)
+
+asU32 = fun v: WasmVal -> U32.
+    /instr/castWrap U32 v.bits
+
+asI64 = fun v: WasmVal -> I64.
+    /instr/castWrap I64 v.bits
+
+asU64 = fun v: WasmVal -> U64.
+    v.bits
+
+asF32 = fun v: WasmVal -> F32.
+    /refl/bitCast (/instr/castWrap U32 v.bits)
+
+asF64 = fun v: WasmVal -> F64.
+    /refl/bitCast v.bits
+
+asBool = fun v: WasmVal -> Bool.
+    /instr/castWrap U32 v.bits != 0
+
+zeroBytes = fun raw: ptr 'C buffer U8, byte_len: USize -> ().
+    i = local USize 0
+
+    while i < byte_len.
+        /unsafe/eraseAction (raw[i] <- 0)
+        i <- i + 1
+
+readAtomU32 = fun raw: ptr 'C buffer U8, off: U32, width: U32, signed: Bool -> U32.
+    acc = local U32 0
+    bi = local U32 0
+
+    while bi < width.
+        b: U32 = /unsafe/eraseAction raw[off + bi]
+        shift = bi * 8
+        acc <- acc bor /instr/shlWrap U32 b shift
+        bi <- bi + 1
+
+    when signed, width < 4, width > 0.
+        sign_bit = /instr/shlWrap U32 1 (width * 8 - 1)
+
+        when acc band sign_bit != 0.
+            mask = bnot /instr/shlWrap U32 1 (width * 8) - 1
+            acc <- acc bor mask
+
+    acc
+
+readAtomU64 = fun raw: ptr 'C buffer U8, off: U32, width: U32 -> U64.
+    acc = local U64 0
+    bi = local U32 0
+
+    while bi < width.
+        b: U64 = /unsafe/eraseAction raw[off + bi]
+        shift: U64 = bi * 8
+        acc <- acc bor /instr/shlWrap U64 b shift
+        bi <- bi + 1
+
+    acc
+
+writeAtomU32 = fun raw: ptr 'C buffer U8, off: U32, width: U32, v: U32 -> ().
+    bi = local U32 0
+
+    while bi < width.
+        shift = bi * 8
+        /unsafe/eraseAction (raw[off + bi] <- /instr/castWrap U8 (/instr/shrWrap U32 v shift))
+        bi <- bi + 1
+
+writeAtomU64 = fun raw: ptr 'C buffer U8, off: U32, width: U32, v: U64 -> ().
+    bi = local U32 0
+
+    while bi < width.
+        shift: U64 = bi * 8
+        /unsafe/eraseAction (raw[off + bi] <- /instr/castWrap U8 (/instr/shrWrap U64 v shift))
+        bi <- bi + 1
+
+checkCallOutcome = fun
+    bridge: ptr 'C WasmBridge
+    _fn_name: str 'Constant
+    out: WasmCallOut
+-> () with [/mem/Read 'C, /host/Interop, /ctrl/Err].
+    when out.status == 0. return
+
+    when out.status == 2.
+        when
+            (bridge.resolve_tag_fn) bridge.ctx "__tag_Reject" is val tid
+            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
+        .
+            /ctrl/fail 'WasmException "Reject"
+
+        when
+            (bridge.resolve_tag_fn) bridge.ctx "__tag_1" is val tid
+            (bridge.tag_eq_fn) bridge.ctx out.exn_tag tid
+        .
+            /ctrl/fail 'WasmException "__tag_1"
+
+        /ctrl/fail 'WasmException "uncaught Wasm exception"
+
+    when out.status == 1.
+        /ctrl/fail 'WasmTrap "Wasm trap during guest call"
+
+    /ctrl/fail 'WasmRuntimeError "Wasm runtime failure during guest call"

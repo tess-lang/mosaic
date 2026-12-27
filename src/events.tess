@@ -7,10 +7,9 @@
 ;;; - Double-buffered cursor-tracked queued event channels (`send`, `read`, `EventReader`)
 ;;; - Built-in portable `EngineEvents` automatically dispatched by `PluginHost`.
 
-Ecs = /grout/ecs
-
 ;;; Re-exported core event handle and control-flow types.
 public EntityId = Ecs/EntityId
+
 public Component = Ecs/Component
 public Event = Ecs/Event
 public EventId = Ecs/EventId
@@ -24,6 +23,7 @@ public GroutEvents = Ecs/GroutEvents
 
 ;;; Standard event handler priorities (lower runs earlier; ties break by registration order).
 public priority_first = Ecs/priority_first
+
 public priority_early = Ecs/priority_early
 public priority_normal = Ecs/priority_normal
 public priority_late = Ecs/priority_late
@@ -31,6 +31,7 @@ public priority_last = Ecs/priority_last
 
 ;;; Dual-target callback function pointer types.
 public HandlerFn = Ecs/SdkHandlerFn
+
 public StatefulHandlerFn = Ecs/SdkStatefulHandlerFn
 public TagHandlerFn = Ecs/SdkTagHandlerFn
 public GlobalHandlerFn = Ecs/SdkGlobalHandlerFn
@@ -292,3 +293,5 @@ public read = Ecs/sdkReadEvents
 
 ;;; Clear both buffers of the queued event channel for `ev`.
 public clearQueue = Ecs/sdkClearQueue
+
+Ecs = /grout/ecs

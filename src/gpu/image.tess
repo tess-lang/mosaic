@@ -1,7 +1,5 @@
 ;;; Generational GPU image handle and bindless `VulkanAllocator`-backed `ImageStore`.
 
-Alloc = ~/gpu/alloc
-
 ;;; Maximum bindless sampled-image descriptor capacity.
 public max_capacity: U32 = 65535
 
@@ -49,8 +47,6 @@ public default_usage: ~/ffi/vk/VkImageUsageFlags =
 public default_mem_flags: ~/ffi/vk/VkMemoryPropertyFlags =
     ~/ffi/vk/VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
 
-ImagePool = /mem/SlotMap 'C ImageEntry
-
 ;;; Generational pool managing bindless GPU images backed by `VulkanAllocator`.
 public ImageStore = newtype struct {
     .device: ~/ffi/vk/VkDevice = null
@@ -74,6 +70,7 @@ public ImageStore = newtype struct {
             .../refl/defaults
         }
 
+    ;; tess-lint: allow(empty_catch) -- infallible ImagePool teardown cannot unwind on GPU destroy
     ;;; Destroy all live image views, images, and allocations, then release the slot pool.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
@@ -84,12 +81,16 @@ public ImageStore = newtype struct {
         when self.allocator is val alloc.
             slots = self.pool.slots.slice ()
             i = local USize 0
+
             while i < slots.len.
                 slot = slots[i]
+
                 when slot.alive.
                     ~/ffi/vk/vkDestroyImageView self.device slot.value.state.view null
                     alloc.destroyImage slot.value.state.handle slot.value.state.allocation catch ()
+
                 i <- i + 1
+
         self.pool.deinit ()
         self.allocator <- null
 
@@ -104,7 +105,9 @@ public ImageStore = newtype struct {
         mem_flags: ~/ffi/vk/VkMemoryPropertyFlags
     -> Image with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /host/Interop, /ctrl/Err].
         /ctrl/assert 'InvalidArgument (width > 0 and height > 0). "image dimensions must be > 0"
+
         eff_mips = if mip_levels == 0. U32 1 else mip_levels
+
         alloc = self.allocator orelse /ctrl/fail 'InvalidState "ImageStore missing VulkanAllocator"
 
         storage_index = self.pool.reserveSlot self.max_images
@@ -132,12 +135,14 @@ public ImageStore = newtype struct {
         unwind defer (alloc.destroyImage res.image res.alloc catch ())
 
         is_depth = format == ~/ffi/vk/VK_FORMAT_D32_SFLOAT or format == ~/ffi/vk/VK_FORMAT_D24_UNORM_S8_UINT
+
         aspect: ~/ffi/vk/VkImageAspectFlags = if is_depth.
             ~/ffi/vk/VK_IMAGE_ASPECT_DEPTH_BIT
         else
             ~/ffi/vk/VK_IMAGE_ASPECT_COLOR_BIT
 
         ident: ~/ffi/vk/VkComponentSwizzle = ~/ffi/vk/VK_COMPONENT_SWIZZLE_IDENTITY
+
         vci = local ~/ffi/vk/VkImageViewCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO
             .pNext = null
@@ -146,6 +151,7 @@ public ImageStore = newtype struct {
             .viewType = ~/ffi/vk/VK_IMAGE_VIEW_TYPE_2D
             .format = format
             .components = { .r = ident, .g = ident, .b = ident, .a = ident }
+
             .subresourceRange = {
                 .aspectMask = aspect
                 .baseMipLevel = 0
@@ -179,6 +185,7 @@ public ImageStore = newtype struct {
                 .pBufferInfo = null
                 .pTexelBufferView = null
             }
+
             ~/ffi/vk/vkUpdateDescriptorSets self.device 1 (~/util/asCPtr @wds) 0 null
 
         h = self.pool.commitSlot storage_index {
@@ -186,6 +193,7 @@ public ImageStore = newtype struct {
             .height = height
             .mip_levels = eff_mips
             .format = format
+
             .state = {
                 .handle = res.image
                 .view = vk_view
@@ -193,6 +201,7 @@ public ImageStore = newtype struct {
                 .allocation = res.alloc
             }
         }
+
         Image{
             .storage_index = h.storage_index
             .generation = h.generation
@@ -284,3 +293,7 @@ public ImageStore = newtype struct {
         entry = self.pool.remove img.storage_index img.generation
         ~/ffi/vk/vkDestroyImageView self.device entry.state.view null
         alloc.destroyImage entry.state.handle entry.state.allocation
+
+ImagePool = /mem/SlotMap 'C ImageEntry
+
+Alloc = ~/gpu/alloc

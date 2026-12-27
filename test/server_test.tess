@@ -28,6 +28,7 @@ test mosaic_headless_server_bind_and_step = fun -> () with [
                 .max_peers = 4
             }
             defer srv.deinit ()
+
             /testing/expect. srv.localPort () != 0
             /testing/expect. srv.connectedCount () == 0
             /testing/expect. srv.isRunning ()
@@ -40,14 +41,18 @@ test mosaic_headless_server_bind_and_step = fun -> () with [
                 fun _ns, _w, _ev, _t. ()
                 fun ctx.
                     ticks_seen <- ticks_seen + 1
+
                     when ctx.emit_snapshot. snaps_seen <- snaps_seen + 1
+
             /testing/expect. n1 == 1
 
             n2 = srv.step 151
                 fun _ns, _w, _ev, _t. ()
                 fun ctx.
                     ticks_seen <- ticks_seen + 1
+
                     when ctx.emit_snapshot. snaps_seen <- snaps_seen + 1
+
             /testing/expect. n2 == 3
             /testing/expect. ticks_seen == 4
             /testing/expect. snaps_seen >= 1

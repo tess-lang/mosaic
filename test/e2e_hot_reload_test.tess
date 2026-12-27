@@ -7,14 +7,7 @@
 ;;; - Native `--emit=sharedlib` `.so` custom render pass hot reload (`HotRenderPass` + `NativeReloader`)
 ;;;   with `export_state` -> `on_reload` state handoff and compile-error rollback.
 
-Gfx = /grout/gfx
-Reload = /grout/reload
 World = /grout/ecs/World 'C 'C
-GroutGfxVk = /mosaic/gpu/grout_gfx
-HotPass = /mosaic/render2d/hot_pass
-PH = /mosaic/plugin/host
-Atlas = /mosaic/render2d/atlas
-Ren = /mosaic/sdk/render
 
 ;; Inline `spirv64` test shaders (v1 and v2 with distinct constant output color & distinct `spv_hash`)
 
@@ -25,8 +18,10 @@ private fullscreen_v1 = shader [/attr/target .spirv64].
 
     public vert = fun -> () with [/attr/stage .vertex, /mem/Read 'Input, /mem/Write 'Output].
         vi = vertex_index
+
         x : F32 = if vi == 1. 3.0 else -1.0
         y : F32 = if vi == 2. 3.0 else -1.0
+
         position <- /math/vec4 x y 0.0 1.0
 
     public frag = fun -> () with [/attr/stage .fragment, /mem/Write 'Output].
@@ -51,8 +46,10 @@ private fullscreen_v2 = shader [/attr/target .spirv64].
         /mem/Write 'Output
     ].
         vi = vertex_index
+
         x : F32 = if vi == 1. 3.0 else -1.0
         y : F32 = if vi == 2. 3.0 else -1.0
+
         position <- /math/vec4 x y 0.0 1.0
         p : TintPC = pc
         vs_tint <- p.color
@@ -203,6 +200,14 @@ private readMosaicAsset = fun rel_from_repo: str 'Constant, rel_from_mosaic: str
         p = /mosaic/util/resolvePath 'C rel_from_repo rel_from_mosaic
         /fs/readFile 'C p
 
+Gfx = /grout/gfx
+Reload = /grout/reload
+GroutGfxVk = /mosaic/gpu/grout_gfx
+HotPass = /mosaic/render2d/hot_pass
+PH = /mosaic/plugin/host
+Atlas = /mosaic/render2d/atlas
+Ren = /mosaic/sdk/render
+
 test end_to_end_five_axis_live_hot_reload = fun -> () with [
     /mem/ReadWrite 'Shared
     /mem/ReadWrite 'C
@@ -218,27 +223,35 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         empty_exts = local [null : /c/CStr]
                         inst = local /mosaic/gpu/inst/Instance.init true "mosaic_e2e_hot_reload_test" /mosaic/api/engine_version (empty_exts[0 ..< 0])
                         defer inst.deinit ()
+
                         dev = local /mosaic/gpu/device/Device.init @inst null
                         defer dev.deinit ()
+
                         gpu = /mem/create 'C /mosaic/gpu/gpu/Gpu
                         defer /mem/destroy gpu
+
                         gpu.* <- /mosaic/gpu/gpu/Gpu.init @dev
                         defer gpu.deinit ()
 
                         ;; Axis 1 & 4: Boot Wasm32 sandbox mods via PluginHost and mount `.tesspack` into `AssetServer`
                         gp_bytes = readMosaicAsset "mosaic/tess-out/plugins/sandbox_gameplay.wasm" "tess-out/plugins/sandbox_gameplay.wasm"
                         defer /mem/free gp_bytes
+
                         bm_v1 = readMosaicAsset "mosaic/tess-out/plugins/sandbox_behavior_mod.wasm" "tess-out/plugins/sandbox_behavior_mod.wasm"
                         defer /mem/free bm_v1
+
                         bm_v2 = readMosaicAsset "mosaic/tess-out/plugins/sandbox_behavior_mod_v2.wasm" "tess-out/plugins/sandbox_behavior_mod_v2.wasm"
                         defer /mem/free bm_v2
+
                         rp_bytes = readMosaicAsset "mosaic/tess-out/plugins/sandbox_render.wasm" "tess-out/plugins/sandbox_render.wasm"
                         defer /mem/free rp_bytes
+
                         pack_bytes = readMosaicAsset "mosaic/tess-out/sandbox.tesspack" "tess-out/sandbox.tesspack"
                         defer /mem/free pack_bytes
 
                         host = local PH/PluginHost.init ()
                         defer (host.deinit () catch ())
+
                         rel = host.initReloader Reload/GuestReloaderConfig{
                             .poll_interval = /time/Duration.zero
                             .debounce_window = /time/Duration.zero
@@ -259,10 +272,13 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         _ = host.registerWasmMod rp_bytes (PH/appPluginPolicy ())
                         rep = local host.bootstrap ()
                         defer rep.deinit ()
+
                         rep.requireOk ()
 
                         in_repo = /fs/exists 'C "mosaic/package.tess"
+
                         bm_src : str 'Constant = if in_repo. "mosaic/examples/sandbox/mods/behavior/main.tess" else "examples/sandbox/mods/behavior/main.tess"
+
                         empty_deps = /mem/emptySlice 'Constant str 'Constant
                         rel.watchMod "mosaic.sandbox.behavior" bm_src empty_deps
 
@@ -277,13 +293,16 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         ;; Axis 3: `/grout/gfx` Vulkan 1.3 backend + inline `spirv64` render & compute + atomic shader hot reload
                         gfx_bk = /mem/create 'C GroutGfxVk/VulkanGfxBackend
                         defer /mem/destroy gfx_bk
+
                         gfx_bk.* <- GroutGfxVk/VulkanGfxBackend.init gpu .r8g8b8a8_unorm
                         defer gfx_bk.deinit ()
 
                         cmd = /mem/create 'C /mosaic/gpu/cmd/CommandBuffer
                         defer /mem/destroy cmd
+
                         cmd.* <- /mosaic/gpu/cmd/CommandBuffer.initWithCapacity gpu 262144
                         defer (cmd.deinit () catch ())
+
                         cmd.reset ()
                         gfx_bk.beginFrame cmd null
 
@@ -296,27 +315,34 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         GroutGfxVk/runGroutGfx gfx_bk fun.
                             sh_h <- Gfx/registerShaderBlob fullscreen_v1.blob
                             comp_sh = Gfx/registerShaderBlob noop_compute.blob
+
                             rt_tex <- Gfx/GroutGfx.createTexture Gfx/TextureDesc{
                                 .width = 64
                                 .height = 64
                                 .format = .rgba8_unorm
                                 .usage = Gfx/tex_usage_render_attachment bor Gfx/tex_usage_sampled
                             }
+
                             ubuf <- Gfx/GroutGfx.createBuffer Gfx/BufferDesc{
                                 .size_bytes = 64
                                 .usage = Gfx/buf_usage_uniform bor Gfx/buf_usage_copy_dst
                             }
+
                             Gfx/writeUniform ubuf 0 (U32 42)
+
                             pipe_h <- Gfx/GroutGfx.createRenderPipeline Gfx/RenderPipelineDesc{
                                 .shader = sh_h
                                 .color_format = .rgba8_unorm
                             }
+
                             comp_pipe_h <- Gfx/GroutGfx.createComputePipeline Gfx/ComputePipelineDesc{
                                 .shader = comp_sh
                             }
+
                             Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex, .clear_r = 0.1, .clear_g = 0.2, .clear_b = 0.3, .clear_a = 1.0 } fun.
                                 Gfx/GroutGfx.setPipeline pipe_h
                                 Gfx/GroutGfx.draw 3 1 0 0
+
                             Gfx/withComputePass fun.
                                 Gfx/GroutGfx.setPipeline comp_pipe_h
                                 Gfx/GroutGfx.dispatch 1 1 1
@@ -331,10 +357,12 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         v2_bytes = /unsafe/eraseAction. /mem/sliceAsBytes fullscreen_v2.blob.spirv
                         ok_swap = local false
                         bad_swap = local true
+
                         GroutGfxVk/runGroutGfx gfx_bk fun.
                             ok_swap <- Gfx/GroutGfx.replaceShader sh_h fullscreen_v2.blob.spv_hash v2_bytes fullscreen_v2.blob.manifest_json
                             corrupt = local [U8 0, 1, 2, 3]
                             bad_swap <- Gfx/GroutGfx.replaceShader sh_h 999999 corrupt[0 ..< 4] "{ \"schema_version\": 999 }"
+
                         /testing/expect ok_swap
                         /testing/expect. not bad_swap
                         /testing/expectEqual fullscreen_v2.blob.spv_hash (gfx_bk.shaderHash sh_h)
@@ -343,11 +371,13 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         ;; Re-render using the hot-swapped Vulkan pipeline with push constants and 0 validation errors
                         cmd.reset ()
                         gfx_bk.beginFrame cmd null
+
                         GroutGfxVk/runGroutGfx gfx_bk fun.
                             Gfx/withRenderPass Gfx/RenderPassDesc{ .target = rt_tex } fun.
                                 Gfx/GroutGfx.setPipeline pipe_h
                                 Gfx/pushConstants 0 TintPC{}
                                 Gfx/GroutGfx.draw 3 1 0 0
+
                         gfx_bk.endFrame ()
                         cmd.submit ()
                         gpu.waitDeviceIdle ()
@@ -364,6 +394,7 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                                 wb.appendSlice bm_v2
                                 (Reload/CompiledWasm 'C){ .ok = true, .wasm_bytes = wb }
                         defer ev_wasm.deinit ()
+
                         /testing/expect. ev_wasm.outcome == .reloaded
                         /testing/expectEqual (U64 2) ev_wasm.generation
                         /testing/expectEqual ents_before ((host.world ()).entityCount ())
@@ -404,8 +435,10 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         std_root : str 'Constant = if in_repo. "base" else "../base"
                         tmp_dir : str 'Constant = if in_repo. "mosaic/tess-out/e2e-hot-pass" else "tess-out/e2e-hot-pass"
                         src_file : str 'Constant = if in_repo. "mosaic/tess-out/e2e-hot-pass/pass.tess" else "tess-out/e2e-hot-pass/pass.tess"
+
                         /fs/mkdir 'C tmp_dir
                         defer (/fs/removeTree 'C tmp_dir catch false)
+
                         /fs/writeBytes 'C src_file overlay_pass_v1_src
 
                         hp = local HotPass/HotRenderPass.init "overlay_pass" tess_bin std_root Reload/NativeReloaderConfig{
@@ -413,12 +446,15 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                             .debounce_window = /time/Duration.zero
                         }
                         defer hp.deinit ()
+
                         hp.load src_file tmp_dir
 
                         rq = /mem/create 'C (Ren/RenderQueue 'C)
                         defer /mem/destroy rq
+
                         rq.* <- (Ren/RenderQueue 'C).empty
                         defer rq.deinit ()
+
                         rq.setHandles 1 2 1 [128, 128]
 
                         ;; v1: starts at 10, +1 -> 11, marker = 1011, submits 1 quad
@@ -431,6 +467,7 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         /fs/writeBytes 'C src_file overlay_pass_v2_src
                         ev_v2 = local hp.reloadNow ()
                         defer ev_v2.deinit ()
+
                         /testing/expect. ev_v2.outcome == .reloaded
                         rq.clearFrame ()
                         t2 = hp.execute rq 0.016
@@ -442,6 +479,7 @@ test end_to_end_five_axis_live_hot_reload = fun -> () with [
                         /fs/writeBytes 'C src_file "this is invalid tess syntax (("
                         ev_bad = local hp.reloadNow ()
                         defer ev_bad.deinit ()
+
                         /testing/expect. ev_bad.outcome == .compile_failed
                         t3 = hp.execute rq 0.016
                         /testing/expectEqual (I32 31) t3

@@ -5,110 +5,6 @@
 ;;; atomic live shader replacement (`replaceShader` / `ShaderPipelineSwapper`) with rollback
 ;;; on invalid SPIR-V, and zero-overhead `where` handler dispatch via `runGroutGfx`.
 
-Gfx = /grout/gfx
-Reload = /grout/reload
-Vk = ~/ffi/vk
-
-ByteBuf = /mem/ArrayList 'C U8
-ShaderManifest = ~/gpu/shader/ShaderManifest
-
-private mapTextureFormat = fun fmt: Gfx/TextureFormat, surf_fmt: ~/gpu/types/Format -> ~/gpu/types/Format.
-    match fmt.
-        .rgba8_unorm => .r8g8b8a8_unorm
-        .rgba8_srgb => .r8g8b8a8_srgb
-        .bgra8_unorm => .b8g8r8a8_unorm
-        .bgra8_srgb => .b8g8r8a8_srgb
-        .rgba16_float => .r16g16b16a16_sfloat
-        .rgba32_float => .r32g32b32a32_sfloat
-        .r8_unorm => .r8_unorm
-        .rg8_unorm => .r8g8_unorm
-        .bc1_rgba_unorm => .bc1_rgba_unorm
-        .bc1_rgba_srgb => .bc1_rgba_srgb
-        .bc3_rgba_unorm => .bc3_unorm
-        .bc3_rgba_srgb => .bc3_srgb
-        .bc4_r_unorm => .bc4_unorm
-        .bc5_rg_unorm => .bc5_unorm
-        .bc7_rgba_unorm => .bc7_unorm
-        .bc7_rgba_srgb => .bc7_srgb
-        .depth32_float => .d32_sfloat
-        .depth24_plus_stencil8 => .d24_unorm_s8_uint
-        .surface_preferred => surf_fmt
-
-private mapBufferUsage = fun usage: U32 -> Vk/VkBufferUsageFlags.
-    out = local Vk/VkBufferUsageFlags Vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
-    when usage band Gfx/buf_usage_vertex != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
-    when usage band Gfx/buf_usage_index != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_INDEX_BUFFER_BIT
-    when usage band Gfx/buf_usage_uniform != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
-    when usage band Gfx/buf_usage_storage != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-    when usage band Gfx/buf_usage_copy_src != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
-    when usage band Gfx/buf_usage_copy_dst != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT
-    when usage band Gfx/buf_usage_indirect != 0.
-        out <- out bor Vk/VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
-    out
-
-private VkGfxShaderSlot = struct {
-    .handle: Gfx/ShaderHandle = Gfx/ShaderHandle.invalid
-    .name: ByteBuf = ByteBuf.empty
-    .target: /gpu/ShaderTarget = .spirv32
-    .spv_hash: U64 = 0
-    .module: ~/gpu/gpu/ShaderModule = ~/gpu/gpu/ShaderModule{ .handle = null }
-    .meta: ShaderManifest = ShaderManifest{}
-    .replace_count: U32 = 0
-    .alive: Bool = false
-}
-
-private VkGfxBufferSlot = struct {
-    .handle: Gfx/BufferHandle = Gfx/BufferHandle.invalid
-    .raw: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
-    .size_bytes: U32 = 0
-    .usage: U32 = 0
-    .alive: Bool = false
-}
-
-private VkGfxTextureSlot = struct {
-    .handle: Gfx/TextureHandle = Gfx/TextureHandle.invalid
-    .image: ~/gpu/image/Image = ~/gpu/image/Image{ .storage_index = 0, .generation = 0 }
-    .width: U32 = 0
-    .height: U32 = 0
-    .format: ~/gpu/types/Format = .r8g8b8a8_unorm
-    .alive: Bool = false
-}
-
-private VkGfxSamplerSlot = struct {
-    .handle: Gfx/SamplerHandle = Gfx/SamplerHandle.invalid
-    .sampler: ~/gpu/sampler/Sampler = ~/gpu/sampler/Sampler{ .storage_index = 0 }
-    .alive: Bool = false
-}
-
-private VkGfxPipelineSlot = struct {
-    .handle: Gfx/PipelineHandle = Gfx/PipelineHandle.invalid
-    .is_compute: Bool = false
-    .shader: Gfx/ShaderHandle = Gfx/ShaderHandle.invalid
-    .render_desc: Gfx/RenderPipelineDesc = Gfx/RenderPipelineDesc{}
-    .raw: ~/gpu/pipeline/RawPipeline = ~/gpu/pipeline/RawPipeline{ .../refl/defaults }
-    .alive: Bool = false
-}
-
-private VkGfxBindGroupSlot = struct {
-    .handle: Gfx/BindGroupHandle = Gfx/BindGroupHandle.invalid
-    .set_index: U32 = 0
-    .entry_count: U32 = 0
-    .alive: Bool = false
-}
-
-ShaderList = /mem/ArrayList 'C VkGfxShaderSlot
-BufferList = /mem/ArrayList 'C VkGfxBufferSlot
-TextureList = /mem/ArrayList 'C VkGfxTextureSlot
-SamplerList = /mem/ArrayList 'C VkGfxSamplerSlot
-PipelineList = /mem/ArrayList 'C VkGfxPipelineSlot
-BindGroupList = /mem/ArrayList 'C VkGfxBindGroupSlot
-
 ;;; Native Vulkan 1.3 backend implementing Layer 2 `/grout/gfx/GroutGfx` and `ShaderPipelineSwapper`.
 public VulkanGfxBackend = newtype struct {
     .gpu: ptr 'C ~/gpu/gpu/Gpu
@@ -161,6 +57,7 @@ public VulkanGfxBackend = newtype struct {
         self.in_compute_pass <- false
         self.bound_pipeline <- null
 
+    ;; tess-lint: allow(empty_catch) -- infallible VulkanGfxBackend teardown cannot unwind on GPU destroy
     ;;; Destroy all live Vulkan pipelines, shaders, buffers, and textures owned by this backend.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
@@ -172,133 +69,61 @@ public VulkanGfxBackend = newtype struct {
         dev = self.gpu.deviceHandle ()
 
         pi = local USize 0
+
         while pi < self.pipelines.len ().
             pp = self.pipelines.getPtr pi catch unreachable
+
             when pp.alive.
                 pp.raw.deinit self.gpu
                 pp.alive <- false
+
             pi <- pi + 1
+
         self.pipelines.deinit ()
 
         si = local USize 0
+
         while si < self.shaders.len ().
             sp = self.shaders.getPtr si catch unreachable
+
             when sp.alive, dev != null.
                 sp.module.deinit dev
                 sp.alive <- false
+
             sp.name.deinit ()
             sp.meta.deinit ()
             si <- si + 1
+
         self.shaders.deinit ()
 
         bi = local USize 0
+
         while bi < self.buffers.len ().
             bp = self.buffers.getPtr bi catch unreachable
+
             when bp.alive.
                 self.gpu.destroyRawBuffer bp.raw catch ()
                 bp.alive <- false
+
             bi <- bi + 1
+
         self.buffers.deinit ()
 
         ti = local USize 0
+
         while ti < self.textures.len ().
             tp = self.textures.getPtr ti catch unreachable
+
             when tp.alive.
                 self.gpu.destroyImage tp.image catch ()
                 tp.alive <- false
+
             ti <- ti + 1
+
         self.textures.deinit ()
 
         self.samplers.deinit ()
         self.bind_groups.deinit ()
-
-    private findShaderIdx = fun self: ptr $R Self, h: Gfx/ShaderHandle -> opt USize with [
-        /mem/Read R
-        /mem/Read 'C
-    ].
-        i = local USize 0
-        while i < self.shaders.len ().
-            sp = self.shaders.getPtr i catch unreachable
-            when sp.alive, sp.handle == h. return i
-            i <- i + 1
-        null
-
-    private findShaderIdxByName = fun self: ptr $R Self, name: str $Rn -> opt USize
-        with [/mem/Read R, /mem/Read Rn, /mem/Read 'C].
-            i = local USize 0
-            while i < self.shaders.len ().
-                sp = self.shaders.getPtr i catch unreachable
-                when sp.alive, /str/eql (sp.name.slice ()) name. return i
-                i <- i + 1
-            null
-
-    private findBufferIdx = fun self: ptr $R Self, h: Gfx/BufferHandle -> opt USize with [
-        /mem/Read R
-        /mem/Read 'C
-    ].
-        i = local USize 0
-        while i < self.buffers.len ().
-            bp = self.buffers.getPtr i catch unreachable
-            when bp.alive, bp.handle == h. return i
-            i <- i + 1
-        null
-
-    private findTextureIdx = fun self: ptr $R Self, h: Gfx/TextureHandle -> opt USize with [
-        /mem/Read R
-        /mem/Read 'C
-    ].
-        i = local USize 0
-        while i < self.textures.len ().
-            tp = self.textures.getPtr i catch unreachable
-            when tp.alive, tp.handle == h. return i
-            i <- i + 1
-        null
-
-    private findPipelineIdx = fun self: ptr $R Self, h: Gfx/PipelineHandle -> opt USize with [
-        /mem/Read R
-        /mem/Read 'C
-    ].
-        i = local USize 0
-        while i < self.pipelines.len ().
-            pp = self.pipelines.getPtr i catch unreachable
-            when pp.alive, pp.handle == h. return i
-            i <- i + 1
-        null
-
-    private buildPipelineForShader = fun
-        self: ptr $R Self
-        sh_mod: ~/gpu/gpu/ShaderModule
-        meta: ptr $Rm ShaderManifest
-        is_compute: Bool
-        rdesc: Gfx/RenderPipelineDesc
-    -> ~/gpu/pipeline/RawPipeline with [
-        /mem/Read R
-        /mem/Read Rm
-        /mem/ReadWrite 'C
-        /mem/Alloc 'C
-        /host/Interop
-        /ctrl/Err
-    ].
-        pc_arr = local [Vk/VkPushConstantRange{
-            .stageFlags = meta.push_constant_stages.toVk ()
-            .offset = meta.push_constant_offset
-            .size = meta.push_constant_size
-        }]
-        pc_sl = if
-            meta.has_push_constant
-            meta.push_constant_size > 0
-        .
-            (@pc_arr)[0 ..< 1] else (@pc_arr)[0 ..< 0]
-
-        if is_compute.
-            c_entry = meta.compEntryCStr ()
-            ~/gpu/pipeline/RawPipeline.compute self.gpu sh_mod c_entry pc_sl
-        else do
-            v_entry = meta.vertEntryCStr ()
-            f_entry = meta.fragEntryCStr ()
-            dims : ~/gpu/pipeline/PipelineDimensions = if rdesc.depth_test. .d3d else .d2d
-            vk_fmt = ~/gpu/types/formatToVk (mapTextureFormat rdesc.color_format self.surface_format)
-            ~/gpu/pipeline/RawPipeline.graphicsWithEntries self.gpu sh_mod v_entry sh_mod f_entry dims vk_fmt .s1 pc_sl
 
     ;;; Register a SPIR-V shader binary + manifest, creating a real Vulkan `VkShaderModule`.
     registerShader = fun
@@ -320,16 +145,19 @@ public VulkanGfxBackend = newtype struct {
     ].
         meta = local ShaderManifest.parseLenient manifest_json
         unwind defer meta.deinit ()
+
         sm = local self.gpu.createShaderModuleBytes spv_bytes
         dev = self.gpu.deviceHandle ()
         unwind defer when dev != null. sm.deinit dev
 
         nm_buf = local ByteBuf.empty
         unwind defer nm_buf.deinit ()
+
         nm_buf.appendSlice name
 
         hid = Gfx/ShaderHandle self.next_shader_id
         self.next_shader_id <- self.next_shader_id + 1
+
         self.shaders.append VkGfxShaderSlot{
             .handle = hid
             .name = nm_buf
@@ -340,6 +168,7 @@ public VulkanGfxBackend = newtype struct {
             .replace_count = 0
             .alive = true
         }
+
         hid
 
     ;;; Atomically validate and replace a registered shader and all live pipelines referencing it.
@@ -360,6 +189,7 @@ public VulkanGfxBackend = newtype struct {
     ].
         sidx = self.findShaderIdx handle orelse return false
         sp = self.shaders.getPtr sidx catch unreachable
+
         when sp.spv_hash != 0, sp.spv_hash == spv_hash. return true
 
         do
@@ -383,10 +213,12 @@ public VulkanGfxBackend = newtype struct {
             pi = local USize 0
             while pi < self.pipelines.len ().
                 pp = self.pipelines.getPtr pi catch unreachable
+
                 when pp.alive, pp.shader == handle.
                     np = self.buildPipelineForShader new_mod @new_meta pp.is_compute pp.render_desc
                     rebuilt_idxs.append pi
                     rebuilt_pipes.append np
+
                 pi <- pi + 1
 
             ;; Commit atomically after waiting for GPU idle
@@ -429,6 +261,7 @@ public VulkanGfxBackend = newtype struct {
                 ok = self.replaceShader sh_h entry.spv_hash entry.spv_bytes entry.manifest_json
                 unless ok.
                     /ctrl/fail 'ShaderSwapFailed "failed to rebuild Vulkan pipeline for swapped inline shader"
+
             null => do
                 tgt : /gpu/ShaderTarget = if entry.target == 1. .spirv64 else .spirv32
                 _ = self.registerShader entry.name tgt entry.spv_hash entry.spv_bytes entry.manifest_json
@@ -462,6 +295,115 @@ public VulkanGfxBackend = newtype struct {
             bp = self.buffers.getPtr bidx catch unreachable
             self.gpu.rawBufferAddress bp.raw
 
+    private findShaderIdx = fun self: ptr $R Self, h: Gfx/ShaderHandle -> opt USize with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        i = local USize 0
+
+        while i < self.shaders.len ().
+            sp = self.shaders.getPtr i catch unreachable
+
+            when sp.alive, sp.handle == h. return i
+
+            i <- i + 1
+
+        null
+
+    private findShaderIdxByName = fun self: ptr $R Self, name: str $Rn -> opt USize
+        with [/mem/Read R, /mem/Read Rn, /mem/Read 'C].
+            i = local USize 0
+
+            while i < self.shaders.len ().
+                sp = self.shaders.getPtr i catch unreachable
+
+                when sp.alive, /str/eql (sp.name.slice ()) name. return i
+
+                i <- i + 1
+
+            null
+
+    private findBufferIdx = fun self: ptr $R Self, h: Gfx/BufferHandle -> opt USize with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        i = local USize 0
+
+        while i < self.buffers.len ().
+            bp = self.buffers.getPtr i catch unreachable
+
+            when bp.alive, bp.handle == h. return i
+
+            i <- i + 1
+
+        null
+
+    private findTextureIdx = fun self: ptr $R Self, h: Gfx/TextureHandle -> opt USize with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        i = local USize 0
+
+        while i < self.textures.len ().
+            tp = self.textures.getPtr i catch unreachable
+
+            when tp.alive, tp.handle == h. return i
+
+            i <- i + 1
+
+        null
+
+    private findPipelineIdx = fun self: ptr $R Self, h: Gfx/PipelineHandle -> opt USize with [
+        /mem/Read R
+        /mem/Read 'C
+    ].
+        i = local USize 0
+
+        while i < self.pipelines.len ().
+            pp = self.pipelines.getPtr i catch unreachable
+
+            when pp.alive, pp.handle == h. return i
+
+            i <- i + 1
+
+        null
+
+    private buildPipelineForShader = fun
+        self: ptr $R Self
+        sh_mod: ~/gpu/gpu/ShaderModule
+        meta: ptr $Rm ShaderManifest
+        is_compute: Bool
+        rdesc: Gfx/RenderPipelineDesc
+    -> ~/gpu/pipeline/RawPipeline with [
+        /mem/Read R
+        /mem/Read Rm
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        pc_arr = local [Vk/VkPushConstantRange{
+            .stageFlags = meta.push_constant_stages.toVk ()
+            .offset = meta.push_constant_offset
+            .size = meta.push_constant_size
+        }]
+
+        pc_sl = if
+            meta.has_push_constant
+            meta.push_constant_size > 0
+        .
+            (@pc_arr)[0 ..< 1] else (@pc_arr)[0 ..< 0]
+
+        if is_compute.
+            c_entry = meta.compEntryCStr ()
+            ~/gpu/pipeline/RawPipeline.compute self.gpu sh_mod c_entry pc_sl
+        else do
+            v_entry = meta.vertEntryCStr ()
+            f_entry = meta.fragEntryCStr ()
+            dims : ~/gpu/pipeline/PipelineDimensions = if rdesc.depth_test. .d3d else .d2d
+            vk_fmt = ~/gpu/types/formatToVk (mapTextureFormat rdesc.color_format self.surface_format)
+            ~/gpu/pipeline/RawPipeline.graphicsWithEntries self.gpu sh_mod v_entry sh_mod f_entry dims vk_fmt .s1 pc_sl
+
 ;;; Discharge Layer 2 `/grout/gfx/GroutGfx` directly against a live Vulkan 1.3 `VulkanGfxBackend`.
 public runGroutGfx = fun
     bk: ptr 'C VulkanGfxBackend
@@ -484,7 +426,9 @@ public runGroutGfx = fun
             when bk.findShaderIdx handle is val sidx.
                 sp = bk.shaders.getPtr sidx catch unreachable
                 dev = bk.gpu.deviceHandle ()
+
                 when dev != null. sp.module.deinit dev
+
                 sp.alive <- false
 
         Gfx/GroutGfx.createBuffer desc => do
@@ -507,17 +451,21 @@ public runGroutGfx = fun
         Gfx/GroutGfx.writeBuffer handle offset data => do
             when data.len > 0, bk.findBufferIdx handle is val bidx.
                 bp = bk.buffers.getPtr bidx catch unreachable
+
                 when bk.gpu.buffers.getMappedPtr bp.raw is val mp.
                     off = /instr/castWrap USize offset
+
                     when off + data.len <= USize bp.size_bytes.
                         dst : str 'C = /unsafe/eraseAction do
                             raw_b : ptr 'C buffer U8 = /refl/bitCast mp
                             raw_b[off ..< off + data.len]
+
                         /mem/move dst data
 
         Gfx/GroutGfx.destroyBuffer handle => do
             when bk.findBufferIdx handle is val bidx.
                 bp = bk.buffers.getPtr bidx catch unreachable
+                ;; tess-lint: allow(empty_catch) -- GroutGfx destroyBuffer ABI is infallible
                 bk.gpu.destroyRawBuffer bp.raw catch ()
                 bp.alive <- false
 
@@ -559,6 +507,7 @@ public runGroutGfx = fun
         Gfx/GroutGfx.destroyTexture handle => do
             when bk.findTextureIdx handle is val tidx.
                 tp = bk.textures.getPtr tidx catch unreachable
+                ;; tess-lint: allow(empty_catch) -- GroutGfx destroyTexture ABI is infallible
                 bk.gpu.destroyImage tp.image catch ()
                 tp.alive <- false
 
@@ -577,9 +526,12 @@ public runGroutGfx = fun
             i = local USize 0
             while i < bk.samplers.len ().
                 sp = bk.samplers.getPtr i catch unreachable
+
                 when sp.alive, sp.handle == handle.
                     sp.alive <- false
+
                     break
+
                 i <- i + 1
 
         Gfx/GroutGfx.createRenderPipeline desc => do
@@ -635,9 +587,12 @@ public runGroutGfx = fun
             i = local USize 0
             while i < bk.bind_groups.len ().
                 bp = bk.bind_groups.getPtr i catch unreachable
+
                 when bp.alive, bp.handle == handle.
                     bp.alive <- false
+
                     break
+
                 i <- i + 1
 
         Gfx/GroutGfx.surfaceWidth () => match bk.surface_target.
@@ -683,8 +638,10 @@ public runGroutGfx = fun
         Gfx/GroutGfx.setPushConstants offset data => do
             when data.len > 0, bk.cmd is val cmd, bk.bound_pipeline is val pidx.
                 pp = bk.pipelines.getPtr pidx catch unreachable
+
                 when pp.raw.push_constants.len () > 0.
                     range = pp.raw.getPushConstantRange 0
+
                     Vk/vkCmdPushConstants
                         cmd.handle
                         pp.raw.layout
@@ -747,3 +704,115 @@ public runVulkanShaderSwapper = fun
     do body () where
         (Reload/ShaderPipelineSwapper 'C).swapShader _mod_id entry => do
             bk.swapEmbeddedShader entry
+
+ByteBuf = /mem/ArrayList 'C U8
+ShaderManifest = ~/gpu/shader/ShaderManifest
+
+private mapTextureFormat = fun fmt: Gfx/TextureFormat, surf_fmt: ~/gpu/types/Format -> ~/gpu/types/Format.
+    match fmt.
+        .rgba8_unorm => .r8g8b8a8_unorm
+        .rgba8_srgb => .r8g8b8a8_srgb
+        .bgra8_unorm => .b8g8r8a8_unorm
+        .bgra8_srgb => .b8g8r8a8_srgb
+        .rgba16_float => .r16g16b16a16_sfloat
+        .rgba32_float => .r32g32b32a32_sfloat
+        .r8_unorm => .r8_unorm
+        .rg8_unorm => .r8g8_unorm
+        .bc1_rgba_unorm => .bc1_rgba_unorm
+        .bc1_rgba_srgb => .bc1_rgba_srgb
+        .bc3_rgba_unorm => .bc3_unorm
+        .bc3_rgba_srgb => .bc3_srgb
+        .bc4_r_unorm => .bc4_unorm
+        .bc5_rg_unorm => .bc5_unorm
+        .bc7_rgba_unorm => .bc7_unorm
+        .bc7_rgba_srgb => .bc7_srgb
+        .depth32_float => .d32_sfloat
+        .depth24_plus_stencil8 => .d24_unorm_s8_uint
+        .surface_preferred => surf_fmt
+
+private mapBufferUsage = fun usage: U32 -> Vk/VkBufferUsageFlags.
+    out = local Vk/VkBufferUsageFlags Vk/VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT
+
+    when usage band Gfx/buf_usage_vertex != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+
+    when usage band Gfx/buf_usage_index != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_INDEX_BUFFER_BIT
+
+    when usage band Gfx/buf_usage_uniform != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT
+
+    when usage band Gfx/buf_usage_storage != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+
+    when usage band Gfx/buf_usage_copy_src != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+
+    when usage band Gfx/buf_usage_copy_dst != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_TRANSFER_DST_BIT
+
+    when usage band Gfx/buf_usage_indirect != 0.
+        out <- out bor Vk/VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
+
+    out
+
+private VkGfxShaderSlot = struct {
+    .handle: Gfx/ShaderHandle = Gfx/ShaderHandle.invalid
+    .name: ByteBuf = ByteBuf.empty
+    .target: /gpu/ShaderTarget = .spirv32
+    .spv_hash: U64 = 0
+    .module: ~/gpu/gpu/ShaderModule = ~/gpu/gpu/ShaderModule{ .handle = null }
+    .meta: ShaderManifest = ShaderManifest{}
+    .replace_count: U32 = 0
+    .alive: Bool = false
+}
+
+private VkGfxBufferSlot = struct {
+    .handle: Gfx/BufferHandle = Gfx/BufferHandle.invalid
+    .raw: ~/gpu/buf/RawBuffer = ~/gpu/buf/RawBuffer{ .storage_index = 0, .generation = 0 }
+    .size_bytes: U32 = 0
+    .usage: U32 = 0
+    .alive: Bool = false
+}
+
+private VkGfxTextureSlot = struct {
+    .handle: Gfx/TextureHandle = Gfx/TextureHandle.invalid
+    .image: ~/gpu/image/Image = ~/gpu/image/Image{ .storage_index = 0, .generation = 0 }
+    .width: U32 = 0
+    .height: U32 = 0
+    .format: ~/gpu/types/Format = .r8g8b8a8_unorm
+    .alive: Bool = false
+}
+
+private VkGfxSamplerSlot = struct {
+    .handle: Gfx/SamplerHandle = Gfx/SamplerHandle.invalid
+    .sampler: ~/gpu/sampler/Sampler = ~/gpu/sampler/Sampler{ .storage_index = 0 }
+    .alive: Bool = false
+}
+
+private VkGfxPipelineSlot = struct {
+    .handle: Gfx/PipelineHandle = Gfx/PipelineHandle.invalid
+    .is_compute: Bool = false
+    .shader: Gfx/ShaderHandle = Gfx/ShaderHandle.invalid
+    .render_desc: Gfx/RenderPipelineDesc = Gfx/RenderPipelineDesc{}
+    .raw: ~/gpu/pipeline/RawPipeline = ~/gpu/pipeline/RawPipeline{ .../refl/defaults }
+    .alive: Bool = false
+}
+
+private VkGfxBindGroupSlot = struct {
+    .handle: Gfx/BindGroupHandle = Gfx/BindGroupHandle.invalid
+    .set_index: U32 = 0
+    .entry_count: U32 = 0
+    .alive: Bool = false
+}
+
+ShaderList = /mem/ArrayList 'C VkGfxShaderSlot
+BufferList = /mem/ArrayList 'C VkGfxBufferSlot
+TextureList = /mem/ArrayList 'C VkGfxTextureSlot
+SamplerList = /mem/ArrayList 'C VkGfxSamplerSlot
+PipelineList = /mem/ArrayList 'C VkGfxPipelineSlot
+BindGroupList = /mem/ArrayList 'C VkGfxBindGroupSlot
+
+Gfx = /grout/gfx
+Reload = /grout/reload
+Vk = ~/ffi/vk

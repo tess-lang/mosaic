@@ -4,6 +4,86 @@
 ;;; - Smoothly flips between `∴` and `∵` by mirroring vertex Y coordinates across the horizontal axis
 ;;; - Controls: Space pauses/resumes oscillation, R flips target pose, Escape exits cleanly
 
+;;; Compute the smooth mirror factor in `[-1.0, +1.0]` (`+1` = Tess `∴`, `-1` = Mosaic `∵`)
+;;; with brief holds at both logos.
+public oscillatorMirrorFactor = fun phase: F32 -> F32.
+    raw = /math/cos (phase * 1.45) * 1.35
+    clamped = /math/clamp raw (F32 -1.0) (F32 1.0)
+    u = clamped * 0.5 + 0.5
+    sm = u * u * (3.0 - 2.0 * u)
+    sm * 2.0 - 1.0
+
+;;; Populate the 6 quads (3 hairline triangle edges + 3 hollow diamond control points) for `mirror`.
+public populateLogoQuads = fun out: ptr $R slice OscQuad, mirror: F32 -> () with [/mem/ReadWrite R].
+    ;; Normalized coordinates matching the 32x32 logo geometry (Vulkan NDC has +Y downward):
+    ;; Tess `∴` (`mirror = +1`): top (0, -0.44), bottom-left (-0.50, +0.44), bottom-right (+0.50, +0.44).
+    ;; Mosaic `∵` (`mirror = -1`): exact vertical reflection across y = 0.
+    v0 = /math/vec2 0.0 (-0.44 * mirror)
+    v1 = /math/vec2 (-0.50) (0.44 * mirror)
+    v2 = /math/vec2 0.50 (0.44 * mirror)
+
+    ;; Blend factor `t = 0` at Tess (`mirror = +1`) -> `t = 1` at Mosaic (`mirror = -1`).
+    t = /math/clamp ((1.0 - mirror) * 0.5) 0.0 1.0
+
+    tess_stroke = /math/vec4 1.0 0.475 0.776 1.0
+    mosaic_stroke = /math/vec4 0.545 0.914 0.992 1.0
+    stroke_col = lerpVec4 tess_stroke mosaic_stroke t
+
+    tess_line = /math/vec4 0.741 0.576 0.976 0.62
+    mosaic_line = /math/vec4 1.0 0.722 0.424 0.62
+    line_col = lerpVec4 tess_line mosaic_line t
+
+    fill_col = /math/vec4 0.129 0.133 0.173 1.0
+
+    edge_half_w: F32 = 0.022
+    out[0] <- buildEdgeQuad v0 v1 edge_half_w line_col
+    out[1] <- buildEdgeQuad v1 v2 edge_half_w line_col
+    out[2] <- buildEdgeQuad v2 v0 edge_half_w line_col
+
+    ;; Base 45-degree diamond angle plus a crisp quarter-turn across the mirror flip.
+    dia_rot = F32 (/math/pi * 0.25) + t * F32 (/math/pi * 0.5)
+    dia_half: F32 = 0.175
+
+    out[3] <- OscQuad{
+        .center = v0
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+
+    out[4] <- OscQuad{
+        .center = v1
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+
+    out[5] <- OscQuad{
+        .center = v2
+        .half_size = [dia_half, dia_half]
+        .rot = dia_rot
+        .kind = 1
+        .color = stroke_col
+        .fill = fill_col
+    }
+
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+    do
+        runOscillator ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C
+
 OscQuad = struct [/attr/scalar] {
     .center: vec 2 F32
     .half_size: vec 2 F32
@@ -55,8 +135,10 @@ osc_shader = shader [/attr/target .spirv64].
         u: OscUniform = p.uniforms.*
 
         vi = vertex_index
+
         cx: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else -1.0
         cy: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else -1.0
+
         local_uv = /math/vec2 cx cy
 
         scaled = /math/vec2 (cx * q.half_size[0]) (cy * q.half_size[1])
@@ -67,8 +149,11 @@ osc_shader = shader [/attr/target .spirv64].
 
         ndc_x = world_p[0] / u.aspect
         ndc_y = world_p[1]
+
         min_half = if q.half_size[0] < q.half_size[1]. q.half_size[0] else q.half_size[1]
+
         position <- /math/vec4 ndc_x ndc_y 0.0 1.0
+
         vs_out <- Varyings{
             .local_uv = local_uv
             .color = q.color
@@ -84,6 +169,7 @@ osc_shader = shader [/attr/target .spirv64].
     ].
         v: Varyings = fs_in
         aa = /math/clamp v.aa 0.004 0.15
+
         if v.kind == 0.
             ;; Hairline triangle edge with soft analytical edge anti-aliasing.
             dy = /math/abs v.local_uv[1]
@@ -116,20 +202,13 @@ private lerpF32 = fun a: F32, b: F32, t: F32 -> F32.
 private lerpVec4 = fun a: vec 4 F32, b: vec 4 F32, t: F32 -> vec 4 F32.
     [lerpF32 a[0] b[0] t, lerpF32 a[1] b[1] t, lerpF32 a[2] b[2] t, lerpF32 a[3] b[3] t]
 
-;;; Compute the smooth mirror factor in `[-1.0, +1.0]` (`+1` = Tess `∴`, `-1` = Mosaic `∵`)
-;;; with brief holds at both logos.
-public oscillatorMirrorFactor = fun phase: F32 -> F32.
-    raw = /math/cos (phase * 1.45) * 1.35
-    clamped = /math/clamp raw (F32 -1.0) (F32 1.0)
-    u = clamped * 0.5 + 0.5
-    sm = u * u * (3.0 - 2.0 * u)
-    sm * 2.0 - 1.0
-
 private buildEdgeQuad = fun a: vec 2 F32, b: vec 2 F32, half_thickness: F32, col: vec 4 F32 -> OscQuad.
     dx = b[0] - a[0]
     dy = b[1] - a[1]
     seg_len = /math/sqrt (dx * dx + dy * dy)
+
     ang = if seg_len > 0.0001. /math/atan2 dy dx else 0.0
+
     OscQuad{
         .center = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
         .half_size = [seg_len * 0.5, half_thickness]
@@ -137,62 +216,6 @@ private buildEdgeQuad = fun a: vec 2 F32, b: vec 2 F32, half_thickness: F32, col
         .kind = 0
         .color = col
         .fill = [0.0, 0.0, 0.0, 0.0]
-    }
-
-;;; Populate the 6 quads (3 hairline triangle edges + 3 hollow diamond control points) for `mirror`.
-public populateLogoQuads = fun out: ptr $R slice OscQuad, mirror: F32 -> () with [/mem/ReadWrite R].
-    ;; Normalized coordinates matching the 32x32 logo geometry (Vulkan NDC has +Y downward):
-    ;; Tess `∴` (`mirror = +1`): top (0, -0.44), bottom-left (-0.50, +0.44), bottom-right (+0.50, +0.44).
-    ;; Mosaic `∵` (`mirror = -1`): exact vertical reflection across y = 0.
-    v0 = /math/vec2 0.0 (-0.44 * mirror)
-    v1 = /math/vec2 (-0.50) (0.44 * mirror)
-    v2 = /math/vec2 0.50 (0.44 * mirror)
-
-    ;; Blend factor `t = 0` at Tess (`mirror = +1`) -> `t = 1` at Mosaic (`mirror = -1`).
-    t = /math/clamp ((1.0 - mirror) * 0.5) 0.0 1.0
-
-    tess_stroke = /math/vec4 1.0 0.475 0.776 1.0
-    mosaic_stroke = /math/vec4 0.545 0.914 0.992 1.0
-    stroke_col = lerpVec4 tess_stroke mosaic_stroke t
-
-    tess_line = /math/vec4 0.741 0.576 0.976 0.62
-    mosaic_line = /math/vec4 1.0 0.722 0.424 0.62
-    line_col = lerpVec4 tess_line mosaic_line t
-
-    fill_col = /math/vec4 0.129 0.133 0.173 1.0
-
-    edge_half_w: F32 = 0.022
-    out[0] <- buildEdgeQuad v0 v1 edge_half_w line_col
-    out[1] <- buildEdgeQuad v1 v2 edge_half_w line_col
-    out[2] <- buildEdgeQuad v2 v0 edge_half_w line_col
-
-    ;; Base 45-degree diamond angle plus a crisp quarter-turn across the mirror flip.
-    dia_rot = F32 (/math/pi * 0.25) + t * F32 (/math/pi * 0.5)
-    dia_half: F32 = 0.175
-
-    out[3] <- OscQuad{
-        .center = v0
-        .half_size = [dia_half, dia_half]
-        .rot = dia_rot
-        .kind = 1
-        .color = stroke_col
-        .fill = fill_col
-    }
-    out[4] <- OscQuad{
-        .center = v1
-        .half_size = [dia_half, dia_half]
-        .rot = dia_rot
-        .kind = 1
-        .color = stroke_col
-        .fill = fill_col
-    }
-    out[5] <- OscQuad{
-        .center = v2
-        .half_size = [dia_half, dia_half]
-        .rot = dia_rot
-        .kind = 1
-        .color = stroke_col
-        .fill = fill_col
     }
 
 runOscillator = fun -> () with [
@@ -214,6 +237,7 @@ runOscillator = fun -> () with [
         .validation = use_validation
         .application_name = "mosaic logo oscillator"
         .application_version = ~/api/engine_version
+
         .main_window = {
             .title = "Tess ∴ ↔ Mosaic ∵ — Control-Point Quad Oscillator (Space: pause, R: flip, Esc: quit)"
             .width = 760
@@ -221,6 +245,7 @@ runOscillator = fun -> () with [
             .flags = ~/api/default_window_flags
             .../refl/defaults
         }
+
         .../refl/defaults
     }
 
@@ -254,10 +279,13 @@ runOscillator = fun -> () with [
     while not mw.shouldClose ().
         client.pollEvents ()
         mw.pollInput @inp
+
         when inp.isKeyPressed /grout/window/key_escape.
             mw.setShouldClose true
+
         when inp.isKeyPressed /grout/window/key_space.
             paused <- not paused
+
         when inp.isKeyPressed /grout/window/key_r.
             phase <- phase + F32 (/math/pi / 1.45)
 
@@ -265,6 +293,7 @@ runOscillator = fun -> () with [
         dt_ms = (now.since last_time).asMs ()
         last_time <- now
         dt = /math/clamp (/refl/convert F32 dt_ms / 1000.0) 0.0 0.1
+
         unless paused.
             phase <- phase + dt
 
@@ -278,14 +307,17 @@ runOscillator = fun -> () with [
         q_ptr = quad_ring.deviceBuf fid
 
         ext = mw.extent ()
+
         w_f = if ext[0] > 0. /refl/convert F32 ext[0] else 760.0
         h_f = if ext[1] > 0. /refl/convert F32 ext[1] else 640.0
+
         uni_ring.write fid OscUniform{
             .aspect = w_f / h_f
             .px_scale = 2.0 / h_f
             .time = phase
             .mirror = mirror
         }
+
         u_ptr = uni_ring.devicePtr fid
 
         do
@@ -304,16 +336,3 @@ runOscillator = fun -> () with [
     gpu.waitDeviceIdle ()
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during logo oscillator run"
-
-public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-    do
-        runOscillator ()
-        0
-    where
-        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
-            /io/println err.msg
-            1
-        /thread/onMainThread
-        /c/c_allocator
-        /time/host_clock
-        /fs/hostFsRead 'C

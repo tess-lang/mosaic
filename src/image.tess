@@ -6,8 +6,6 @@
 ;;; - `uploadImage`, `uploadMipSlice`, and `MosaicImage.uploadHostImage` — direct multi-mip uploads
 ;;;   into Mosaic's bindless Vulkan 1.3 `ImageStore` via `Gpu.createImageWithMips` + `CommandBuffer.syncImageMip`.
 
-GI = /grout/image
-
 public max_images = GI/max_images
 public max_image_dim = GI/max_image_dim
 public PixelFormat = GI/PixelFormat
@@ -27,31 +25,25 @@ public pixelFormatRowStride = GI/pixelFormatRowStride
 public pixelFormatSurfaceBytes = GI/pixelFormatSurfaceBytes
 public mipDimension = GI/mipDimension
 public maxMipLevels = GI/maxMipLevels
-
 public convertFormat = GI/convertFormat
 public generateMipmaps = GI/generateMipmaps
 public generateMipmapsMax = GI/generateMipmapsMax
-
 public probeBmp = GI/probeBmp
 public probeBmpInfo = GI/probeBmpInfo
 public decodeBmp = GI/decodeBmp
 public encodeBmp = GI/encodeBmp
-
 public probePng = GI/probePng
 public probePngInfo = GI/probePngInfo
 public decodePng = GI/decodePng
 public encodePng = GI/encodePng
-
 public probeJpeg = GI/probeJpeg
 public probeJpegInfo = GI/probeJpegInfo
 public decodeJpeg = GI/decodeJpeg
 public encodeJpeg = GI/encodeJpeg
-
 public probeKtx2 = GI/probeKtx2
 public probeKtx2Info = GI/probeKtx2Info
 public decodeKtx2 = GI/decodeKtx2
 public encodeKtx2 = GI/encodeKtx2
-
 public ProbeFn = GI/ProbeFn
 public DecodeInfoFn = GI/DecodeInfoFn
 public DecodeFn = GI/DecodeFn
@@ -63,7 +55,6 @@ public jpegCodec = GI/jpegCodec
 public ktx2Codec = GI/ktx2Codec
 public CodecRegistry = GI/CodecRegistry
 public ImageStore = GI/ImageStore
-
 public GroutImage = GI/GroutImage
 public loadAssetImage = GI/loadAssetImage
 public uploadImageToGfx = GI/uploadImageToGfx
@@ -73,6 +64,7 @@ public runWithImageStore = GI/runWithImageStore
 ;;; Map `(PixelFormat, ColorSpace)` to a native Mosaic Vulkan `Format`, or `null` when conversion is needed.
 public pixelFormatToMosaic = fun fmt: GI/PixelFormat, cs: GI/ColorSpace -> opt ~/gpu/types/Format.
     is_srgb = cs == .srgb
+
     match fmt.
         .r8_unorm => .r8_unorm
         .rg8_unorm => .r8g8_unorm
@@ -118,6 +110,7 @@ public uploadImage = fun
                 cmd.syncImageMip gpu_img lvl sl [ml.width, ml.height]
                 lvl <- lvl + 1
             gpu_img
+
         null => do
             when img.isCompressed ().
                 /ctrl/fail 'UnsupportedFormat "compressed PixelFormat has no Mosaic Vulkan Format mapping"
@@ -154,6 +147,7 @@ public uploadMipSlice = fun
     sl = img.mipSlice level
     single = local (GI/Image 'C).fromPixels2D ml.width ml.height img.format sl img.color_space img.alpha_mode
     defer single.deinit ()
+
     uploadImage gpu cmd @single
 
 ;;; Scoped Layer 3 native image runtime owning a heap-pinned `/grout/image/ImageStore 'C`.
@@ -165,6 +159,7 @@ public MosaicImage = newtype struct {
     init = fun -> Self with [/mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         sbox = /mem/alloc 'C (GI/ImageStore 'C) 1
         unwind defer /mem/free sbox
+
         sp = @sbox[0]
         sp.* <- (GI/ImageStore 'C).init ()
         Self{ .store_box = sbox }
@@ -224,3 +219,5 @@ public MosaicImage = newtype struct {
         match self.store_box.
             val sbox => (@sbox[0]).activeCount ()
             null => 0
+
+GI = /grout/image

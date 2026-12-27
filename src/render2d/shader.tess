@@ -1,10 +1,6 @@
 ;;; Unified multi-stage inline bindless instanced 2D renderer shader (SPIR-V 1.6 PhysicalStorageBuffer64).
 ;;; Shares `QuadInstance`, `Camera2DUniform`, and `PushConstants2D` directly with host code.
 
-QuadInstance = ~/render2d/types/QuadInstance
-Camera2DUniform = ~/render2d/types/Camera2DUniform
-PushConstants2D = ~/render2d/types/PushConstants2D
-
 public render2d_shader = shader [/attr/target .spirv64].
     pc = shared 'PushConstant PushConstants2D
     vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
@@ -39,8 +35,10 @@ public render2d_shader = shader [/attr/target .spirv64].
         ;; CCW quad corners in Vulkan NDC (+x right, +y down):
         ;; 0=(0,0) 1=(0,1) 2=(1,0) | 3=(1,0) 4=(0,1) 5=(1,1)
         vi = vertex_index
+
         cx: F32 = if vi == 2 or vi == 3 or vi == 5. 1.0 else 0.0
         cy: F32 = if vi == 1 or vi == 4 or vi == 5. 1.0 else 0.0
+
         corner = /math/vec2 cx cy
 
         origin = /math/vec2 inst.pos_size[0] inst.pos_size[1]
@@ -75,3 +73,7 @@ public render2d_shader = shader [/attr/target .spirv64].
         tex = /gpu/sample2d img samp fs_uv
         a = tex[3] * fs_color[3]
         out_color <- /math/vec4 (tex[0] * fs_color[0] * a) (tex[1] * fs_color[1] * a) (tex[2] * fs_color[2] * a) a
+
+QuadInstance = ~/render2d/types/QuadInstance
+Camera2DUniform = ~/render2d/types/Camera2DUniform
+PushConstants2D = ~/render2d/types/PushConstants2D

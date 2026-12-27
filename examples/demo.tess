@@ -5,6 +5,19 @@
 ;;; - Uses `defer`-backed trailing-dot scoped frame, render pass, and typed pipeline blocks
 ;;; - Press Escape or close the window to exit cleanly
 
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+    do
+        /thread/onMainThread fun.
+            /c/c_allocator.run fun.
+                /time/host_clock.run fun.
+                    (/fs/hostFsRead 'C).run fun.
+                        runDemo ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+
 Vertex = struct [/attr/scalar] {
     .pos: vec 2 F32
     .uv: vec 2 F32
@@ -93,6 +106,7 @@ runDemo = fun -> () with [
         .validation = use_validation
         .application_name = "mosaic engine demo"
         .application_version = ~/api/engine_version
+
         .main_window = {
             .title = "Mosaic Minimal Demo — inline SPIR-V bindless quad (Esc to quit)"
             .width = 800
@@ -100,6 +114,7 @@ runDemo = fun -> () with [
             .flags = ~/api/default_window_flags
             .../refl/defaults
         }
+
         .../refl/defaults
     }
 
@@ -110,6 +125,7 @@ runDemo = fun -> () with [
     mw = client.main_window orelse unreachable
 
     HotPipe = ~/gpu/pipeline/HotPipeline PushConstants
+
     hot_pipe = local (HotPipe.fromBlob
         gpu
         min_shader.blob
@@ -123,12 +139,16 @@ runDemo = fun -> () with [
     tex_h: U32 = 64
     tex_buf = /mem/allocZeroed 'C U8 (tex_w * tex_h * 4)
     defer /mem/free tex_buf
+
     y = local U32 0
+
     while y < tex_h.
         x = local U32 0
+
         while x < tex_w.
             cell = ((x / 8) + (y / 8)) % 2
             base_off: USize = (y * tex_w + x) * 4
+
             if cell == 0.
                 tex_buf[base_off + 0] <- 245
                 tex_buf[base_off + 1] <- 245
@@ -139,11 +159,14 @@ runDemo = fun -> () with [
                 tex_buf[base_off + 1] <- 73
                 tex_buf[base_off + 2] <- 94
                 tex_buf[base_off + 3] <- 255
+
             x <- x + 1
+
         y <- y + 1
 
     tex_img = gpu.createImage tex_w tex_h
     defer (gpu.destroyImage tex_img catch ())
+
     lin_samp = gpu.linearSampler ()
 
     vbo = gpu.createBuffer Vertex 6
@@ -161,6 +184,7 @@ runDemo = fun -> () with [
         Vertex{ .pos = [-0.5, 0.5], .uv = [0.0, 1.0], .color = [0.3, 1.0, 0.4], .img = tex_img.handle (), .samp = lin_samp.handle () }
         Vertex{ .pos = [0.5, 0.5], .uv = [1.0, 1.0], .color = [1.0, 0.8, 0.2], .img = tex_img.handle (), .samp = lin_samp.handle () }
     ]
+
     verts_sl = (@verts)[0 ..< 6]
 
     ;; upload vertex buffer and texture once
@@ -181,6 +205,7 @@ runDemo = fun -> () with [
     while not mw.shouldClose ().
         client.pollEvents ()
         mw.pollInput @inp
+
         when inp.isKeyPressed /grout/window/key_escape.
             mw.setShouldClose true
 
@@ -188,20 +213,24 @@ runDemo = fun -> () with [
         cmd = client.getCommandBuffer fid
 
         t_sec = /refl/convert F32 ((/time/elapsed start_time).asMs ()) / 1000.0
+
         dyn_ring.write fid {
             .offset = [0.0, /math/sin (t_sec * 2.0) * 0.18]
             .time = t_sec
         }
+
         dyn_ptr = dyn_ring.devicePtr fid
 
         mw.withFrame fid cmd fun tgt.
             cmd.withRendering tgt.target clear_col fun.
                 cmd.setViewportAndScissor tgt.extent
+
                 cmd.withPipeline (@hot_pipe.active) fun bound.
                     bound.pushConstants {
                         .vbo = vbo_ptr
                         .dyn_data = dyn_ptr
                     }
+
                     bound.draw 6 1 0 0
 
         frame_index <- frame_index + 1
@@ -209,16 +238,3 @@ runDemo = fun -> () with [
     gpu.waitDeviceIdle ()
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during demo run"
-
-public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-    do
-        /thread/onMainThread fun.
-            /c/c_allocator.run fun.
-                /time/host_clock.run fun.
-                    (/fs/hostFsRead 'C).run fun.
-                        runDemo ()
-        0
-    where
-        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
-            /io/println err.msg
-            1

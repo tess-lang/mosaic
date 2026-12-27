@@ -33,17 +33,21 @@ test swap_chain_helpers = fun -> () with [/ctrl/Err].
         .format = /mosaic/ffi/vk/VK_FORMAT_R8G8B8A8_UNORM
         .colorSpace = /mosaic/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
     }
+
     f_pref = /mosaic/ffi/vk/VkSurfaceFormatKHR{
         .format = /mosaic/ffi/vk/VK_FORMAT_B8G8R8A8_SRGB
         .colorSpace = /mosaic/ffi/vk/VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
     }
+
     fmts_with = local [f_unorm, f_pref]
     picked1 = /mosaic/gpu/swap_chain/chooseSurfaceFormat fmts_with[0 ..< 2]
+
     /ctrl/assert 'AssertionFailed (picked1.format == f_pref.format and picked1.colorSpace == f_pref.colorSpace).
         "chooseSurfaceFormat should prefer B8G8R8A8_SRGB"
 
     fmts_only = local [f_unorm]
     picked2 = /mosaic/gpu/swap_chain/chooseSurfaceFormat fmts_only[0 ..< 1]
+
     /ctrl/assert 'AssertionFailed (picked2.format == f_unorm.format).
         "chooseSurfaceFormat should fall back to first format"
 
@@ -88,6 +92,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
 
             spv_bytes = /fs/readFile 'C spv_path
             defer /mem/free spv_bytes
+
             mf_bytes = /fs/readFile 'C mf_path
             defer /mem/free mf_bytes
 
@@ -96,6 +101,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
 
             ;; verify layout_hash mismatch rejects `BadPushConstants`
             rejected_bad_pc = local false
+
             do
                 BadPipe = /mosaic/gpu/pipeline/Pipeline BadPushConstants
                 bp = local BadPipe.fromProgram @gpu @prog .d2d .r8g8b8a8_unorm .s1
@@ -104,11 +110,13 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                 /ctrl/Err => fun e: /ctrl/Error.
                     when /str/eql e.msg "push constant layout_hash mismatch between host PC and .tess-spv.json".
                         rejected_bad_pc <- true
+
             /ctrl/assert 'AssertionFailed rejected_bad_pc. "Pipeline.fromProgram must reject mismatched PushConstants layout_hash"
 
             ;; exercise HotPipeline reload + corrupt-reload rollback using MemoryFs + StepClock
             mem_fs = local (/fs/MemoryFs 'C).empty
             defer mem_fs.deinit ()
+
             mem_fs.putFile "shader.spv" spv_bytes 1000
             mem_fs.putFile "shader.tess-spv.json" mf_bytes 1000
 
@@ -117,6 +125,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
             (@clk).run fun.
                 (@mem_fs).runRead fun.
                     HotPipe = /mosaic/gpu/pipeline/HotPipeline PushConstants
+
                     hot = local (HotPipe.init
                         @gpu
                         "shader.spv"
@@ -152,8 +161,10 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                     ;; render with the preserved live pipeline via scoped trailing-dot blocks
                     rt_img = gpu.createImage 64 64
                     defer (gpu.destroyImage rt_img catch ())
+
                     tex_img = gpu.createImage 2 2
                     defer (gpu.destroyImage tex_img catch ())
+
                     lin_samp = gpu.linearSampler ()
 
                     vbo = gpu.createBuffer Vertex 3
@@ -162,6 +173,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                     DynRing = /mosaic/gpu/gpu/RingBuffer DynamicData
                     dyn_ring = local DynRing.init @gpu
                     defer (dyn_ring.deinit @gpu catch ())
+
                     dyn_ring.write 0 { .offset = [0.0, 0.0], .time = 0.0 }
 
                     verts = local [
@@ -172,6 +184,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                             .img = tex_img.handle ()
                             .samp = lin_samp.handle ()
                         }
+
                         Vertex{
                             .pos = [0.5, 0.5]
                             .uv = [1.0, 1.0]
@@ -179,6 +192,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                             .img = tex_img.handle ()
                             .samp = lin_samp.handle ()
                         }
+
                         Vertex{
                             .pos = [-0.5, 0.5]
                             .uv = [0.0, 1.0]
@@ -193,6 +207,7 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
 
                     cmd = local /mosaic/gpu/cmd/CommandBuffer.initWithCapacity @gpu 1048576
                     defer (cmd.deinit () catch ())
+
                     cmd.reset ()
 
                     verts_sl = verts[0 ..< 3] catch unreachable
@@ -213,11 +228,13 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
                         sz = cmd.getSize ()
                         /ctrl/assert 'AssertionFailed (off[0] == 0 and off[1] == 0 and sz[0] == 64 and sz[1] == 64). "render area getter mismatch"
                         cmd.setViewportAndScissor rt_target.extent
+
                         cmd.withPipeline (@hot.active) fun bound.
                             bound.pushConstants {
                                 .vbo = vbo_ptr
                                 .dyn_data = dyn_ptr
                             }
+
                             bound.draw 3 1 0 0
 
                     cmd.submit ()

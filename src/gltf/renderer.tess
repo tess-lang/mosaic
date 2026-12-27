@@ -7,24 +7,6 @@
 ;;; - Per-frame persistently mapped BDA ring buffers (`frame_ring`, `draw_ring`, `joint_ring`)
 ;;;   enabling hardware GPU vertex skinning with zero per-frame vertex re-uploads.
 
-GG = /grout/gltf
-GI = /grout/image
-MI = ~/image
-GT = ~/gltf/types
-GSH = ~/gltf/shader
-GPU = ~/gpu/gpu
-CMD = ~/gpu/cmd
-PIPE = ~/gpu/pipeline
-BUF = ~/gpu/buf
-IMG = ~/gpu/image
-SAMP = ~/gpu/sampler
-TY = ~/gpu/types
-FR = ~/frame
-ST = ~/gpu/shader_types
-
-private default_max_draws : U32 = 1024
-private default_max_joints : U32 = 4096
-
 ;;; Metadata locating one uploaded mesh primitive inside a `GpuModel`'s unified BDA mega-buffers.
 public GpuPrimitiveRange = struct {
     ;;; Source glTF mesh index.
@@ -80,32 +62,6 @@ public GpuModel = newtype struct {
     ;;; Empty uninitialized model.
     empty = Self{}
 
-    private uploadTypedChunked = fun
-        cmd: ptr $RC CMD/CommandBuffer
-        buf: BUF/Buffer $T
-        items: ptr $RS slice T
-    -> () with [
-        /mem/ReadWrite RC
-        /mem/Read RS
-        /mem/ReadWrite 'C
-        /mem/Alloc 'C
-        /host/Interop
-        /ctrl/Err
-    ].
-        when items.len == 0. return
-        elem_sz = /refl/sizeOf T
-        max_bytes = /math/max (USize 65536) (/instr/castWrap USize (cmd.staging.capacity / 2))
-        chunk_elems = /math/max (USize 1) (max_bytes / /math/max (USize 1) elem_sz)
-        off = local USize 0
-        while off < items.len.
-            take = /math/min chunk_elems (items.len - off)
-            need_bytes = U64 (take * elem_sz + 64)
-            when cmd.staging.offset + need_bytes >= cmd.staging.capacity.
-                cmd.submit ()
-                cmd.reset ()
-            cmd.uploadBufferRegion buf (/instr/castWrap U32 off) items[off ..< off + take]
-            off <- off + take
-
     ;;; Parse `glb_bytes` (or `.gltf` JSON), decode & mipmap embedded textures, and upload all
     ;;; geometry and materials into `DEVICE_LOCAL` BDA mega-buffers using `cmd` (which must be reset/recording).
     uploadBytes = fun
@@ -132,35 +88,45 @@ public GpuModel = newtype struct {
 
         rest_pose = local GG/evaluateSceneTransforms 'C @doc null
         defer rest_pose.deinit ()
+
         bounds = GG/evaluateSceneBounds 'C @doc @rest_pose
 
         cpu_verts = local (/mem/ArrayList 'C GT/GpuVertex).empty
         defer cpu_verts.deinit ()
+
         cpu_skin = local (/mem/ArrayList 'C GT/GpuSkinVertex).empty
         defer cpu_skin.deinit ()
+
         cpu_inds = local (/mem/ArrayList 'C U32).empty
         defer cpu_inds.deinit ()
+
         prims_out = local (/mem/ArrayList 'C GpuPrimitiveRange).empty
         unwind defer prims_out.deinit ()
 
         n_meshes = doc.meshes.len ()
         mi = local USize 0
+
         while mi < n_meshes.
             prims = doc.meshPrimitives (/instr/castWrap U32 mi)
             pi = local USize 0
+
             while pi < prims.len.
                 md = local GG/extractPrimitiveGeometry 'C @doc (/instr/castWrap U32 mi) (/instr/castWrap U32 pi)
                 defer md.deinit ()
+
                 vs = md.vertices.slice ()
                 inds = md.indices.slice ()
+
                 when vs.len > 0, inds.len > 0.
                     base_v = /instr/castWrap U32 (cpu_verts.len ())
                     first_i = /instr/castWrap U32 (cpu_inds.len ())
                     skin_off = /instr/castWrap U32 (cpu_skin.len ())
 
                     vi = local USize 0
+
                     while vi < vs.len.
                         v = vs[vi]
+
                         cpu_verts.append GT/GpuVertex{
                             .position = v.position
                             .u = v.uv0[0]
@@ -169,11 +135,13 @@ public GpuModel = newtype struct {
                             .tangent = v.tangent
                             .color = v.color
                         }
+
                         when md.has_joints.
                             cpu_skin.append GT/GpuSkinVertex{
                                 .joints = [U32 v.joints[0], U32 v.joints[1], U32 v.joints[2], U32 v.joints[3]]
                                 .weights = v.weights
                             }
+
                         vi <- vi + 1
 
                     cpu_inds.appendSlice inds
@@ -181,6 +149,7 @@ public GpuModel = newtype struct {
                     mat_idx: U32 = match md.material.
                         val m_i => m_i
                         null => /instr/castWrap U32 (doc.materials.len ())
+
                     ds = match md.material.
                         val m_i => (doc.materials.get (USize m_i) catch GG/Material{}).double_sided
                         null => false
@@ -196,7 +165,9 @@ public GpuModel = newtype struct {
                         .is_skinned = md.has_joints
                         .double_sided = ds
                     }
+
                 pi <- pi + 1
+
             mi <- mi + 1
 
         ;; Ensure non-empty buffers so BDA addresses are always valid.
@@ -206,32 +177,40 @@ public GpuModel = newtype struct {
         ;; Decode & upload embedded images via `/grout/gltf/image_bridge` -> `/mosaic/image/uploadImage`.
         tex_list = local (/mem/ArrayList 'C IMG/Image).empty
         tex_valid = local (/mem/ArrayList 'C Bool).empty
+
         unwind defer do
             i = local USize 0
             while i < tex_list.len ().
                 when tex_valid.get i catch false.
                     gpu.destroyImage (tex_list.get i catch unreachable) catch ()
+
                 i <- i + 1
             tex_list.deinit ()
             tex_valid.deinit ()
 
         n_imgs = doc.images.len ()
         ii = local USize 0
+
         while ii < n_imgs.
             raw_img = doc.imageBytes (/instr/castWrap U32 ii) catch /mem/emptySlice 'C U8
+
             if raw_img.len > 0.
                 decoded = local GG/decodeGltfImage img_reg @doc (/instr/castWrap U32 ii) generate_mips .lanczos3
                 defer decoded.deinit ()
+
                 need_b = U64 (USize decoded.width * USize decoded.height * 6 + 4096)
+
                 when cmd.staging.offset + need_b >= cmd.staging.capacity.
                     cmd.submit ()
                     cmd.reset ()
+
                 gpu_im = MI/uploadImage gpu cmd @decoded
                 tex_list.append gpu_im
                 tex_valid.append true
             else
                 tex_list.append IMG/Image{ .storage_index = 0, .generation = 0 }
                 tex_valid.append false
+
             ii <- ii + 1
 
         ;; Build device-local `GpuMaterial` table (+1 default fallback slot at the end).
@@ -246,40 +225,49 @@ public GpuModel = newtype struct {
                         (tex_list.get idx catch unreachable).handle ()
                     else
                         null
+
                 null => null
 
         mi2 = local USize 0
+
         while mi2 < doc.materials.len ().
             m = doc.materials.get mi2 catch unreachable
             flags = local U32 0
 
             bc_h = local default_white
+
             when m.pbr.base_color_texture is val bct, resolveHandle bct.index is val h.
                 bc_h <- h
                 flags <- flags bor GT/mat_flag_base_tex
 
             mr_h = local default_white
+
             when m.pbr.metallic_roughness_texture is val mrt, resolveHandle mrt.index is val h.
                 mr_h <- h
                 flags <- flags bor GT/mat_flag_mr_tex
 
             nm_h = local default_normal
             n_scale = local F32 1.0
+
             when m.normal_texture is val nt.
                 n_scale <- nt.scale
+
                 when resolveHandle nt.info.index is val h.
                     nm_h <- h
                     flags <- flags bor GT/mat_flag_normal_tex
 
             em_h = local default_white
+
             when m.emissive_texture is val et, resolveHandle et.index is val h.
                 em_h <- h
                 flags <- flags bor GT/mat_flag_emissive_tex
 
             oc_h = local default_white
             o_str = local F32 1.0
+
             when m.occlusion_texture is val ot.
                 o_str <- ot.strength
+
                 when resolveHandle ot.info.index is val h.
                     oc_h <- h
                     flags <- flags bor GT/mat_flag_occlusion_tex
@@ -304,6 +292,7 @@ public GpuModel = newtype struct {
                 .sampler = default_sampler
                 .flags = flags
             }
+
             mi2 <- mi2 + 1
 
         ;; Default fallback material at `materials[doc.materials.len ()]`.
@@ -319,20 +308,24 @@ public GpuModel = newtype struct {
         ;; Allocate & stage DEVICE_LOCAL BDA mega-buffers.
         vb = gpu.createBuffer GT/GpuVertex (/instr/castWrap U32 (cpu_verts.len ()))
         unwind defer (gpu.destroyBuffer vb catch ())
+
         uploadTypedChunked cmd vb (cpu_verts.slice ())
 
         ib = gpu.createBuffer U32 (/instr/castWrap U32 (cpu_inds.len ()))
         unwind defer (gpu.destroyBuffer ib catch ())
+
         uploadTypedChunked cmd ib (cpu_inds.slice ())
 
         mb = gpu.createBuffer GT/GpuMaterial (/instr/castWrap U32 (cpu_mats.len ()))
         unwind defer (gpu.destroyBuffer mb catch ())
+
         uploadTypedChunked cmd mb (cpu_mats.slice ())
 
         has_skin = cpu_skin.len () > 0
         sb = local (BUF/Buffer GT/GpuSkinVertex){}
         sb_bda = local U64 0
         sb_bytes = local U64 0
+
         when has_skin.
             sb <- gpu.createBuffer GT/GpuSkinVertex (/instr/castWrap U32 (cpu_skin.len ()))
             uploadTypedChunked cmd sb (cpu_skin.slice ())
@@ -362,6 +355,7 @@ public GpuModel = newtype struct {
             .static_buffer_bytes = total_static
         }
 
+    ;; tess-lint: allow(empty_catch) -- infallible GpuModel teardown cannot unwind on GPU destroy
     ;;; Destroy all `DEVICE_LOCAL` BDA buffers, bindless textures, and CPU metadata owned by this model.
     deinit = fun self: ptr $Rs Self, gpu: ptr $RG GPU/Gpu -> () with [
         /mem/ReadWrite Rs
@@ -373,22 +367,28 @@ public GpuModel = newtype struct {
         when self.vertices.len > 0.
             gpu.destroyBuffer self.vertices catch ()
             self.vertices <- (BUF/Buffer GT/GpuVertex){}
+
         when self.has_skin_buf.
             gpu.destroyBuffer self.skin_vertices catch ()
             self.skin_vertices <- (BUF/Buffer GT/GpuSkinVertex){}
             self.has_skin_buf <- false
+
         when self.indices.len > 0.
             gpu.destroyBuffer self.indices catch ()
             self.indices <- (BUF/Buffer U32){}
+
         when self.materials.len > 0.
             gpu.destroyBuffer self.materials catch ()
             self.materials <- (BUF/Buffer GT/GpuMaterial){}
 
         i = local USize 0
+
         while i < self.textures.len ().
             when self.texture_valid.get i catch false.
                 gpu.destroyImage (self.textures.get i catch unreachable) catch ()
+
             i <- i + 1
+
         self.textures.deinit ()
         self.texture_valid.deinit ()
         self.primitives.deinit ()
@@ -421,6 +421,36 @@ public GpuModel = newtype struct {
             .skin_bda = self.skin_vertices_bda
         }
 
+    private uploadTypedChunked = fun
+        cmd: ptr $RC CMD/CommandBuffer
+        buf: BUF/Buffer $T
+        items: ptr $RS slice T
+    -> () with [
+        /mem/ReadWrite RC
+        /mem/Read RS
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when items.len == 0. return
+
+        elem_sz = /refl/sizeOf T
+        max_bytes = /math/max (USize 65536) (/instr/castWrap USize (cmd.staging.capacity / 2))
+        chunk_elems = /math/max (USize 1) (max_bytes / /math/max (USize 1) elem_sz)
+        off = local USize 0
+
+        while off < items.len.
+            take = /math/min chunk_elems (items.len - off)
+            need_bytes = U64 (take * elem_sz + 64)
+
+            when cmd.staging.offset + need_bytes >= cmd.staging.capacity.
+                cmd.submit ()
+                cmd.reset ()
+
+            cmd.uploadBufferRegion buf (/instr/castWrap U32 off) items[off ..< off + take]
+            off <- off + take
+
 ;;; Per-instance skeletal animation and pose state sharing an immutable `GpuModel`.
 public GltfAnimator = newtype struct {
     ;;; Active animation clip index (`-1` for rest bind pose).
@@ -447,11 +477,15 @@ public GltfAnimator = newtype struct {
     ].
         pose = local GG/evaluateSceneTransforms 'C (@model.doc) null
         unwind defer pose.deinit ()
+
         n_anims = /instr/castWrap I32 (model.doc.animations.len ())
+
         eff: I32 = if initial_anim >= 0 and initial_anim < n_anims. initial_anim
             else if n_anims > 0. 0
             else -1
+
         dur = if eff >= 0. GG/animationDuration 'C (@model.doc) (/instr/castWrap U32 eff) else F32 0.0
+
         Self{
             .active_anim = eff
             .duration = dur
@@ -471,12 +505,14 @@ public GltfAnimator = newtype struct {
         /ctrl/Err
     ].
         n_anims = /instr/castWrap I32 (model.doc.animations.len ())
+
         if anim_idx >= 0 and anim_idx < n_anims.
             self.active_anim <- anim_idx
             self.duration <- GG/animationDuration 'C (@model.doc) (/instr/castWrap U32 anim_idx)
         else
             self.active_anim <- -1
             self.duration <- 0.0
+
         self.time_sec <- 0.0
 
     ;;; Advance animation time by `dt` seconds and evaluate `pose` world transforms.
@@ -489,14 +525,17 @@ public GltfAnimator = newtype struct {
     ].
         when self.playing, self.active_anim >= 0, self.duration > 0.0.
             next_t = self.time_sec + dt * self.speed
+
             if self.looping.
                 self.time_sec <- next_t - /math/floor (next_t / self.duration) * self.duration
             else
                 self.time_sec <- /math/clamp next_t (F32 0.0) self.duration
 
         GG/resetPose (@model.doc) (@self.pose)
+
         when self.active_anim >= 0.
             GG/sampleAnimation 'C (@model.doc) (/instr/castWrap U32 self.active_anim) self.time_sec self.looping (@self.pose)
+
         GG/updateWorldTransforms 'C (@model.doc) (@self.pose) null
 
 ;;; Smooth spherical orbit camera tailored for Vulkan 1.3 clip space (Y-down, Z `[0, 1]`).
@@ -521,6 +560,7 @@ public OrbitCamera = newtype struct {
     ;;; Frame the camera cleanly around world-space bounding box `aabb`.
     frameBounds = fun self: ptr $Rs Self, aabb: GG/GltfAabb -> () with [/mem/ReadWrite Rs].
         c = if aabb.isValid (). aabb.center () else /math/vec3 0.0 1.0 0.0
+
         r = /math/max (F32 0.35) (if aabb.isValid (). aabb.radius () else F32 1.2)
         d = r * 2.85
         self.target <- c
@@ -564,6 +604,7 @@ public OrbitCamera = newtype struct {
     ;;; Compute current world-space camera eye position.
     eyePosition = fun self: ptr $Rs Self -> /math/Vec3 with [/mem/Read Rs].
         cp = /math/cos self.pitch
+
         [
             self.target[0] + self.distance * cp * /math/sin self.yaw
             self.target[1] + self.distance * /math/sin self.pitch
@@ -578,20 +619,6 @@ public OrbitCamera = newtype struct {
         ;; Flip Y column to convert right-handed Y-up perspective to Vulkan Y-down clip space.
         p.cols[1] <- [0.0 - p.cols[1][0], 0.0 - p.cols[1][1], 0.0 - p.cols[1][2], 0.0 - p.cols[1][3]]
         p.mul view
-
-private QueuedModelBatch = struct {
-    .vertices_bda: U64 = 0
-    .skin_vertices_bda: U64 = 0
-    .indices_bda: U64 = 0
-    .materials_bda: U64 = 0
-    .first_draw: U32 = 0
-    .draw_count: U32 = 0
-}
-
-private QueuedDrawMeta = struct {
-    .index_count: U32 = 0
-    .double_sided: Bool = false
-}
 
 ;;; Vulkan 1.3 BDA + Bindless 3D glTF renderer with per-frame persistently mapped rings and `D32_SFLOAT` depth target.
 public GltfRenderer = newtype struct {
@@ -643,26 +670,32 @@ public GltfRenderer = newtype struct {
     ].
         p_cull = local (PIPE/Pipeline GT/GltfPushConstants).fromBlob gpu GSH/mosaic_gltf_shader.blob .d3d color_format .s1
         unwind defer p_cull.deinit gpu
+
         p_dbl = local (PIPE/Pipeline GT/GltfPushConstants).fromBlob gpu GSH/mosaic_gltf_shader.blob .d3d_double_sided color_format .s1
         unwind defer p_dbl.deinit gpu
+
         p_grid = local (PIPE/Pipeline GT/GridPushConstants).fromBlob gpu GSH/stage_grid_shader.blob .d3d_double_sided color_format .s1
         unwind defer p_grid.deinit gpu
 
         fring = local (GPU/RingBuffer GT/GpuSceneUniform).init gpu
         unwind defer (fring.deinit gpu catch ())
+
         dring = local (GPU/SliceRingBuffer GT/GpuDrawCall).init gpu default_max_draws
         unwind defer (dring.deinit gpu catch ())
+
         jring = local (GPU/SliceRingBuffer /math/Mat4).init gpu default_max_joints
         unwind defer (jring.deinit gpu catch ())
 
         tex_usage = TY/ImageUsage.transfer_dst.\union TY/ImageUsage.sampled
         w_tex = gpu.createImageWith 1 1 .r8g8b8a8_unorm tex_usage TY/MemoryFlags.device_local
         unwind defer (gpu.destroyImage w_tex catch ())
+
         w_px = local [U8 255, 255, 255, 255]
         cmd.syncImage w_tex (@w_px)[..]
 
         n_tex = gpu.createImageWith 1 1 .r8g8b8a8_unorm tex_usage TY/MemoryFlags.device_local
         unwind defer (gpu.destroyImage n_tex catch ())
+
         n_px = local [U8 128, 128, 255, 255]
         cmd.syncImage n_tex (@n_px)[..]
 
@@ -681,6 +714,7 @@ public GltfRenderer = newtype struct {
             .initialized = true
         }
 
+    ;; tess-lint: allow(empty_catch) -- infallible GltfRenderer teardown cannot unwind on GPU destroy
     ;;; Destroy pipelines, BDA rings, fallback textures, and depth attachment cleanly.
     deinit = fun self: ptr $Rs Self, gpu: ptr $RG GPU/Gpu -> () with [
         /mem/ReadWrite Rs
@@ -698,10 +732,13 @@ public GltfRenderer = newtype struct {
             self.joint_ring.deinit gpu catch ()
             gpu.destroyImage self.white_tex catch ()
             gpu.destroyImage self.normal_tex catch ()
+
             when self.has_depth.
                 gpu.destroyImage self.depth_img catch ()
                 self.has_depth <- false
+
             self.initialized <- false
+
         self.batches.deinit ()
         self.draw_meta.deinit ()
 
@@ -754,32 +791,43 @@ public GltfRenderer = newtype struct {
         batch_first = self.frame_draws
         n_nodes = model.doc.nodes.len ()
         ni = local USize 0
+
         while ni < n_nodes.
             nd = model.doc.nodes.get ni catch unreachable
+
             when nd.mesh is val mi.
                 node_world = world_xform.mul (if ni < wmats.len. wmats[ni] else /math/Mat4.identity)
+
                 norm_mat = match GG/mat4Inverse node_world.
                     val inv => inv.transpose ()
                     null => node_world
 
                 skin_base = local GT/unskinned_sentinel
+
                 when nd.skin is val sk_idx, model.has_skin_buf.
                     pal = local GG/evaluateSkinMatrices 'C (@model.doc) (@animator.pose) sk_idx (/instr/castWrap U32 ni)
                     defer pal.deinit ()
+
                     psl = pal.matrices.slice ()
+
                     when USize self.frame_joints + psl.len <= joint_sl.len.
                         skin_base <- self.frame_joints
                         ji = local USize 0
+
                         while ji < psl.len.
                             joint_sl[USize self.frame_joints + ji] <- psl[ji]
                             ji <- ji + 1
+
                         self.frame_joints <- self.frame_joints + /instr/castWrap U32 psl.len
 
                 pi = local USize 0
+
                 while pi < prims.len.
                     pr = prims[pi]
+
                     when pr.mesh_index == mi, USize self.frame_draws < draw_sl.len.
                         eff_skin = if pr.is_skinned. skin_base else GT/unskinned_sentinel
+
                         draw_sl[USize self.frame_draws] <- GT/GpuDrawCall{
                             .model = node_world
                             .normal_mat = norm_mat
@@ -790,15 +838,20 @@ public GltfRenderer = newtype struct {
                             .skin_vertex_offset = pr.skin_vertex_offset
                             .color_tint = color_tint
                         }
+
                         self.draw_meta.append QueuedDrawMeta{
                             .index_count = pr.index_count
                             .double_sided = pr.double_sided
                         }
+
                         self.frame_draws <- self.frame_draws + 1
+
                     pi <- pi + 1
+
             ni <- ni + 1
 
         added = self.frame_draws - batch_first
+
         when added > 0.
             self.batches.append QueuedModelBatch{
                 .vertices_bda = model.vertices_bda
@@ -808,29 +861,6 @@ public GltfRenderer = newtype struct {
                 .first_draw = batch_first
                 .draw_count = added
             }
-
-    private ensureDepthTarget = fun
-        self: ptr $Rs Self
-        gpu: ptr $RG GPU/Gpu
-        extent: /math/UVec2
-    -> TY/RenderTarget with [
-        /mem/ReadWrite Rs
-        /mem/ReadWrite RG
-        /mem/ReadWrite 'C
-        /mem/Alloc 'C
-        /host/Interop
-        /ctrl/Err
-    ].
-        when not self.has_depth or self.depth_extent[0] != extent[0] or self.depth_extent[1] != extent[1].
-            when self.has_depth.
-                gpu.waitDeviceIdle ()
-                gpu.destroyImage self.depth_img catch ()
-                self.has_depth <- false
-            d_img = gpu.createImageWith extent[0] extent[1] .d32_sfloat TY/ImageUsage.depth_stencil_attachment TY/MemoryFlags.device_local
-            self.depth_img <- d_img
-            self.depth_extent <- extent
-            self.has_depth <- true
-        gpu.imageRenderTarget self.depth_img
 
     ;;; Record the depth-buffered 3D Vulkan 1.3 dynamic rendering pass for all submitted models.
     renderPass = fun
@@ -867,14 +897,17 @@ public GltfRenderer = newtype struct {
                         .half_extent = self.grid_extent
                         .grid_step = self.grid_step
                     }
+
                     bp.draw 6 1 0 0
 
             batches = self.batches.slice ()
             metas = self.draw_meta.slice ()
 
             bi = local USize 0
+
             while bi < batches.len.
                 b = batches[bi]
+
                 pc_val = GT/GltfPushConstants{
                     .scene = scene_ptr
                     .draws = draws_buf
@@ -889,31 +922,40 @@ public GltfRenderer = newtype struct {
                 has_cull = local false
                 has_dbl = local false
                 di = local U32 0
+
                 while di < b.draw_count.
                     dm = metas[USize (b.first_draw + di)]
+
                     if dm.double_sided. has_dbl <- true else has_cull <- true
+
                     di <- di + 1
 
                 when has_cull.
                     cmd.withPipeline @self.pipe_cull fun bp.
                         bp.pushConstants pc_val
                         di2 = local U32 0
+
                         while di2 < b.draw_count.
                             idx = b.first_draw + di2
                             dm = metas[USize idx]
+
                             unless dm.double_sided.
                                 bp.draw dm.index_count 1 0 idx
+
                             di2 <- di2 + 1
 
                 when has_dbl.
                     cmd.withPipeline @self.pipe_double fun bp.
                         bp.pushConstants pc_val
                         di2 = local U32 0
+
                         while di2 < b.draw_count.
                             idx = b.first_draw + di2
                             dm = metas[USize idx]
+
                             when dm.double_sided.
                                 bp.draw dm.index_count 1 0 idx
+
                             di2 <- di2 + 1
 
                 bi <- bi + 1
@@ -925,3 +967,60 @@ public GltfRenderer = newtype struct {
     ;;; Return skinning joint matrix count uploaded during the current frame.
     frameJointCount = fun self: ptr $Rs Self -> U32 with [/mem/Read Rs].
         self.frame_joints
+
+    private ensureDepthTarget = fun
+        self: ptr $Rs Self
+        gpu: ptr $RG GPU/Gpu
+        extent: /math/UVec2
+    -> TY/RenderTarget with [
+        /mem/ReadWrite Rs
+        /mem/ReadWrite RG
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        when not self.has_depth or self.depth_extent[0] != extent[0] or self.depth_extent[1] != extent[1].
+            when self.has_depth.
+                gpu.waitDeviceIdle ()
+                gpu.destroyImage self.depth_img
+                self.has_depth <- false
+
+            d_img = gpu.createImageWith extent[0] extent[1] .d32_sfloat TY/ImageUsage.depth_stencil_attachment TY/MemoryFlags.device_local
+            self.depth_img <- d_img
+            self.depth_extent <- extent
+            self.has_depth <- true
+
+        gpu.imageRenderTarget self.depth_img
+
+private default_max_draws : U32 = 1024
+private default_max_joints : U32 = 4096
+
+private QueuedModelBatch = struct {
+    .vertices_bda: U64 = 0
+    .skin_vertices_bda: U64 = 0
+    .indices_bda: U64 = 0
+    .materials_bda: U64 = 0
+    .first_draw: U32 = 0
+    .draw_count: U32 = 0
+}
+
+private QueuedDrawMeta = struct {
+    .index_count: U32 = 0
+    .double_sided: Bool = false
+}
+
+GG = /grout/gltf
+GI = /grout/image
+MI = ~/image
+GT = ~/gltf/types
+GSH = ~/gltf/shader
+GPU = ~/gpu/gpu
+CMD = ~/gpu/cmd
+PIPE = ~/gpu/pipeline
+BUF = ~/gpu/buf
+IMG = ~/gpu/image
+SAMP = ~/gpu/sampler
+TY = ~/gpu/types
+FR = ~/frame
+ST = ~/gpu/shader_types

@@ -7,12 +7,17 @@
 ;;; - Looping 3D spatialized streaming QOA emitter orbiting smoothly around the listener
 ;;; - Live Master gain, SFX 1-pole low-pass cutoff, bus mute toggles, and L/R peak meters.
 
-KW = /grout/window
-ma = ~/audio
-mui = ~/ui
-sc = /slate/core
-st = /slate/text
-sw = /slate/widgets
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+        runAudioDemo ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C
 
 private embedded_tone_ogg : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/chord_stereo.ogg"
 
@@ -48,22 +53,27 @@ private synthChimeWav = fun sr: U32 -> /mem/ArrayList 'C U8 with [
     n = USize (/refl/convert U32 (/math/round (0.30 * /refl/convert F32 sr)))
     pcm = local (/mem/ArrayList 'C F32).empty
     defer pcm.deinit ()
+
     pcm.ensureCapacity n
     sr_f = /refl/convert F32 sr
     fade_in_n = /math/max 1.0 (0.003 * sr_f)
     fade_out_n = /math/max 1.0 (0.025 * sr_f)
     n_f = /refl/convert F32 n
     i = local USize 0
+
     while i < n.
         i_f = /refl/convert F32 i
         t = i_f / sr_f
         fi = /math/min 1.0 (i_f / fade_in_n)
         fo = /math/min 1.0 ((n_f - 1.0 - i_f) / fade_out_n)
         env = /math/exp (-t * 7.0) * fi * fo
+
         s = (/math/sin (/refl/convert F32 /math/tau * 660.0 * t) * 0.55
             + /math/sin (/refl/convert F32 /math/tau * 990.0 * t) * 0.25) * env
+
         pcm.append s
         i <- i + 1
+
     ma/encodeWavPcm16 'C (pcm.slice ()) sr 1
 
 private synthLoopingQoa = fun sr: U32 -> /mem/ArrayList 'C U8 with [
@@ -79,20 +89,26 @@ private synthLoopingQoa = fun sr: U32 -> /mem/ArrayList 'C U8 with [
     k3 = /math/round (440.0 * dur_sec)
     pcm = local (/mem/ArrayList 'C F32).empty
     defer pcm.deinit ()
+
     pcm.ensureCapacity frames
     i = local USize 0
+
     while i < frames.
         u = /refl/convert F32 i / frames_f
         p = /refl/convert F32 /math/tau * u
+
         s = /math/sin (p * k1) * 0.42
             + /math/sin (p * k2) * 0.22
             + /math/sin (p * k3) * 0.14
+
         pcm.append s
         i <- i + 1
+
     ma/encodeQoa 'C (pcm.slice ()) sr 1
 
 private lowpassHzFromNorm = fun norm: F32 -> F32.
     when norm >= 0.98. return 0.0
+
     ;; Exponential sweep from 200 Hz to 16 kHz feels natural to human hearing.
     200.0 * /math/pow 80.0 (/math/clamp norm 0.0 1.0)
 
@@ -132,6 +148,7 @@ private toggleOrbit = fun s: ptr $Rs AudioDemoState -> () with [
             s.orbit_z
             1.0
             24.0
+
         s.orbit_active <- true
         s.triggers <- s.triggers + 1
 
@@ -148,6 +165,7 @@ private buildAudioUi = fun
     sr_buf = local [U8 0] ** 48
     sr_label = /io/bufFmt sr_buf[..] "{} Hz · Stereo · miniaudio" s.sample_rate
     stat_buf = local [U8 0] ** 96
+
     stat_label = /io/bufFmt stat_buf[..] "Voices: {}   Clips: {}   Triggers: {}   Frames: {}"
         s.last_stats.active_voices
         s.last_stats.clips_loaded
@@ -160,18 +178,21 @@ private buildAudioUi = fun
 
     lp_hz = lowpassHzFromNorm s.lowpass_norm
     lp_buf = local [U8 0] ** 48
+
     lp_label = if lp_hz <= 0.0.
         /io/bufFmt lp_buf[..] "SFX Low-Pass Cutoff: Off"
     else
         /io/bufFmt lp_buf[..] "SFX Low-Pass Cutoff: {} Hz" (/refl/convert U32 (/math/round lp_hz))
 
     pos_buf = local [U8 0] ** 64
+
     pos_label = /io/bufFmt pos_buf[..] "3D QOA Emitter Position: ({}, 0.0, {})"
         (/refl/convert I32 (/math/round (s.orbit_x * 10.0)))
         (/refl/convert I32 (/math/round (s.orbit_z * 10.0)))
 
     using sc/withStyleSheet sheet
     using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
+
     using sc/col {
         .class = sc/class_root
         .sizing = sc/grow2 ()
@@ -188,12 +209,15 @@ private buildAudioUi = fun
     } fun.
         sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
             sw/label "Mosaic + /grout/audio Native Mixer Demo" { .class = sc/class_heading }
+
             sc/inlineBox {
                 .class = sc/class_badge_ok
                 .style = { .padding = sc/padXY 8.0 3.0 }
             } fun.
                 sc/text sr_label
+
         b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
+
         when b_th.clicked. s.dark_theme <- not s.dark_theme
 
     ;; Main two-column layout: playback triggers on the left, bus DSP & meters on the right.
@@ -205,26 +229,36 @@ private buildAudioUi = fun
         .style = { .padding = sc/pad 16.0, .gap = 12.0 }
     } fun.
         sw/label "Pure-Tess Codec Triggers" { .class = sc/class_heading }
+
         sw/label "Keys: [1/2/3] WAV Chimes L/C/R · [O] Ogg Vorbis · [Space] 3D QOA Orbit · [Esc] Quit" {
             .class = sc/class_caption
         }
 
         sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } } fun.
             bl = sw/button "WAV Chime Left" { .id = "btn_wav_l" }
+
             when bl.clicked. triggerChime s -1.0
+
             bc = sw/button "WAV Chime Center" { .id = "btn_wav_c", .class = sc/class_button_primary }
+
             when bc.clicked. triggerChime s 0.0
+
             br = sw/button "WAV Chime Right" { .id = "btn_wav_r" }
+
             when br.clicked. triggerChime s 1.0
 
         sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } } fun.
             bo1 = sw/button "Ogg Vorbis Chord (1.0x)" { .id = "btn_ogg_1", .class = sc/class_button_primary }
+
             when bo1.clicked. triggerOgg s 1.0
+
             bo2 = sw/button "Ogg Vorbis Chord (+5th)" { .id = "btn_ogg_5" }
+
             when bo2.clicked. triggerOgg s 1.498
 
         sw/divider false
         sw/label "3D Spatialized Streaming QOA" { .class = sc/class_heading }
+
         sc/row { .wrap = true, .style = { .gap = 8.0, .cross_gap = 8.0 } } fun.
             borb = sw/button
                 (if s.orbit_active. "Stop 3D Orbiting QOA" else "Start 3D Orbiting QOA")
@@ -232,8 +266,11 @@ private buildAudioUi = fun
                     .id = "btn_orbit"
                     .class = if s.orbit_active. sc/class_button_primary else sc/class_button
                 }
+
             when borb.clicked. toggleOrbit s
+
             bstop = sw/button "Stop All Voices" { .id = "btn_stop", .class = sc/class_button_danger }
+
             when bstop.clicked.
                 ma/GroutAudio.stopAll 0.03
                 s.orbit_voice <- ma/VoiceId.invalid
@@ -241,6 +278,7 @@ private buildAudioUi = fun
 
         sw/label pos_label { .class = sc/class_caption }
         sw/label "Orbit Speed"
+
         sw/slider @s.orbit_speed {
             .id = "sl_orbit_speed"
             .min_val = 0.0
@@ -257,34 +295,40 @@ private buildAudioUi = fun
 
         sw/label gain_label
         prev_gain = s.master_gain
+
         sw/slider @s.master_gain {
             .id = "sl_master"
             .min_val = 0.0
             .max_val = 1.0
             .sizing = sc/sizing (sc/grow ()) (sc/fixed 24.0)
         }
+
         when /math/abs (s.master_gain - prev_gain) > 0.001.
             ma/GroutAudio.setBusGain ma/BusId.master s.master_gain 0.015
 
         sw/label lp_label
         prev_lp = s.lowpass_norm
+
         sw/slider @s.lowpass_norm {
             .id = "sl_lowpass"
             .min_val = 0.0
             .max_val = 1.0
             .sizing = sc/sizing (sc/grow ()) (sc/fixed 24.0)
         }
+
         when /math/abs (s.lowpass_norm - prev_lp) > 0.001.
             ma/GroutAudio.setBusLowpass ma/BusId.sfx (lowpassHzFromNorm s.lowpass_norm)
 
         sc/row { .wrap = true, .style = { .gap = 16.0 } } fun.
             prev_ms = s.mute_sfx
             sw/toggle "Mute SFX Bus" @s.mute_sfx { .id = "tog_mute_sfx" }
+
             when s.mute_sfx != prev_ms.
                 ma/GroutAudio.setBusMuted ma/BusId.sfx s.mute_sfx
 
             prev_mm = s.mute_music
             sw/toggle "Mute Music Bus" @s.mute_music { .id = "tog_mute_music" }
+
             when s.mute_music != prev_mm.
                 ma/GroutAudio.setBusMuted ma/BusId.music s.mute_music
 
@@ -316,6 +360,7 @@ private runAudioDemo = fun -> () with [
         .validation = use_validation
         .application_name = "mosaic audio demo"
         .application_version = ~/api/engine_version
+
         .main_window = {
             .title = "Mosaic Vulkan 1.3 + /grout/audio Native Demo"
             .width = 1040
@@ -323,6 +368,7 @@ private runAudioDemo = fun -> () with [
             .flags = ~/api/default_window_flags
             .../refl/defaults
         }
+
         .../refl/defaults
     }
 
@@ -338,17 +384,20 @@ private runAudioDemo = fun -> () with [
     init_cmd = client.getCommandBuffer (~/frame/idFromIndex 0)
     renderer = local (mui/MosaicUiRenderer 'C).init gpu init_cmd (mw.surfaceFormat ()) mui/default_max_quads
     defer renderer.deinit gpu
+
     init_cmd.submit ()
     gpu.waitDeviceIdle ()
 
     state = local AudioDemoState{
         .sample_rate = audio.sampleRate ()
     }
+
     state.latin_font <- renderer.loadBundledSans ()
 
     ;; Synthesize WAV chime + looping streaming QOA pad and decode embedded Ogg Vorbis.
     wav_bytes = local synthChimeWav state.sample_rate
     defer wav_bytes.deinit ()
+
     qoa_bytes = local synthLoopingQoa state.sample_rate
     defer qoa_bytes.deinit ()
 
@@ -356,11 +405,13 @@ private runAudioDemo = fun -> () with [
         state.chime_clip <- ma/loadWav (wav_bytes.slice ())
         state.qoa_clip <- ma/loadQoa (qoa_bytes.slice ())
         state.ogg_clip <- ma/loadOgg embedded_tone_ogg
+
         ma/setListener ma/Listener3D{
             .pos = [0.0, 0.0, 0.0]
             .forward = [0.0, 0.0, -1.0]
             .up = [0.0, 1.0, 0.0]
         }
+
         ma/GroutAudio.setBusGain ma/BusId.master state.master_gain 0.005
 
     ui_ctx = local (sc/UiContext 'C).init ()
@@ -386,11 +437,13 @@ private runAudioDemo = fun -> () with [
         _ = audio.collectRetired ()
         st_now = audio.stats ()
         state.last_stats <- st_now
+
         ;; Smooth peak meters with fast attack and gentle decay.
         state.smooth_peak_l <- if st_now.peak_l > state.smooth_peak_l.
             st_now.peak_l
         else
             /math/max 0.0 (state.smooth_peak_l - dt * 1.8)
+
         state.smooth_peak_r <- if st_now.peak_r > state.smooth_peak_r.
             st_now.peak_r
         else
@@ -427,6 +480,7 @@ private runAudioDemo = fun -> () with [
 
         fid = ~/frame/idFromIndex frame_index
         cmd = client.getCommandBuffer fid
+
         clear_col : /math/Vec4 = if state.dark_theme. [0.008, 0.010, 0.017, 1.0] else [0.87, 0.89, 0.93, 1.0]
 
         _ = mw.withFrame fid cmd fun tgt.
@@ -448,14 +502,9 @@ private runAudioDemo = fun -> () with [
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during audio demo"
 
-public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-        runAudioDemo ()
-        0
-    where
-        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
-            /io/println err.msg
-            1
-        /thread/onMainThread
-        /c/c_allocator
-        /time/host_clock
-        /fs/hostFsRead 'C
+KW = /grout/window
+ma = ~/audio
+mui = ~/ui
+sc = /slate/core
+st = /slate/text
+sw = /slate/widgets

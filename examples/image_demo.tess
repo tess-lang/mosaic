@@ -9,18 +9,22 @@
 ;;; - Slot 3: Khronos Iron Bars BMP (`khronos_iron_bars.bmp`, 64x64)
 ;;; - Slot 4: User-defined custom `"mimg"` codec registered at runtime in `MosaicImage.registryPtr`.
 
-KW = /grout/window
-mi = ~/image
-mui = ~/ui
-sc = /slate/core
-st = /slate/text
-sw = /slate/widgets
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+        runImageDemo ()
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C
 
 private sample_ktx2 : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_mip.ktx2"
 private sample_png : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_color_grid.png"
 private sample_jpg : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_iron_bars.jpg"
 private sample_bmp : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_iron_bars.bmp"
-
 private max_slots : USize = 5
 private max_mip_strip : USize = 7
 
@@ -44,15 +48,19 @@ private buildCustomMimgSample = fun -> /mem/ArrayList 'C U8 with [
 ].
     out = local (/mem/ArrayList 'C U8).empty
     unwind defer out.deinit ()
+
     out.ensureCapacity (8 + 64 * 64 * 4)
     out.appendSlice "MIMG"
     /bits/appendLeU16 @out 64
     /bits/appendLeU16 @out 64
     y = local U32 0
+
     while y < 64.
         x = local U32 0
+
         while x < 64.
             cell = ((x bshr 3) + (y bshr 3)) band 1
+
             if cell == 0.
                 out.append (/instr/castWrap U8 (40 + x * 3))
                 out.append (/instr/castWrap U8 (180 + y))
@@ -63,8 +71,11 @@ private buildCustomMimgSample = fun -> /mem/ArrayList 'C U8 with [
                 out.append 34
                 out.append 62
                 out.append 255
+
             x <- x + 1
+
         y <- y + 1
+
     out
 
 private DemoSlot = struct {
@@ -112,10 +123,13 @@ private destroySlotGpu = fun
     when slot.has_gpu_tex.
         slot.has_gpu_tex <- false
         gpu.destroyImage slot.gpu_tex
+
     i = local USize 0
+
     while i < slot.strip_count.
         gpu.destroyImage slot.strip_tex[i]
         i <- i + 1
+
     slot.strip_count <- 0
 
 private uploadSlotGpu = fun
@@ -144,9 +158,11 @@ private uploadSlotGpu = fun
 
     cnt = /math/min max_mip_strip (USize ip.mip_levels)
     i = local USize 0
+
     while i < cnt.
         slot.strip_tex[i] <- mi/uploadMipSlice gpu cmd ip (/instr/castWrap U32 i)
         i <- i + 1
+
     slot.strip_count <- cnt
 
 private filterName = fun f: mi/MipFilter -> str 'Constant.
@@ -163,6 +179,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
 
     cur = @s.slots[s.active_slot]
     info_buf = local [U8 0] ** 96
+
     info_label = /io/bufFmt info_buf[..] "{} · {}x{} · {} mip levels · {} B source"
         cur.label
         cur.width
@@ -171,6 +188,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
         cur.source_bytes
 
     max_lod = /refl/convert F32 (/math/max (U32 1) (cur.mip_levels - 1))
+
     eff_lod = if s.auto_sweep.
         (0.5 - 0.5 * /math/cos (s.sweep_time * 0.9)) * max_lod
     else
@@ -180,16 +198,20 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
     ;; spans the full mipmap pyramid from mip 0 all the way to the 1x1 top mip.
     phys_box = 220.0 * /math/max (F32 1.0) s.scale_factor
     min_dim = /refl/convert F32 (/math/max (U32 1) (/math/min cur.width cur.height))
+
     uv_scale = if eff_lod <= 0.01.
         F32 1.0
     else
         /math/max (F32 1.0) ((phys_box / min_dim) * /math/pow 2.0 eff_lod)
+
     lod_buf = local [U8 0] ** 64
+
     lod_label = /io/bufFmt lod_buf[..] "Hardware Mip Zoom: {}x UV tiling (target ~LOD {})"
         (/refl/convert U32 (/math/round uv_scale))
         (/refl/convert U32 (/math/round eff_lod))
 
     exp_buf = local [U8 0] ** 96
+
     exp_label = if s.last_roundtrip_ok.
         /io/bufFmt exp_buf[..] "Round-trip OK · KTX2 (Zlib, all mips): {} B · PNG (mip 0): {} B"
             s.last_export_ktx2_bytes
@@ -199,6 +221,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
 
     using sc/withStyleSheet sheet
     using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
+
     using sc/col {
         .class = sc/class_root
         .sizing = sc/grow2 ()
@@ -215,12 +238,15 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
     } fun.
         sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
             sw/label "Mosaic Vulkan 1.3 + /grout/image Mipmap Studio" { .class = sc/class_heading }
+
             sc/inlineBox {
                 .class = sc/class_badge_ok
                 .style = { .padding = sc/padXY 8.0 3.0 }
             } fun.
                 sc/text "KTX2 · PNG · JPEG · BMP · Custom Codec"
+
         b_th = sw/button (if s.dark_theme. "Theme: Dark" else "Theme: Light") { .id = "btn_theme" }
+
         when b_th.clicked. s.dark_theme <- not s.dark_theme
 
     ;; Format switcher & controls bar.
@@ -232,17 +258,23 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
         .style = { .padding = sc/padXY 14.0 10.0, .gap = 8.0, .cross_gap = 8.0 }
     } fun.
         i = local USize 0
+
         while i < max_slots.
             using sc/idScope (U64 i + 100)
+
             is_sel = i == s.active_slot
+
             b = sw/button s.slots[i].label {
                 .id = "slot_btn"
                 .class = if is_sel. sc/class_button_primary else sc/class_button
             }
+
             when b.clicked. s.active_slot <- i
+
             i <- i + 1
 
         b_exp = sw/button "Round-Trip Encode (KTX2 + PNG)" { .id = "btn_export" }
+
         when b_exp.clicked. s.pending_export <- true
 
     ;; Main split preview: Full-res left + Hardware Mipmap Zoom right + Controls column.
@@ -255,6 +287,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
             .style = { .padding = sc/pad 14.0, .gap = 8.0 }
         } fun.
             sw/label "Base Resolution (Mip 0)" { .class = sc/class_heading }
+
             when cur.has_gpu_tex.
                 sc/image {
                     .id = "img_base"
@@ -263,6 +296,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
                     .corner_radii = sc/radiiAll 10.0
                     .texture_id = cur.gpu_tex.index ()
                 }
+
             sw/label info_label { .class = sc/class_caption }
 
         ;; Center preview: hardware Vulkan trilinear mipmap sampling via UV tiling density.
@@ -273,6 +307,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
             .style = { .padding = sc/pad 14.0, .gap = 8.0 }
         } fun.
             sw/label "Live GPU Trilinear Mipmap Sampling" { .class = sc/class_heading }
+
             when cur.has_gpu_tex.
                 sc/image {
                     .id = "img_mip_zoom"
@@ -281,6 +316,7 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
                     .corner_radii = sc/radiiAll 10.0
                     .texture_id = cur.gpu_tex.index ()
                 }
+
             sw/label lod_label { .class = sc/class_caption }
 
         ;; Right column: filter selector, zoom slider, and round-trip encode status.
@@ -293,23 +329,30 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
             sw/label "Keys: [1-5] Image · [Space] Pause Zoom · [Esc] Quit" { .class = sc/class_caption }
 
             filters : array _ mi/MipFilter = [.lanczos3, .box, .triangle, .kaiser, .nearest]
+
             sc/row { .wrap = true, .style = { .gap = 6.0, .cross_gap = 6.0 } } fun.
                 fi = local USize 0
+
                 while fi < 5.
                     using sc/idScope (U64 fi + 200)
+
                     flt = filters[fi]
+
                     bf = sw/button (filterName flt) {
                         .id = "flt_btn"
                         .class = if flt == s.active_filter. sc/class_button_primary else sc/class_button
                     }
+
                     when bf.clicked, flt != s.active_filter.
                         s.active_filter <- flt
                         s.pending_regen_filter <- flt
+
                     fi <- fi + 1
 
             sw/divider false
             sw/toggle "Auto-Sweep Hardware Mip Zoom" @s.auto_sweep { .id = "tog_sweep" }
             sw/label "Manual Mip Zoom Scrub"
+
             sw/slider @s.manual_lod {
                 .id = "sl_lod"
                 .min_val = 0.0
@@ -327,16 +370,20 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
         .style = { .padding = sc/padXY 14.0 10.0, .gap = 8.0 }
     } fun.
         sw/label "Uploaded Mipmap Pyramid Levels (Explicit Per-Level Inspection)" { .class = sc/class_heading }
+
         sc/row { .align_items = .end, .wrap = true, .style = { .gap = 12.0, .cross_gap = 8.0 } } fun.
             mi_idx = local USize 0
+
             while mi_idx < cur.strip_count.
                 using sc/idScope (U64 mi_idx + 300)
+
                 mw = mi/mipDimension cur.width (/instr/castWrap U32 mi_idx)
                 mh = mi/mipDimension cur.height (/instr/castWrap U32 mi_idx)
                 ;; Display small mips at >= 20px so even 1x1 mip 6 is clearly visible.
                 disp = /math/max (F32 20.0) (/math/min (F32 64.0) (/refl/convert F32 mw))
                 lbl_b = local [U8 0] ** 24
                 lbl_s = /io/bufFmt lbl_b[..] "L{}: {}x{}" mi_idx mw mh
+
                 sc/col { .align_items = .center, .style = { .gap = 4.0 } } fun.
                     sc/image {
                         .id = "mip_tile"
@@ -344,7 +391,9 @@ private buildImageUi = fun s: ptr $Rs ImageDemoState -> () with [sc/Ui, /mem/Rea
                         .corner_radii = sc/radiiAll 4.0
                         .texture_id = cur.strip_tex[mi_idx].index ()
                     }
+
                     sw/label lbl_s { .class = sc/class_caption }
+
                 mi_idx <- mi_idx + 1
 
 private runImageDemo = fun -> () with [
@@ -366,6 +415,7 @@ private runImageDemo = fun -> () with [
         .validation = use_validation
         .application_name = "mosaic image demo"
         .application_version = ~/api/engine_version
+
         .main_window = {
             .title = "Mosaic Vulkan 1.3 + /grout/image Mipmap Studio"
             .width = 1140
@@ -373,6 +423,7 @@ private runImageDemo = fun -> () with [
             .flags = ~/api/default_window_flags
             .../refl/defaults
         }
+
         .../refl/defaults
     }
 
@@ -399,6 +450,7 @@ private runImageDemo = fun -> () with [
     defer renderer.deinit gpu
 
     state = local ImageDemoState{}
+
     defer do
         gpu.waitDeviceIdle () catch ()
         i = local USize 0
@@ -436,6 +488,7 @@ private runImageDemo = fun -> () with [
         _ = mi/GroutImage.generateMipmaps state.slots[4].id state.active_filter
 
     si = local USize 0
+
     while si < max_slots.
         uploadSlotGpu @images gpu init_cmd @state.slots[si]
         si <- si + 1
@@ -480,18 +533,22 @@ private runImageDemo = fun -> () with [
             gpu.waitDeviceIdle ()
             up_cmd = client.getCommandBuffer (~/frame/idFromIndex frame_index)
             k = local USize 1
+
             while k < max_slots.
                 images.run fun.
                     _ = mi/GroutImage.generateMipmaps state.slots[k].id new_flt
+
                 destroySlotGpu gpu @state.slots[k]
                 uploadSlotGpu @images gpu up_cmd @state.slots[k]
                 k <- k + 1
+
             up_cmd.submit ()
             gpu.waitDeviceIdle ()
 
         when state.pending_export.
             state.pending_export <- false
             cur_id = state.slots[state.active_slot].id
+
             images.run fun.
                 klen = mi/GroutImage.encodeAs cur_id "ktx2" 85
                 plen = mi/GroutImage.encodeAs cur_id "png" 85
@@ -516,6 +573,7 @@ private runImageDemo = fun -> () with [
 
         fid = ~/frame/idFromIndex frame_index
         cmd = client.getCommandBuffer fid
+
         clear_col : /math/Vec4 = if state.dark_theme. [0.008, 0.010, 0.017, 1.0] else [0.87, 0.89, 0.93, 1.0]
 
         _ = mw.withFrame fid cmd fun tgt.
@@ -537,14 +595,9 @@ private runImageDemo = fun -> () with [
     val_errs = client.validationErrors ()
     /ctrl/assert 'ValidationError (val_errs == 0). "Vulkan validation errors observed during image demo"
 
-public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-        runImageDemo ()
-        0
-    where
-        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
-            /io/println err.msg
-            1
-        /thread/onMainThread
-        /c/c_allocator
-        /time/host_clock
-        /fs/hostFsRead 'C
+KW = /grout/window
+mi = ~/image
+mui = ~/ui
+sc = /slate/core
+st = /slate/text
+sw = /slate/widgets

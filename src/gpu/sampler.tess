@@ -180,6 +180,7 @@ public SamplerKey = newtype struct {
             h3 = /hash/fnvMixU32 h2 k.max_lod
             h4 = /hash/fnvMixU32 h3 k.mip_lod_bias
             /hash/fnvMixU32 h4 k.max_anisotropy
+
         eql = fun a, b.
             a.bits == b.bits
                 and a.min_lod == b.min_lod
@@ -189,6 +190,7 @@ public SamplerKey = newtype struct {
 
 public keyFromConfig = fun cfg: SamplerConfig -> SamplerKey with [/ctrl/Err].
     b0: U32 = if cfg.unnormalized_coordinates. 1 else 0
+
     b1 = filterCode cfg.mag_filter bshl 1
     b2 = filterCode cfg.min_filter bshl 3
     b3 = mipmapModeCode cfg.mipmap_mode bshl 5
@@ -198,6 +200,7 @@ public keyFromConfig = fun cfg: SamplerConfig -> SamplerKey with [/ctrl/Err].
     b7 = compareOpCode cfg.compare_op bshl 15
     b8 = borderColorCode cfg.border_color bshl 19
     bits = b0 bor b1 bor b2 bor b3 bor b4 bor b5 bor b6 bor b7 bor b8
+
     SamplerKey{
         .bits = bits
         .min_lod = (~/gpu/util/CanonFloat.fromF32 cfg.min_lod).bits
@@ -205,9 +208,6 @@ public keyFromConfig = fun cfg: SamplerConfig -> SamplerKey with [/ctrl/Err].
         .mip_lod_bias = (~/gpu/util/CanonFloat.fromF32 cfg.mip_lod_bias).bits
         .max_anisotropy = (~/gpu/util/CanonFloat.fromF32 cfg.max_anisotropy).bits
     }
-
-SamplerMap = /mem/HashMap 'C SamplerKey U32
-SamplerHandles = /mem/ArrayList 'C ~/ffi/vk/VkSampler
 
 public SamplerStore = newtype struct {
     .device: ~/ffi/vk/VkDevice = null
@@ -236,9 +236,11 @@ public SamplerStore = newtype struct {
     ].
         hs = self.handles.slice ()
         i = local USize 0
+
         while i < hs.len.
             ~/ffi/vk/vkDestroySampler self.device (hs[i]) null
             i <- i + 1
+
         self.handles.deinit ()
         self.by_key.deinit ()
 
@@ -250,6 +252,7 @@ public SamplerStore = newtype struct {
         /ctrl/Err
     ].
         key = keyFromConfig cfg
+
         when self.by_key.get key is val existing_idx.
             return Sampler{ .storage_index = existing_idx }
 
@@ -257,6 +260,7 @@ public SamplerStore = newtype struct {
         /ctrl/assert 'OutOfMemory (cur_count < self.max_samplers). "SamplerStore capacity exceeded"
 
         cmp_en = compareOpEnabled cfg.compare_op
+
         sci = local ~/ffi/vk/VkSamplerCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO
             .pNext = null
@@ -304,6 +308,10 @@ public SamplerStore = newtype struct {
             .pBufferInfo = null
             .pTexelBufferView = null
         }
+
         ~/ffi/vk/vkUpdateDescriptorSets self.device 1 (~/util/asCPtr @wds) 0 null
 
         Sampler{ .storage_index = cur_count }
+
+SamplerMap = /mem/HashMap 'C SamplerKey U32
+SamplerHandles = /mem/ArrayList 'C ~/ffi/vk/VkSampler

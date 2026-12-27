@@ -1,27 +1,8 @@
 ;;; SPIR-V reflection manifest (`.tess-spv.json`) parser, bindless layout validator,
 ;;; and multi-stage `ShaderProgram` loader backed by ambient `/fs/FsRead` and `/json`.
 
-ByteBuf = /mem/ArrayList 'C U8
-
 public parseHexU64 = fun s: str $R -> U64 with [/mem/Read R, /ctrl/Err].
     /str/parseHexU64Prefixed s catch /ctrl/fail 'InvalidHex "invalid hex string"
-
-private stageFlagFromSlice = fun s: str $R -> ~/gpu/types/ShaderStageFlags with [/mem/Read R].
-    if /mem/eql s "vertex". ~/gpu/types/ShaderStageFlags.vertex
-    else if /mem/eql s "fragment". ~/gpu/types/ShaderStageFlags.fragment
-    else if /mem/eql s "compute". ~/gpu/types/ShaderStageFlags.compute
-    else ~/gpu/types/ShaderStageFlags.none
-
-private storeCStr = fun dst: ptr $RD ByteBuf, src: str $R -> () with [
-    /mem/Read R
-    /mem/ReadWrite RD
-    /mem/ReadWrite 'C
-    /mem/Alloc 'C
-    /ctrl/Err
-].
-    dst.clear ()
-    dst.appendSlice src
-    dst.append (U8 0)
 
 ;;; Parsed and bindless-validated `.tess-spv.json` shader reflection manifest.
 public ShaderManifest = newtype struct {
@@ -83,6 +64,7 @@ public ShaderManifest = newtype struct {
             out.has_vertex <- true
             out.has_fragment <- true
             out.has_compute <- true
+
             return out
 
         doc = local /json/parse 'C json_bytes
@@ -101,15 +83,19 @@ public ShaderManifest = newtype struct {
 
         ;; Parse stages[]
         stages_opt = doc.getField root "stages"
+
         when strict_bindless, stages_opt == null.
             /ctrl/fail 'ShaderManifestMismatch "missing stages array in .tess-spv.json"
+
         when stages_opt is val stages_node.
             n_stages = doc.arrayLen stages_node
             i = local USize 0
+
             while i < n_stages.
                 st_obj = doc.arrayGet stages_node i
                 st_name = doc.requireStr st_obj "name" "stage entry missing name"
                 st_kind = doc.requireStr st_obj "stage" "stage entry missing stage"
+
                 if /mem/eql st_kind "vertex".
                     storeCStr @out.vert_entry st_name
                     out.has_vertex <- true
@@ -119,22 +105,27 @@ public ShaderManifest = newtype struct {
                 else when /mem/eql st_kind "compute".
                     storeCStr @out.comp_entry st_name
                     out.has_compute <- true
+
                 i <- i + 1
 
         ;; Parse push_constants[] (Mosaic graphics pipelines use at most 1 push constant range)
         when doc.getField root "push_constants" is val pcs_node.
             n_pcs = doc.arrayLen pcs_node
+
             when strict_bindless.
                 /ctrl/assert 'ShaderManifestMismatch (n_pcs <= 1). "shader manifest declares more than one push constant block"
+
             when n_pcs >= 1.
                 pc_obj = doc.arrayGet pcs_node 0
                 pc_off = doc.requireU32 pc_obj "offset" "push_constant missing offset"
                 pc_sz = doc.requireU32 pc_obj "size_bytes" "push_constant missing size_bytes"
+
                 pc_al = if strict_bindless.
                     doc.requireU32 pc_obj "align_bytes" "push_constant missing align_bytes"
                 else match doc.getField pc_obj "align_bytes".
                     val n => /instr/castWrap U32 (doc.asU64 n)
                     null => U32 0
+
                 pc_lh = if strict_bindless.
                     parseHexU64 (doc.requireStr pc_obj "layout_hash" "push_constant missing layout_hash")
                 else match doc.getField pc_obj "layout_hash".
@@ -143,15 +134,19 @@ public ShaderManifest = newtype struct {
 
                 stage_mask = local ~/gpu/types/ShaderStageFlags.none
                 pc_stages_opt = doc.getField pc_obj "stages"
+
                 when strict_bindless, pc_stages_opt == null.
                     /ctrl/fail 'ShaderManifestMismatch "push_constant missing stages"
+
                 when pc_stages_opt is val pc_stages_node.
                     n_pst = doc.arrayLen pc_stages_node
                     j = local USize 0
+
                     while j < n_pst.
                         s_str = doc.asStr (doc.arrayGet pc_stages_node j)
                         stage_mask <- stage_mask.union (stageFlagFromSlice s_str)
                         j <- j + 1
+
                 when not strict_bindless, stage_mask.isEmpty ().
                     stage_mask <- ~/gpu/types/ShaderStageFlags.vertex.union ~/gpu/types/ShaderStageFlags.fragment
 
@@ -166,6 +161,7 @@ public ShaderManifest = newtype struct {
         when strict_bindless, doc.getField root "descriptors" is val descs_node.
             n_descs = doc.arrayLen descs_node
             k = local USize 0
+
             while k < n_descs.
                 d_obj = doc.arrayGet descs_node k
                 d_set = doc.requireU32 d_obj "set" "descriptor missing set"
@@ -173,16 +169,20 @@ public ShaderManifest = newtype struct {
                 d_kind = doc.requireStr d_obj "kind" "descriptor missing kind"
 
                 /ctrl/assert 'ShaderManifestMismatch (d_set == 0). "Mosaic bindless layout only provides descriptor set 0"
+
                 if d_bind == 0.
                     /ctrl/assert 'ShaderManifestMismatch (/mem/eql d_kind "sampled_image_array").
                         "descriptor set 0 binding 0 must be sampled_image_array"
+
                     out.uses_bindless_images <- true
                 else if d_bind == 1.
                     /ctrl/assert 'ShaderManifestMismatch (/mem/eql d_kind "sampler_array").
                         "descriptor set 0 binding 1 must be sampler_array"
+
                     out.uses_bindless_samplers <- true
                 else
                     /ctrl/fail 'ShaderManifestMismatch "unsupported descriptor binding index in Mosaic bindless layout"
+
                 k <- k + 1
 
         out
@@ -220,21 +220,26 @@ public ShaderManifest = newtype struct {
 
         stage_union = local ~/gpu/types/ShaderStageFlags.none
         i = local USize 0
+
         while i < blob.stages.len.
             st = blob.stages[i]
+
             match st.stage.
                 .vertex => do
                     storeCStr @out.vert_entry st.name
                     out.has_vertex <- true
                     stage_union <- stage_union.union ~/gpu/types/ShaderStageFlags.vertex
+
                 .fragment => do
                     storeCStr @out.frag_entry st.name
                     out.has_fragment <- true
                     stage_union <- stage_union.union ~/gpu/types/ShaderStageFlags.fragment
+
                 .compute => do
                     storeCStr @out.comp_entry st.name
                     out.has_compute <- true
                     stage_union <- stage_union.union ~/gpu/types/ShaderStageFlags.compute
+
             i <- i + 1
 
         when blob.push_constant is val pc.
@@ -246,19 +251,24 @@ public ShaderManifest = newtype struct {
             out.push_constant_stages <- stage_union
 
         k = local USize 0
+
         while k < blob.bindings.len.
             b = blob.bindings[k]
             /ctrl/assert 'ShaderManifestMismatch (b.set == 0). "Mosaic bindless layout only provides descriptor set 0"
+
             if b.binding == 0.
                 /ctrl/assert 'ShaderManifestMismatch (b.kind == .sampled_image_array).
                     "descriptor set 0 binding 0 must be sampled_image_array"
+
                 out.uses_bindless_images <- true
             else if b.binding == 1.
                 /ctrl/assert 'ShaderManifestMismatch (b.kind == .sampler_array).
                     "descriptor set 0 binding 1 must be sampler_array"
+
                 out.uses_bindless_samplers <- true
             else
                 /ctrl/fail 'ShaderManifestMismatch "unsupported descriptor binding index in Mosaic bindless layout"
+
             k <- k + 1
 
         out
@@ -286,6 +296,7 @@ public ShaderProgram = newtype struct {
         unwind defer mf.deinit ()
 
         sm = gpu.createShaderModuleBytes spv_bytes
+
         Self{
             .module = sm
             .manifest = mf
@@ -306,6 +317,7 @@ public ShaderProgram = newtype struct {
         unwind defer mf.deinit ()
 
         sm = gpu.createShaderModule blob.spirv
+
         Self{
             .module = sm
             .manifest = mf
@@ -342,8 +354,10 @@ public ShaderProgram = newtype struct {
     ].
         spv_bytes = /fs/readFile 'C spv_path
         defer /mem/free spv_bytes
+
         json_bytes = /fs/readFile 'C manifest_path
         defer /mem/free json_bytes
+
         fromBytes gpu spv_bytes json_bytes
 
     deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> () with [
@@ -354,6 +368,27 @@ public ShaderProgram = newtype struct {
         /host/Interop
     ].
         dev = gpu.deviceHandle ()
+
         when dev != null.
             self.module.deinit dev
+
         self.manifest.deinit ()
+
+ByteBuf = /mem/ArrayList 'C U8
+
+private stageFlagFromSlice = fun s: str $R -> ~/gpu/types/ShaderStageFlags with [/mem/Read R].
+    if /mem/eql s "vertex". ~/gpu/types/ShaderStageFlags.vertex
+    else if /mem/eql s "fragment". ~/gpu/types/ShaderStageFlags.fragment
+    else if /mem/eql s "compute". ~/gpu/types/ShaderStageFlags.compute
+    else ~/gpu/types/ShaderStageFlags.none
+
+private storeCStr = fun dst: ptr $RD ByteBuf, src: str $R -> () with [
+    /mem/Read R
+    /mem/ReadWrite RD
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /ctrl/Err
+].
+    dst.clear ()
+    dst.appendSlice src
+    dst.append (U8 0)

@@ -10,46 +10,45 @@
 ;;; change `registerV1 ()` in `mod_wire` below to `registerV2 ()` and save — the hero's
 ;;; aura turns violet-gold immediately while keeping the entire dungeon world intact!
 
-Ecs = /grout/ecs
-Ev = /mosaic/events
-EntityId = Ecs/EntityId
-GroutEcs = Ecs/GroutEcs
-GroutEvents = Ecs/GroutEvents
-
-Color = /mosaic/sdk/render/Color
-ST = ~/types
-
-private g_handles : ST/SandboxHandles = shared undefined
-
 ;; BeforeApplyDamage handlers (stateful `Ev/onWith` receives `@g_handles` directly!)
 
 public armorDamageV1 : Ev/StatefulHandlerFn ST/Armor ST/BeforeApplyDamage ST/SandboxHandles = fun _entity, armor, ev, h.
     def_v = armor.defense
     ev.applied_armor <- ev.applied_armor + def_v
+
     ev.amount <- if ev.amount > def_v. ev.amount - def_v else 0
+
     when armor.thorns > 0, ev.attacker_raw != 0.
         attacker = EntityId ev.attacker_raw
+
         when Ecs/sdkRead attacker h.hp_c is val ahp.
             next_hp = ahp.hp - armor.thorns
+
             _ = Ecs/sdkWrite attacker h.hp_c ST/Health{
                 .hp = if next_hp > 1. next_hp else 1
                 .max_hp = ahp.max_hp
             }
+
     .continue
 
 ;;; Hot-reloaded v2 armor rule: doubles armor defense.
 public armorDamageV2 : Ev/HandlerFn ST/Armor ST/BeforeApplyDamage = fun _entity, armor, ev.
     def_v = armor.defense * 2
     ev.applied_armor <- ev.applied_armor + def_v
+
     ev.amount <- if ev.amount > def_v. ev.amount - def_v else 0
+
     .continue
 
 public statusDamage : Ev/HandlerFn ST/StatusEffect ST/BeforeApplyDamage = fun _entity, st, ev.
     when st.kind == ST/status_phase_shift.
         ev.amount <- 0
+
         return .veto
+
     when st.kind == ST/status_burning.
         ev.amount <- ev.amount + st.power
+
     .continue
 
 ;; CanMoveTo handlers
@@ -57,49 +56,65 @@ public statusDamage : Ev/HandlerFn ST/StatusEffect ST/BeforeApplyDamage = fun _e
 public statusMove : Ev/HandlerFn ST/StatusEffect ST/CanMoveTo = fun _entity, st, ev.
     when st.kind == ST/status_phase_shift.
         ev.phase_allowed <- 1
+
     when st.kind == ST/status_chilled, ev.target_tile_kind == ST/tile_frost.
         ev.blocked_reason <- 2
+
         return .veto
+
     .continue
 
 public tileMove : Ev/HandlerFn ST/Tile ST/CanMoveTo = fun _entity, tile, ev.
     when tile.kind == ST/tile_wall.
         ev.blocked_reason <- 1
+
         return .veto
+
     when tile.kind == ST/tile_wall_cracked, ev.phase_allowed == 0.
         ev.blocked_reason <- 1
+
         return .veto
+
     .continue
 
 ;; GetDisplayTint handlers
 
 public statusTintV1 : Ev/HandlerFn ST/StatusEffect ST/GetDisplayTint = fun _entity, st, ev.
     p = ST/pulse01 ev.elapsed_sec
+
     when st.kind == ST/status_phase_shift.
         ev.color <- ev.color * Color [0.45, 0.95, 1.0, 0.58]
+
     when st.kind == ST/status_burning.
         ev.color <- ev.color * Color [1.0, 0.45 + 0.25 * p, 0.22, 1.0]
+
     when st.kind == ST/status_chilled.
         ev.color <- ev.color * Color [0.58, 0.84, 1.0, 1.0]
+
     .continue
 
 ;;; Hot-reloaded v2 display tint: shifts PhaseShift to violet-gold.
 public statusTintV2 : Ev/HandlerFn ST/StatusEffect ST/GetDisplayTint = fun _entity, st, ev.
     when st.kind == ST/status_phase_shift.
         ev.color <- ev.color * Color [0.95, 0.55, 1.0, 0.65]
+
     when st.kind == ST/status_burning.
         ev.color <- ev.color * Color [1.0, 0.35, 0.15, 1.0]
+
     when st.kind == ST/status_chilled.
         ev.color <- ev.color * Color [0.58, 0.84, 1.0, 1.0]
+
     .continue
 
 public tileTint : Ev/HandlerFn ST/Tile ST/GetDisplayTint = fun _entity, tile, ev.
     when tile.kind == ST/tile_lava.
         c = ev.color
         ev.color <- [/math/min (c[0] * 1.2) 1.0, c[1] * 0.78, c[2] * 0.62, c[3]]
+
     when tile.kind == ST/tile_frost.
         c = ev.color
         ev.color <- [c[0] * 0.78, c[1] * 0.94, /math/min (c[2] * 1.15) 1.0, c[3]]
+
     .continue
 
 public registerV1 = fun -> ST/SandboxHandles
@@ -136,9 +151,7 @@ public mod_wire = fun -> () with [GroutEcs, GroutEvents, /mem/ReadWrite 'Shared,
     _ = registerV1 ()
 
 public mod_ready = fun -> (). ()
-
 public on_reload = fun -> (). ()
-
 public on_unload = fun -> (). ()
 
 ;;; Re-entrant Layer 1 `around` Hook Chain interceptor (`effect [/attr/abi "tess.hook"]`).
@@ -148,3 +161,13 @@ public hook_damage_scale = fun tok: U32, base_dmg: I32 -> I32 with [/ext/HookNex
 
 ;;; Standard single-line Wasm32 ECS event callback export.
 public grout_dispatch_event = Ev/dispatch
+
+EntityId = Ecs/EntityId
+GroutEcs = Ecs/GroutEcs
+GroutEvents = Ecs/GroutEvents
+Color = /mosaic/sdk/render/Color
+private g_handles : ST/SandboxHandles = shared undefined
+
+Ecs = /grout/ecs
+Ev = /mosaic/events
+ST = ~/types

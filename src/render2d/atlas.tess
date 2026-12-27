@@ -1,8 +1,6 @@
 ;;; Sprite-atlas loader (`.tesspack` zero-copy `SpriteAtlasAsset` and JSON manifest)
 ;;; mapping named sprites (`"floor"`, `"wall"`, `"hero"`, etc.) to normalized `UvRect`s.
 
-Tga = ~/render2d/tga
-
 public UvRect = ~/render2d/types/UvRect
 public tileUv = ~/render2d/types/tileUv
 
@@ -25,10 +23,12 @@ public SpriteAtlasAsset = struct {
 
 public SpriteAtlas = fun RM: Region -> Type.
     ByteBuf = /mem/ArrayList RM U8
+
     SpriteEntry = struct {
         .name: ByteBuf = ByteBuf.empty
         .uv: UvRect = [0.0, 0.0, 1.0, 1.0]
     }
+
     EntryList = /mem/ArrayList RM SpriteEntry
     SpriteIndex = /mem/HashMap RM U64 USize
 
@@ -46,13 +46,16 @@ public SpriteAtlas = fun RM: Region -> Type.
             with [/mem/ReadWrite R, /mem/ReadWrite RM, /mem/Alloc RM].
                 i = local USize 0
                 n = self.entries.len ()
+
                 while i < n.
                     ep = self.entries.getPtr i catch unreachable
                     ep.name.deinit ()
                     i <- i + 1
+
                 self.entries.deinit ()
                 self.by_hash.deinit ()
 
+        ;; tess-lint: allow(empty_catch) -- infallible GlyphAtlas teardown cannot unwind on GPU destroy
         deinit = fun self: ptr $R Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> ()
             with [
                 /mem/ReadWrite R
@@ -66,6 +69,7 @@ public SpriteAtlas = fun RM: Region -> Type.
                 when self.has_image.
                     gpu.destroyImage self.image catch ()
                     self.has_image <- false
+
                 self.deinitCpuOnly ()
 
         imageHandle = fun self: ptr $R Self -> ~/gpu/shader_types/ImageHandle with [/mem/Read R].
@@ -74,16 +78,23 @@ public SpriteAtlas = fun RM: Region -> Type.
         get = fun self: ptr $R Self, name: str $RN -> opt UvRect
             with [/mem/Read R, /mem/Read RN, /mem/Read RM].
                 h = /hash/fnv1aBytes name
+
                 when self.by_hash.get h is val idx.
                     ep = self.entries.getPtr idx catch unreachable
+
                     when /mem/eql (ep.name.slice ()) name. return ep.uv
+
                 ;; Linear fallback on hash collision.
                 i = local USize 0
                 n = self.entries.len ()
+
                 while i < n.
                     ep = self.entries.getPtr i catch unreachable
+
                     when /mem/eql (ep.name.slice ()) name. return ep.uv
+
                     i <- i + 1
+
                 null
 
         count = fun self: ptr $R Self -> USize with [/mem/Read R].
@@ -102,10 +113,12 @@ public SpriteAtlas = fun RM: Region -> Type.
 
             doc = local /json/parse RM json_bytes
             defer doc.deinit ()
+
             root = doc.root ()
             arr = doc.requireField root "sprites" "atlas JSON missing 'sprites' array"
             n = doc.arrayLen arr
             i = local USize 0
+
             while i < n.
                 entry = doc.arrayGet arr i
                 name_sl = doc.requireStr entry "name" "sprite entry missing 'name'"
@@ -134,6 +147,7 @@ public SpriteAtlas = fun RM: Region -> Type.
             fh : F32 = /refl/convert atlas_h
             sprites = (@asset_ptr.sprites).asSlice ()
             i = local USize 0
+
             while i < sprites.len.
                 sp = @sprites[i]
                 name_sl = (@sp.name).asSlice ()
@@ -173,6 +187,7 @@ public SpriteAtlas = fun RM: Region -> Type.
             /ctrl/Err
         ].
             img = gpu.createImage width height
+
             out = local Self{
                 .width = width
                 .height = height
@@ -183,9 +198,11 @@ public SpriteAtlas = fun RM: Region -> Type.
 
             cmd.syncImage img rgba_pixels
             aref = assets.getTyped SpriteAtlasAsset manifest_path
+
             match aref.
                 .embedded ep => out.loadManifestFromAssetPtr width height ep
                 .owned op => out.loadManifestFromAssetPtr width height op
+
             out
 
         ;;; Load sprite atlas metadata zero-copy from `/grout/asset/AssetServer` and decode TGA bytes onto Vulkan.
@@ -211,4 +228,7 @@ public SpriteAtlas = fun RM: Region -> Type.
         ].
             rgba = local Tga/decodeTga RM tga_bytes
             defer rgba.deinit ()
+
             loadFromAssetServerRgba gpu cmd assets manifest_path rgba.width rgba.height (rgba.pixels.slice ())
+
+Tga = ~/render2d/tga

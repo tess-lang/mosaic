@@ -64,6 +64,7 @@ test gpu_headless_resources_and_dedup = fun -> () with [
             .max_lod = 4.0
             .../refl/defaults
         }
+
         custom_b = /mosaic/gpu/sampler/SamplerConfig{
             .mag_filter = .linear
             .min_filter = .nearest
@@ -72,6 +73,7 @@ test gpu_headless_resources_and_dedup = fun -> () with [
             .max_lod = 4.0
             .../refl/defaults
         }
+
         ca = gpu.customSampler custom_a
         cb = gpu.customSampler custom_b
         /testing/expectEqual (U32 2) (ca.index ())
@@ -85,10 +87,12 @@ test gpu_headless_resources_and_dedup = fun -> () with [
 
         ;; double-free of img0 must unwind `'UseAfterFree`
         double_free_img = local false
+
         do
             gpu.destroyImage img0
         where
             /ctrl/Unwind _ => double_free_img <- true
+
         /testing/expect double_free_img
 
         ;; leave img1 alive to verify Gpu.deinit frees it without validation leaks
@@ -98,6 +102,7 @@ test gpu_headless_resources_and_dedup = fun -> () with [
             .r8g8b8a8_unorm
             /mosaic/gpu/types/ImageUsage.default_sampled
             /mosaic/gpu/types/MemoryFlags.device_local
+
         /testing/expectEqual (U32 0) (img1.index ())
         /testing/expectEqual (U32 1) (img1.gen ())
         /testing/expectEqual (U32 0) ((img1.handle ()).index ())
@@ -114,10 +119,12 @@ test gpu_headless_resources_and_dedup = fun -> () with [
         gpu.destroyBuffer buf0
 
         double_free_buf = local false
+
         do
             gpu.destroyBuffer buf0
         where
             /ctrl/Unwind _ => double_free_buf <- true
+
         /testing/expect double_free_buf
 
         ;; leave buf1 alive for Gpu.deinit cleanup
@@ -141,11 +148,13 @@ test gpu_headless_resources_and_dedup = fun -> () with [
         big = local [U8 7] ** 80
         big_sl = big[0 ..< 80]
         overflowed = local false
+
         do
             staging.push big_sl
             ()
         where
             /ctrl/Unwind _ => overflowed <- true
+
         /testing/expect overflowed
 
         ;; generic RingBuffer(DynData) per-frame cpu writes and gpu bda spacing

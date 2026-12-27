@@ -17,11 +17,14 @@ public RgbaImage = fun RM: Region -> Type.
                 n: USize = width * height * 4
                 buf = local ByteBuf.empty
                 unwind defer buf.deinit ()
+
                 buf.ensureCapacity n
                 i = local USize 0
+
                 while i < n.
                     buf.append 0
                     i <- i + 1
+
                 {
                     .width = width
                     .height = height
@@ -36,6 +39,7 @@ public RgbaImage = fun RM: Region -> Type.
         setPixel = fun self: ptr $R Self, x: U32, y: U32, r: U8, g: U8, b: U8, a: U8 -> ()
             with [/mem/Read R, /mem/ReadWrite RM].
                 when x >= self.width or y >= self.height. return
+
                 off: USize = (y * self.width + x) * 4
                 sl = self.pixels.slice ()
                 sl[off + 0] <- r
@@ -64,6 +68,7 @@ public decodeTga = fun RM: Region, bytes: str $R -> RgbaImage RM
         /ctrl/assert 'UnsupportedTga (bpp == 24 or bpp == 32). "TGA must be 24-bit or 32-bit"
 
         bytes_per_px: USize = if bpp == 32. 4 else 3
+
         data_off: USize = 18 + id_len
         need_bytes: USize = data_off + w * h * bytes_per_px
         /ctrl/assert 'InvalidTga (bytes.len >= need_bytes). "TGA pixel payload truncated"
@@ -75,18 +80,25 @@ public decodeTga = fun RM: Region, bytes: str $R -> RgbaImage RM
 
         dst = out.pixels.slice ()
         y = local U32 0
+
         while y < h.
             yv: U32 = y
+
             src_y = if top_origin. yv else h - 1 - yv
+
             x = local U32 0
+
             while x < w.
                 s_off: USize = data_off + (src_y * w + x) * bytes_per_px
                 d_off: USize = (y * w + x) * 4
                 dst[d_off + 0] <- bytes[s_off + 2]
                 dst[d_off + 1] <- bytes[s_off + 1]
                 dst[d_off + 2] <- bytes[s_off + 0]
+
                 dst[d_off + 3] <- if bpp == 32. bytes[s_off + 3] else 255
+
                 x <- x + 1
+
             y <- y + 1
 
         out
@@ -100,6 +112,7 @@ public encodeTga = fun RM: Region, width: U32, height: U32, rgba: str $R -> /mem
 
         out = local (/mem/ArrayList RM U8).empty
         unwind defer out.deinit ()
+
         out.ensureCapacity (18 + need)
 
         ;; 18-byte tga header: type=2, 32bpp, descriptor=0x28 (top-left + 8 alpha bits)
@@ -123,6 +136,7 @@ public encodeTga = fun RM: Region, width: U32, height: U32, rgba: str $R -> /mem
         out.append 40
 
         i = local USize 0
+
         while i < need.
             out.append rgba[i + 2]
             out.append rgba[i + 1]

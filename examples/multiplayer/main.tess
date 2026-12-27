@@ -8,16 +8,30 @@
 ;;; - `--host [--port 7777] [--name Alice] [--color #e04060]`: direct Listen-Server + local client
 ;;; - `--join <host:port> [--name Bob] [--color #3b82f6]`: direct join to a running server
 
-GN = /grout/net
-KW = /grout/window
-net = /net
-mg = /mosaic/gltf
-mi = /mosaic/image
-mui = /mosaic/ui
-sc = /slate/core
-st = /slate/text
-sw = /slate/widgets
-MP = ~/protocol
+public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
+        cli_cfg = local parseCli ()
+
+        defer do
+            cli_cfg.bind_host.deinit ()
+            cli_cfg.join_addr.deinit ()
+            cli_cfg.name.deinit ()
+
+        if cli_cfg.mode == .dedicated_server.
+            runDedicatedServer @cli_cfg
+        else
+            runClientGui @cli_cfg
+
+        0
+    where
+        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
+            /io/println err.msg
+            1
+        /thread/onMainThread
+        /c/c_allocator
+        /time/host_clock
+        /fs/hostFsRead 'C
+        net/hostNet 'C
+        net/hostDns
 
 private greenman_glb : str 'Constant = /comptime/embedFile "../../assets/models/greenman.glb"
 
@@ -33,12 +47,15 @@ private LaunchMode = newtype enum {
                 .lobby => match b.
                     .lobby => true
                     _ => false
+
                 .dedicated_server => match b.
                     .dedicated_server => true
                     _ => false
+
                 .auto_host => match b.
                     .auto_host => true
                     _ => false
+
                 .auto_join => match b.
                     .auto_join => true
                     _ => false
@@ -54,14 +71,21 @@ private CliConfig = struct {
 
 private parsePortU16 = fun s: str $Rs -> opt U16 with [/mem/Read Rs].
     when s.len == 0 or s.len > 5. return null
+
     acc = local U32 0
     i = local USize 0
+
     while i < s.len.
         b = s[i]
+
         when b < '0' or b > '9'. return null
+
         acc <- acc * 10 + U32 (b - '0')
+
         when acc > 65535. return null
+
         i <- i + 1
+
     /instr/castWrap U16 acc
 
 private splitHostPort = fun
@@ -72,13 +96,18 @@ private splitHostPort = fun
     host_out.clear ()
     colon = local (opt USize) null
     i = local USize 0
+
     while i < addr.len.
         when addr[i] == ':'. colon <- i
+
         i <- i + 1
+
     when colon is val ci.
         host_out.appendSlice addr[0 ..< ci]
         p = parsePortU16 addr[ci + 1 ..< addr.len] orelse default_port
+
         return p
+
     host_out.appendSlice addr
     default_port
 
@@ -89,18 +118,22 @@ private parseCli = fun -> CliConfig with [
     /ctrl/Err
 ].
     cfg = local CliConfig{}
+
     unwind defer do
         cfg.bind_host.deinit ()
         cfg.join_addr.deinit ()
         cfg.name.deinit ()
+
     cfg.bind_host.appendSlice "0.0.0.0"
     cfg.join_addr.appendSlice "127.0.0.1:7777"
     cfg.name.appendSlice "Greenman"
 
     argc = /host/argsCount ()
     i = local USize 0
+
     while i < argc.
         a = /host/arg i
+
         if /str/eql a "--server".
             cfg.mode <- .dedicated_server
         else if /str/eql a "--host".
@@ -119,6 +152,7 @@ private parseCli = fun -> CliConfig with [
         else if /str/eql a "--port" and i + 1 < argc.
             i <- i + 1
             v = /host/arg i
+
             when parsePortU16 v is val p. cfg.port <- p
         else if /str/eql a "--name" and i + 1 < argc.
             i <- i + 1
@@ -128,8 +162,11 @@ private parseCli = fun -> CliConfig with [
         else when /str/eql a "--color" and i + 1 < argc.
             i <- i + 1
             v = /host/arg i
+
             when MP/parseHexColor v is val col. cfg.color <- col
+
         i <- i + 1
+
     cfg
 
 private runDedicatedServer = fun cfg: ptr $Rc CliConfig -> () with [
@@ -142,6 +179,7 @@ private runDedicatedServer = fun cfg: ptr $Rc CliConfig -> () with [
     /ctrl/Err
 ].
     bind_str = cfg.bind_host.slice ()
+
     srv_cfg = /mosaic/ServerConfig{
         .bind_host = if /str/eql bind_str "127.0.0.1". "127.0.0.1" else "0.0.0.0"
         .port = cfg.port
@@ -149,6 +187,7 @@ private runDedicatedServer = fun cfg: ptr $Rc CliConfig -> () with [
         .snapshot_hz = 20
         .max_peers = 32
     }
+
     srv = local /mosaic/Server.init srv_cfg
     defer srv.deinit ()
 
@@ -156,9 +195,11 @@ private runDedicatedServer = fun cfg: ptr $Rc CliConfig -> () with [
     defer arena.deinit ()
 
     b_buf = local [U8 0] ** 128
+
     banner = /io/bufFmt b_buf[..] "Mosaic multiplayer server listening on UDP {}:{} (60 Hz sim / 20 Hz snapshots)"
         srv_cfg.bind_host
         (srv.localPort ())
+
     /io/println banner
 
     srv.runLoop
@@ -167,13 +208,17 @@ private runDedicatedServer = fun cfg: ptr $Rc CliConfig -> () with [
                 .peer_connected pid => do
                     lbuf = local [U8 0] ** 64
                     /io/println (/io/bufFmt lbuf[..] "[server] peer {} connected" (pid.raw ()))
+
                 .peer_disconnected pid => do
                     lbuf = local [U8 0] ** 64
                     /io/println (/io/bufFmt lbuf[..] "[server] peer {} disconnected" (pid.raw ()))
+
                 .peer_timed_out pid => do
                     lbuf = local [U8 0] ** 64
                     /io/println (/io/bufFmt lbuf[..] "[server] peer {} timed out" (pid.raw ()))
+
                 _ => ()
+
             arena.onEvent ns w ev now_ms
         fun ctx.
             arena.onTick ctx
@@ -230,9 +275,11 @@ private ConnPhase = newtype enum {
                 .lobby => match b.
                     .lobby => true
                     _ => false
+
                 .connecting => match b.
                     .connecting => true
                     _ => false
+
                 .playing => match b.
                     .playing => true
                     _ => false
@@ -284,6 +331,198 @@ private applyColorBytes = fun s: ptr $Rs AppUiState, col: array 4 U8 -> () with 
     s.color_b <- /refl/convert F32 col[2]
     s.color_strength <- /refl/convert F32 col[3] / 255.0
 
+private reportClientNetError = fun
+    s: ptr $Rs AppUiState
+    context: str 'Constant
+    err: /ctrl/Error
+-> () with [
+    /mem/ReadWrite Rs
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /host/Interop
+    /ctrl/Err
+].
+    ebuf = local [U8 0] ** 192
+    line = /io/bufFmt ebuf[..] "{}: {}" context err.msg
+    /io/stderr.println line
+    setStatus s line
+
+private handleServerMessage = fun
+    tag: U8
+    r: ptr $Rr (GN/ByteReader 'C)
+    ui_state: ptr $Ru AppUiState
+    players: ptr $Rp (/mem/ArrayList 'C ClientPlayer)
+    model: ptr $Rm mg/GpuModel
+    input_ring: ptr $Ri (GN/InputRing 'C MP/PlayerInput)
+    cam: ptr $Rc mg/OrbitCamera
+    local_pred: ptr $Rlp MP/PlayerKinematics
+    prev_local_pred: ptr $Rplp MP/PlayerKinematics
+    visual_err_x: ptr $Rvx F32
+    visual_err_z: ptr $Rvz F32
+    now_sec: F32
+    sim_dt: F32
+-> () with [
+    /mem/ReadWrite Rr
+    /mem/ReadWrite Ru
+    /mem/ReadWrite Rp
+    /mem/Read Rm
+    /mem/ReadWrite Ri
+    /mem/ReadWrite Rc
+    /mem/ReadWrite Rlp
+    /mem/ReadWrite Rplp
+    /mem/ReadWrite Rvx
+    /mem/ReadWrite Rvz
+    /mem/ReadWrite 'C
+    /mem/Alloc 'C
+    /ctrl/Err
+].
+    if tag == MP/msg_s2c_welcome.
+        my_id = r.readU32 ()
+        _srv_tick = r.readU32 ()
+        _half_ext = r.readF32 ()
+        cnt = r.readU16 ()
+        clearPlayers players
+        input_ring.clear ()
+        ui_state.local_player_id <- my_id
+        ui_state.phase <- .playing
+        cam.auto_orbit <- false
+        cam.distance <- 6.0
+        cam.pitch <- 0.36
+        setStatus ui_state ""
+
+        pi = local U16 0
+
+        while pi < cnt.
+            pid = r.readU32 ()
+            nm = r.readBytes MP/max_name_bytes
+            cr = r.readU8 ()
+            cg = r.readU8 ()
+            cb = r.readU8 ()
+            cs = r.readU8 ()
+            px = r.readF32 ()
+            pz = r.readF32 ()
+            pyaw = r.readF32 ()
+            panim = r.readU8 ()
+            upsertPlayer players model pid nm [cr, cg, cb, cs] px pz pyaw panim now_sec
+
+            when pid == my_id.
+                local_pred.* <- MP/PlayerKinematics{
+                    .x = px
+                    .z = pz
+                    .yaw = pyaw
+                    .anim_id = panim
+                }
+
+                prev_local_pred.* <- local_pred.*
+                visual_err_x.* <- 0.0
+                visual_err_z.* <- 0.0
+                cam.target <- [px, 1.15, pz]
+
+            pi <- pi + 1
+    else if tag == MP/msg_s2c_player_joined.
+        pid = r.readU32 ()
+        nm = r.readBytes MP/max_name_bytes
+        cr = r.readU8 ()
+        cg = r.readU8 ()
+        cb = r.readU8 ()
+        cs = r.readU8 ()
+        px = r.readF32 ()
+        pz = r.readF32 ()
+        pyaw = r.readF32 ()
+        upsertPlayer players model pid nm [cr, cg, cb, cs] px pz pyaw MP/anim_idle now_sec
+    else if tag == MP/msg_s2c_player_left.
+        pid = r.readU32 ()
+        _reason = r.readU8 ()
+        removePlayer players pid
+    else if tag == MP/msg_s2c_player_color.
+        pid = r.readU32 ()
+        cr = r.readU8 ()
+        cg = r.readU8 ()
+        cb = r.readU8 ()
+        cs = r.readU8 ()
+
+        when findPlayerIdx players pid is val idx.
+            (players.slice ())[idx].color <- [cr, cg, cb, cs]
+    else if tag == MP/msg_s2c_chat.
+        sid = r.readU32 ()
+        sname = r.readBytes MP/max_name_bytes
+        cr = r.readU8 ()
+        cg = r.readU8 ()
+        cb = r.readU8 ()
+        cs = r.readU8 ()
+        txt = r.readBytes MP/max_chat_bytes
+        appendChat ui_state (sid == 0) sname [cr, cg, cb, cs] txt
+
+        when sid != 0, findPlayerIdx players sid is val idx.
+            psl = players.slice ()
+            psl[idx].bubble_text.clear ()
+            psl[idx].bubble_text.appendSlice txt
+            psl[idx].bubble_timer <- 5.0
+    else when tag == MP/msg_s2c_snapshot.
+        _st = r.readU32 ()
+        ack_seq = r.readU32 ()
+        cnt = r.readU16 ()
+        pi = local U16 0
+
+        while pi < cnt.
+            pid = r.readU32 ()
+            px = r.readF32 ()
+            pz = r.readF32 ()
+            pyaw = r.readF32 ()
+            pspd = r.readF32 ()
+            panim = r.readU8 ()
+            em_u8 = r.readU8 ()
+
+            if pid == ui_state.local_player_id.
+                old_pred_x = local_pred.x
+                old_pred_z = local_pred.z
+
+                ;; Reconcile authoritative state + replay unacknowledged inputs.
+                local_pred.* <- MP/PlayerKinematics{
+                    .x = px
+                    .z = pz
+                    .yaw = pyaw
+                    .speed = pspd
+                    .anim_id = panim
+                    .emote_timer = /refl/convert F32 em_u8 / 100.0
+                }
+
+                _ = input_ring.ackThrough ack_seq
+                unacked = input_ring.items ()
+                ui_i = local USize 0
+
+                while ui_i < unacked.len.
+                    MP/stepPlayerMovement local_pred unacked[ui_i].input sim_dt
+                    ui_i <- ui_i + 1
+
+                shift_x = local_pred.x - old_pred_x
+                shift_z = local_pred.z - old_pred_z
+                err_sq = shift_x * shift_x + shift_z * shift_z
+                ;; Keep `prev_local_pred` continuous and absorb real divergence smoothly.
+                prev_local_pred.x <- prev_local_pred.x + shift_x
+                prev_local_pred.z <- prev_local_pred.z + shift_z
+
+                if err_sq >= 0.0001 and err_sq < 4.0.
+                    visual_err_x.* <- visual_err_x.* - shift_x
+                    visual_err_z.* <- visual_err_z.* - shift_z
+                else when err_sq >= 4.0.
+                    prev_local_pred.* <- local_pred.*
+                    visual_err_x.* <- 0.0
+                    visual_err_z.* <- 0.0
+            else when findPlayerIdx players pid is val idx.
+                psl = players.slice ()
+
+                pushRemoteSample @psl[idx] InterpSample{
+                    .time_sec = now_sec
+                    .x = px
+                    .z = pz
+                    .yaw = pyaw
+                    .speed = pspd
+                    .anim_id = panim
+                }
+
+            pi <- pi + 1
+
 private setStatus = fun s: ptr $Rs AppUiState, msg: str $Rm -> () with [
     /mem/ReadWrite Rs
     /mem/Read Rm
@@ -313,15 +552,19 @@ private appendChat = fun
         sl[0].sender.deinit ()
         sl[0].text.deinit ()
         i = local USize 1
+
         while i < sl.len.
             sl[i - 1] <- sl[i]
             i <- i + 1
+
         _ = s.chat_log.pop ()
 
     entry = local ChatEntry{ .is_system = is_system, .color = color }
+
     unwind defer do
         entry.sender.deinit ()
         entry.text.deinit ()
+
     entry.sender.appendSlice sender
     entry.text.appendSlice text
     s.chat_log.append entry
@@ -332,15 +575,19 @@ private clearPlayers = fun
 -> () with [/mem/ReadWrite Rp, /mem/ReadWrite 'C, /mem/Alloc 'C].
     sl = players.slice ()
     i = local USize 0
+
     while i < sl.len.
         sl[i].name.deinit ()
         sl[i].samples.deinit ()
         sl[i].bubble_text.deinit ()
+
         when sl[i].animator is val a.
             al = local a
             al.deinit ()
             sl[i].animator <- null
+
         i <- i + 1
+
     players.clear ()
 
 private findPlayerIdx = fun
@@ -349,9 +596,12 @@ private findPlayerIdx = fun
 -> opt USize with [/mem/Read Rp, /mem/Read 'C].
     sl = players.slice ()
     i = local USize 0
+
     while i < sl.len.
         when sl[i].active and sl[i].player_id == pid. return i
+
         i <- i + 1
+
     null
 
 private upsertPlayer = fun
@@ -382,10 +632,12 @@ private upsertPlayer = fun
         sl[idx].render_z <- z
         sl[idx].render_yaw <- yaw
         sl[idx].anim_id <- anim_id
+
         return
 
     anim = local mg/GltfAnimator.init model (/instr/castWrap I32 anim_id)
     unwind defer anim.deinit ()
+
     p = local ClientPlayer{
         .active = true
         .player_id = pid
@@ -396,11 +648,14 @@ private upsertPlayer = fun
         .anim_id = anim_id
         .animator = anim
     }
+
     unwind defer do
         p.name.deinit ()
         p.samples.deinit ()
         p.bubble_text.deinit ()
+
     p.name.appendSlice name
+
     p.samples.append InterpSample{
         .time_sec = now_sec
         .x = x
@@ -408,6 +663,7 @@ private upsertPlayer = fun
         .yaw = yaw
         .anim_id = anim_id
     }
+
     players.append p
 
 private removePlayer = fun
@@ -419,13 +675,17 @@ private removePlayer = fun
     sl[idx].name.deinit ()
     sl[idx].samples.deinit ()
     sl[idx].bubble_text.deinit ()
+
     when sl[idx].animator is val a.
         al = local a
         al.deinit ()
         sl[idx].animator <- null
+
     last = players.len () - 1
+
     when idx < last.
         sl[idx] <- sl[last]
+
     _ = players.pop ()
 
 private pushRemoteSample = fun
@@ -435,10 +695,13 @@ private pushRemoteSample = fun
     when p.samples.len () >= 16.
         sl = p.samples.slice ()
         i = local USize 1
+
         while i < sl.len.
             sl[i - 1] <- sl[i]
             i <- i + 1
+
         _ = p.samples.pop ()
+
     p.samples.append sample
 
 private evaluateRemoteInterp = fun
@@ -446,25 +709,33 @@ private evaluateRemoteInterp = fun
     render_time: F32
 -> () with [/mem/ReadWrite Rp, /mem/Read 'C].
     sl = p.samples.slice ()
+
     when sl.len == 0. return
+
     when sl.len == 1 or render_time <= sl[0].time_sec.
         p.render_x <- sl[0].x
         p.render_z <- sl[0].z
         p.render_yaw <- sl[0].yaw
         p.anim_id <- sl[0].anim_id
+
         return
+
     last = sl.len - 1
+
     when render_time >= sl[last].time_sec.
         p.render_x <- sl[last].x
         p.render_z <- sl[last].z
         p.render_yaw <- sl[last].yaw
         p.anim_id <- sl[last].anim_id
+
         return
 
     i = local USize 0
+
     while i + 1 < sl.len.
         a = sl[i]
         b = sl[i + 1]
+
         when render_time >= a.time_sec and render_time <= b.time_sec.
             span = /math/max (F32 0.0001) (b.time_sec - a.time_sec)
             t = /math/clamp ((render_time - a.time_sec) / span) 0.0 1.0
@@ -472,7 +743,9 @@ private evaluateRemoteInterp = fun
             p.render_z <- a.z + (b.z - a.z) * t
             p.render_yaw <- GN/lerpAngle a.yaw b.yaw t
             p.anim_id <- b.anim_id
+
             return
+
         i <- i + 1
 
 private syncAnimatorClip = fun
@@ -482,11 +755,14 @@ private syncAnimatorClip = fun
     dt: F32
 -> () with [/mem/ReadWrite Ra, /mem/Read Rm, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
     want = /instr/castWrap I32 anim_id
+
     when anim.active_anim != want.
         anim.selectAnimation model want
         anim.looping <- anim_id != MP/anim_emote
         anim.playing <- true
+
     anim.speed <- if anim_id == MP/anim_move. 1.25 else 1.0
+
     anim.update model dt
 
 private buildColorPickerBody = fun
@@ -495,20 +771,27 @@ private buildColorPickerBody = fun
 -> () with [sc/Ui, /mem/ReadWrite Rs].
     ;; Two rows of 4 curated color swatches (including Classic unmodified greenman).
     row_i = local USize 0
+
     while row_i < 2.
         using sc/idScope (id_base + U64 row_i * 16)
+
         sc/row { .sizing = sc/growW (), .style = { .gap = 6.0 } } fun.
             col_i = local USize 0
+
             while col_i < 4.
                 idx = row_i * 4 + col_i
                 preset = MP/color_presets[idx]
+
                 using sc/idScope (id_base + U64 idx + 100)
+
                 sw_col = MP/rgbaBytesToUiColor preset.rgba 1.0
                 cur_col = currentColorBytes s
+
                 is_selected = cur_col[0] == preset.rgba[0]
                     and cur_col[1] == preset.rgba[1]
                     and cur_col[2] == preset.rgba[2]
                     and cur_col[3] == preset.rgba[3]
+
                 inter = sc/boxInteract {
                     .id = "swatch"
                     .sizing = sc/sizing (sc/grow ()) (sc/fixed 26.0)
@@ -518,6 +801,7 @@ private buildColorPickerBody = fun
                     .focusable = true
                     .selected = is_selected
                     .cursor = .pointer
+
                     .style = {
                         .bg = sw_col
                         .corner_radii = sc/radiiAll 6.0
@@ -527,15 +811,19 @@ private buildColorPickerBody = fun
                 } fun.
                     sc/text preset.label {
                         .wrap = false
+
                         .text_style = {
                             .font_size = 11.0
                             .color = if idx == 7. [0.08, 0.1, 0.14, 1.0] else [0.98, 0.99, 1.0, 1.0]
                         }
                     }
+
                 when inter.clicked.
                     applyColorBytes s preset.rgba
                     s.color_dirty <- true
+
                 col_i <- col_i + 1
+
         row_i <- row_i + 1
 
     ;; Live RGB sliders + tint strength toggle.
@@ -546,6 +834,7 @@ private buildColorPickerBody = fun
 
     r_buf = local [U8 0] ** 24
     sw/label (/io/bufFmt r_buf[..] "R: {}" (/refl/convert U32 s.color_r)) { .class = sc/class_caption }
+
     _ = sw/slider @s.color_r {
         .id = "sl_r"
         .min_val = 0.0
@@ -555,6 +844,7 @@ private buildColorPickerBody = fun
 
     g_buf = local [U8 0] ** 24
     sw/label (/io/bufFmt g_buf[..] "G: {}" (/refl/convert U32 s.color_g)) { .class = sc/class_caption }
+
     _ = sw/slider @s.color_g {
         .id = "sl_g"
         .min_val = 0.0
@@ -564,6 +854,7 @@ private buildColorPickerBody = fun
 
     b_buf = local [U8 0] ** 24
     sw/label (/io/bufFmt b_buf[..] "B: {}" (/refl/convert U32 s.color_b)) { .class = sc/class_caption }
+
     _ = sw/slider @s.color_b {
         .id = "sl_b"
         .min_val = 0.0
@@ -575,9 +866,11 @@ private buildColorPickerBody = fun
     rgb_moved = /math/abs (s.color_r - prev_r) > 0.5
         or /math/abs (s.color_g - prev_g) > 0.5
         or /math/abs (s.color_b - prev_b) > 0.5
+
     when rgb_moved.
         s.color_strength <- 1.0
         s.color_dirty <- true
+
     when /math/abs (s.color_strength - prev_st) > 0.01.
         s.color_dirty <- true
 
@@ -589,8 +882,10 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
     /ctrl/Err
 ].
     base_size: F32 = if s.latin_font == .default. 13.0 else 14.0
+
     using sc/withStyleSheet sc/StyleSheetId.default
     using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
+
     using sc/col {
         .sizing = sc/grow2 ()
         .justify = .space_between
@@ -606,8 +901,10 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
     } fun.
         sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
             sw/label "Mosaic Multiplayer Arena" { .class = sc/class_heading }
+
             sc/inlineBox { .class = sc/class_badge_ok, .style = { .padding = sc/padXY 8.0 2.0 } } fun.
                 sc/text "UDP Channels · 60 Hz Auth"
+
         fps_buf = local [U8 0] ** 24
         sw/label (/io/bufFmt fps_buf[..] "{} fps" s.fps) { .class = sc/class_caption }
 
@@ -619,6 +916,7 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
             .style = { .padding = sc/pad 14.0, .gap = 8.0 }
         } fun.
             sw/label "Player Identity" { .class = sc/class_heading }
+
             _ = sw/textInput @s.name_buf {
                 .id = "in_name"
                 .placeholder = "Display name..."
@@ -630,8 +928,10 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
             buildColorPickerBody s 1000
 
             sw/label "Server Connection" { .class = sc/class_heading }
+
             sc/row { .sizing = sc/growW (), .align_items = .center, .style = { .gap = 6.0 } } fun.
                 sw/label "Join:" { .class = sc/class_caption }
+
                 _ = sw/textInput @s.join_buf {
                     .id = "in_join"
                     .placeholder = "127.0.0.1:7777"
@@ -641,6 +941,7 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
 
             sc/row { .sizing = sc/growW (), .align_items = .center, .style = { .gap = 6.0 } } fun.
                 sw/label "Host Port:" { .class = sc/class_caption }
+
                 _ = sw/textInput @s.port_buf {
                     .id = "in_port"
                     .placeholder = "7777"
@@ -654,6 +955,7 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
                     .class = sc/class_button_primary
                     .sizing = sc/growW ()
                 }
+
                 when b_host.clicked. s.req_host <- true
 
                 b_join = sw/button "Join Server" {
@@ -661,6 +963,7 @@ private buildLobbyUi = fun s: ptr $Rs AppUiState -> () with [
                     .class = sc/class_button_primary
                     .sizing = sc/growW ()
                 }
+
                 when b_join.clicked. s.req_join <- true
 
             when s.status_buf.len () > 0.
@@ -684,15 +987,19 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
     /ctrl/Err
 ].
     base_size: F32 = if s.latin_font == .default. 13.0 else 14.0
+
     using sc/withStyleSheet sc/StyleSheetId.default
     using sc/withTextStyle { .font_id = s.latin_font, .font_size = base_size }
 
     ;; 3D-projected floating nametags and temporary chat bubbles above every avatar.
     tsl = s.tags.slice ()
     ti = local USize 0
+
     while ti < tsl.len.
         tg = @tsl[ti]
+
         using sc/idScope (U64 tg.player_id + U64 50000)
+
         _ = sc/floatingBox {
             .id = "avatar_tag"
             .sizing = sc/sizing (sc/fit ()) (sc/fit ())
@@ -711,6 +1018,7 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
             when tg.has_bubble and tg.bubble.len () > 0.
                 sc/box {
                     .sizing = sc/sizing (sc/fitMax 220.0) (sc/fit ())
+
                     .style = {
                         .bg = [0.06, 0.08, 0.12, 0.88]
                         .corner_radii = sc/radiiAll 8.0
@@ -722,8 +1030,10 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                     sc/text (tg.bubble.slice ()) { .text_style = { .font_size = 12.0, .color = [0.96, 0.98, 1.0, 1.0] } }
 
             dot_col = MP/rgbaBytesToUiColor tg.color 1.0
+
             sc/row {
                 .align_items = .center
+
                 .style = {
                     .bg = [0.05, 0.07, 0.11, 0.78]
                     .corner_radii = sc/radiiAll 10.0
@@ -737,7 +1047,9 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                     .sizing = sc/fixed2 8.0 8.0
                     .style = { .bg = dot_col, .corner_radii = sc/radiiAll 4.0 }
                 } fun. ()
+
                 sc/text (tg.name.slice ()) { .text_style = { .font_size = 12.0, .color = [0.97, 0.98, 1.0, 1.0] } }
+
         ti <- ti + 1
 
     using sc/col {
@@ -757,27 +1069,33 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
         sc/row { .align_items = .center, .style = { .gap = 8.0 } } fun.
             sw/label "Mosaic Multiplayer" { .class = sc/class_heading }
             badge_buf = local [U8 0] ** 48
+
             badge_txt = if s.is_hosting.
                 /io/bufFmt badge_buf[..] "Listen-Server :{}" s.host_port_active
             else
                 /io/bufFmt badge_buf[..] "Connected · {}" (s.join_buf.slice ())
+
             sc/inlineBox { .class = sc/class_badge_ok, .style = { .padding = sc/padXY 8.0 2.0 } } fun.
                 sc/text badge_txt
 
         sc/row { .align_items = .center, .style = { .gap = 10.0 } } fun.
             stat_buf = local [U8 0] ** 96
+
             stat_txt = /io/bufFmt stat_buf[..] "{} players · {} ms RTT · {}% loss · {} fps"
                 s.player_count
                 s.rtt_ms
                 (s.loss_permille / 10)
                 s.fps
+
             sw/label stat_txt { .class = sc/class_caption }
 
             col_lbl: str 'Constant = if s.color_popover_open. "Hide Color" else "Avatar Color"
+
             b_col = sw/button col_lbl {
                 .id = "btn_color_pop"
                 .class = if s.color_popover_open. sc/class_button_primary else sc/class_button
             }
+
             when b_col.clicked.
                 s.color_popover_open <- not s.color_popover_open
 
@@ -785,6 +1103,7 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                 .id = "btn_disc"
                 .class = sc/class_button
             }
+
             when b_disc.clicked.
                 s.req_disconnect <- true
 
@@ -813,6 +1132,7 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
         sc/col {
             .class = sc/class_card
             .sizing = sc/sizing (sc/fixed 420.0) (sc/fixed 210.0)
+
             .style = {
                 .bg = [0.05, 0.07, 0.11, 0.80]
                 .padding = sc/pad 8.0
@@ -826,9 +1146,12 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
             } fun.
                 csl = s.chat_log.slice ()
                 ci = local USize 0
+
                 while ci < csl.len.
                     using sc/idScope (U64 ci + U64 9000)
+
                     ent = @csl[ci]
+
                     if ent.is_system.
                         sc/text (ent.text.slice ()) {
                             .text_style = { .font_size = 12.0, .color = [0.68, 0.74, 0.86, 0.9] }
@@ -840,7 +1163,9 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                             nlbl = /io/bufFmt nbuf[..] "{}:" (ent.sender.slice ())
                             sc/text nlbl { .text_style = { .font_size = 12.5, .color = ncol } }
                             sc/text (ent.text.slice ()) { .text_style = { .font_size = 12.5, .color = [0.95, 0.97, 1.0, 1.0] } }
+
                     ci <- ci + 1
+
             when s.scroll_chat_bottom.
                 s.scroll_chat_bottom <- false
                 max_y = /math/max (F32 0.0) (sv.content_size[1] - sv.rect.h)
@@ -853,13 +1178,17 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                     .max_len = MP/max_chat_bytes
                     .sizing = sc/growW ()
                 }
+
                 s.chat_focused <- ti_res.focused
+
                 when s.focus_chat_next.
                     s.focus_chat_next <- false
                     sc/Ui.requestFocus ti_res.interaction.id true
+
                 when s.blur_chat_next.
                     s.blur_chat_next <- false
                     sc/Ui.releaseFocus ()
+
                 when ti_res.submitted.
                     s.req_send_chat <- true
                     sc/Ui.releaseFocus ()
@@ -868,6 +1197,7 @@ private buildPlayingUi = fun s: ptr $Rs AppUiState -> () with [
                     .id = "btn_chat_send"
                     .class = sc/class_button_primary
                 }
+
                 when b_send.clicked.
                     s.req_send_chat <- true
 
@@ -893,6 +1223,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         .validation = true
         .application_name = "mosaic_multiplayer_demo"
         .application_version = /mosaic/engine_version
+
         .main_window = {
             .title = "Mosaic Multiplayer — greenman.glb Arena"
             .width = 1280
@@ -929,6 +1260,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         (gltf_ren.samplerHandle ())
         greenman_glb
         true
+
     defer do
         gpu.waitDeviceIdle () catch ()
         model.deinit gpu
@@ -948,11 +1280,13 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
     ground_y: F32 = if model.bounds.isValid (). model.bounds.min[1] else 0.0
     head_y: F32 = if model.bounds.isValid (). model.bounds.max[1] + 0.35 else 2.15
+
     gltf_ren.grid_y <- ground_y
     gltf_ren.grid_extent <- 24.0
     gltf_ren.grid_step <- 1.0
 
     ui_state = local AppUiState{ .latin_font = ui_ren.loadBundledSans () }
+
     defer do
         ui_state.name_buf.deinit ()
         ui_state.join_buf.deinit ()
@@ -986,6 +1320,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
     ;; Optional embedded listen-server (runs non-blocking inside this main loop over loopback UDP).
     listen_srv = local (opt /mosaic/Server) null
     listen_arena = local MP/ArenaServerState.init false
+
     defer do
         when listen_srv is val ls.
             lsl = local ls
@@ -995,6 +1330,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
     ;; Active UDP client peer connection.
     udp_peer = local (opt (GN/UdpChannelPeer 'C)) null
+
     defer do
         when udp_peer is val p.
             pl = local p
@@ -1027,6 +1363,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
     ui_ctx = local (sc/UiContext 'C).init ()
     defer ui_ctx.deinit ()
+
     bridge = local mui/UiInputBridge.init ()
     grout_inp = local KW/InputState{}
     frame_inp = local sc/FrameInput{}
@@ -1048,7 +1385,9 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         mw.pollInput @grout_inp
 
         now_ns = /time/nowNs ()
+
         el_ns = if now_ns > start_ns. now_ns - start_ns else I128 0
+
         now_ms = /instr/castWrap U64 (el_ns / 1_000_000)
         now_sec = /refl/convert F32 (/instr/castWrap U64 (el_ns / 1000)) / 1_000_000.0
 
@@ -1059,9 +1398,12 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
         fps_frames <- fps_frames + 1
         fps_elapsed = (now_inst.since fps_time).asMs ()
+
         when fps_elapsed >= 500.
             fps_num = I128 fps_frames * I128 1000
+
             fps_den = if fps_elapsed > 0. fps_elapsed else I128 1
+
             ui_state.fps <- /instr/castWrap U32 (fps_num / fps_den)
             fps_frames <- 0
             fps_time <- now_inst
@@ -1069,17 +1411,20 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         ;; Handle disconnect request.
         when ui_state.req_disconnect.
             ui_state.req_disconnect <- false
+
             when udp_peer is val p.
                 pl = local p
                 pl.disconnect now_ms
                 pl.deinit ()
                 udp_peer <- null
+
             when listen_srv is val ls.
                 lsl = local ls
                 lsl.deinit ()
                 listen_srv <- null
                 listen_arena.deinit ()
                 listen_arena <- MP/ArenaServerState.init false
+
             clearPlayers @players
             input_ring.clear ()
             ui_state.phase <- .lobby
@@ -1104,19 +1449,23 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                 pl.disconnect now_ms
                 pl.deinit ()
                 udp_peer <- null
+
             when listen_srv is val ls.
                 lsl = local ls
                 lsl.deinit ()
                 listen_srv <- null
                 listen_arena.deinit ()
                 listen_arena <- MP/ArenaServerState.init false
+
             clearPlayers @players
             input_ring.clear ()
             hello_sent <- false
 
             target_sa = local (opt net/SocketAddr) null
+
             if want_host.
                 hp = parsePortU16 (ui_state.port_buf.slice ()) orelse U16 7777
+
                 ls_res : opt /mosaic/Server = (/mosaic/Server.init /mosaic/ServerConfig{
                     .bind_host = "0.0.0.0"
                     .port = hp
@@ -1124,6 +1473,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                     .snapshot_hz = 20
                     .max_peers = 32
                 }) catch null
+
                 match ls_res.
                     val ls => do
                         lsl = local ls
@@ -1132,13 +1482,16 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                         ui_state.is_hosting <- true
                         ui_state.host_port_active <- bound_p
                         target_sa <- net/SocketAddr.localhostV4 bound_p
+
                     null => setStatus @ui_state "Failed to bind UDP listen-server port (already in use?)"
             else
                 ui_state.is_hosting <- false
                 jp = splitHostPort (ui_state.join_buf.slice ()) @host_scratch 7777
                 hstr = host_scratch.slice ()
+
                 resolved_ip = match net/IpAddr.parse hstr.
                     val lit => val lit
+
                     null => do
                         addrs_opt : opt (/mem/ArrayList 'C net/IpAddr) = (net/resolveHost 'C hstr) catch null
                         match addrs_opt.
@@ -1147,41 +1500,59 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                                 defer al.deinit ()
                                 asl = al.slice ()
                                 if asl.len > 0. val asl[0] else null
+
                             null => null
+
                 match resolved_ip.
                     val ip => target_sa <- net/SocketAddr{ .ip = ip, .port = jp }
                     null => setStatus @ui_state "Could not resolve server address"
 
             when target_sa is val sa.
                 p_opt : opt (GN/UdpChannelPeer 'C) = ((GN/UdpChannelPeer 'C).connect sa GN/ChannelConfig{} now_ms) catch null
+
                 match p_opt.
                     val peer => do
                         udp_peer <- peer
                         ui_state.phase <- .connecting
                         connect_started_ms <- now_ms
                         setStatus @ui_state "Connecting via UDP handshake..."
+
                     null => setStatus @ui_state "Failed to open local UDP socket"
 
         ;; Step embedded Listen-Server non-blockingly when hosting.
         when listen_srv is val ls.
             lsl = local ls
-            _ = (lsl.step now_ms
-                fun ns, w, ev, t_ms. listen_arena.onEvent ns w ev t_ms
-                fun ctx. listen_arena.onTick ctx) catch U32 0
+
+            do
+                _ = lsl.step now_ms
+                    fun ns, w, ev, t_ms. listen_arena.onEvent ns w ev t_ms
+                    fun ctx. listen_arena.onTick ctx
+            where
+                /ctrl/Unwind err => reportClientNetError @ui_state "Listen-server step failed" err
+
             listen_srv <- lsl
 
         ;; Tick client UDP peer and pump incoming server messages.
         when udp_peer is val p.
             pl = local p
-            (pl.tick now_ms) catch ()
+
+            do
+                pl.tick now_ms
+            where
+                /ctrl/Unwind err => reportClientNetError @ui_state "UDP tick failed" err
+
             st_stats = pl.stats ()
             ui_state.rtt_ms <- st_stats.srtt_ms
             ui_state.loss_permille <- st_stats.loss_permille
 
             when pl.isConnected () and not hello_sent.
                 MP/encodeHello @tx_w (ui_state.name_buf.slice ()) (currentColorBytes @ui_state)
-                (pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms) catch ()
-                hello_sent <- true
+
+                do
+                    pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms
+                    hello_sent <- true
+                where
+                    /ctrl/Unwind err => reportClientNetError @ui_state "Failed to send hello" err
 
             ;; Detect handshake timeout or unexpected server disconnect.
             when
@@ -1191,6 +1562,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             .
                 setStatus @ui_state "Connection timed out — is the server running?"
                 ui_state.req_disconnect <- true
+
             when ui_state.phase == .playing and not pl.isConnected ().
                 setStatus @ui_state "Disconnected from server."
                 ui_state.req_disconnect <- true
@@ -1199,18 +1571,30 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             when ui_state.phase == .playing and ui_state.color_dirty and pl.isConnected ().
                 ui_state.color_dirty <- false
                 new_col = currentColorBytes @ui_state
+
                 when findPlayerIdx @players ui_state.local_player_id is val lidx.
                     (players.slice ())[lidx].color <- new_col
+
                 MP/encodeSetColor @tx_w new_col
-                (pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms) catch ()
+
+                do
+                    pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms
+                where
+                    /ctrl/Unwind err => reportClientNetError @ui_state "Failed to send color update" err
 
             ;; Send queued chat message.
             when ui_state.req_send_chat.
                 ui_state.req_send_chat <- false
                 trimmed = /str/trim (ui_state.chat_input_buf.slice ())
+
                 when ui_state.phase == .playing and trimmed.len > 0 and pl.isConnected ().
                     MP/encodeChat @tx_w trimmed
-                    (pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms) catch ()
+
+                    do
+                        pl.send GN/channel_reliable_control .reliable_ordered (tx_w.data ()) now_ms
+                    where
+                        /ctrl/Unwind err => reportClientNetError @ui_state "Failed to send chat" err
+
                 ui_state.chat_input_buf.clear ()
 
             ;; Drain all inbound messages from server.
@@ -1222,159 +1606,35 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                 tag_opt : opt U8 = (r.readU8 ()) catch null
                 tag = tag_opt orelse continue
 
-                if tag == MP/msg_s2c_welcome.
-                    (do
-                        my_id = r.readU32 ()
-                        _srv_tick = r.readU32 ()
-                        _half_ext = r.readF32 ()
-                        cnt = r.readU16 ()
-                        clearPlayers @players
-                        input_ring.clear ()
-                        ui_state.local_player_id <- my_id
-                        ui_state.phase <- .playing
-                        cam.auto_orbit <- false
-                        cam.distance <- 6.0
-                        cam.pitch <- 0.36
-                        setStatus @ui_state ""
-
-                        pi = local U16 0
-                        while pi < cnt.
-                            pid = r.readU32 ()
-                            nm = r.readBytes MP/max_name_bytes
-                            cr = r.readU8 ()
-                            cg = r.readU8 ()
-                            cb = r.readU8 ()
-                            cs = r.readU8 ()
-                            px = r.readF32 ()
-                            pz = r.readF32 ()
-                            pyaw = r.readF32 ()
-                            panim = r.readU8 ()
-                            upsertPlayer @players @model pid nm [cr, cg, cb, cs] px pz pyaw panim now_sec
-                            when pid == my_id.
-                                local_pred <- MP/PlayerKinematics{
-                                    .x = px
-                                    .z = pz
-                                    .yaw = pyaw
-                                    .anim_id = panim
-                                }
-                                prev_local_pred <- local_pred
-                                visual_err_x <- 0.0
-                                visual_err_z <- 0.0
-                                cam.target <- [px, 1.15, pz]
-                            pi <- pi + 1
-                    ) catch ()
-                else if tag == MP/msg_s2c_player_joined.
-                    (do
-                        pid = r.readU32 ()
-                        nm = r.readBytes MP/max_name_bytes
-                        cr = r.readU8 ()
-                        cg = r.readU8 ()
-                        cb = r.readU8 ()
-                        cs = r.readU8 ()
-                        px = r.readF32 ()
-                        pz = r.readF32 ()
-                        pyaw = r.readF32 ()
-                        upsertPlayer @players @model pid nm [cr, cg, cb, cs] px pz pyaw MP/anim_idle now_sec
-                    ) catch ()
-                else if tag == MP/msg_s2c_player_left.
-                    (do
-                        pid = r.readU32 ()
-                        _reason = r.readU8 ()
-                        removePlayer @players pid
-                    ) catch ()
-                else if tag == MP/msg_s2c_player_color.
-                    (do
-                        pid = r.readU32 ()
-                        cr = r.readU8 ()
-                        cg = r.readU8 ()
-                        cb = r.readU8 ()
-                        cs = r.readU8 ()
-                        when findPlayerIdx @players pid is val idx.
-                            (players.slice ())[idx].color <- [cr, cg, cb, cs]
-                    ) catch ()
-                else if tag == MP/msg_s2c_chat.
-                    (do
-                        sid = r.readU32 ()
-                        sname = r.readBytes MP/max_name_bytes
-                        cr = r.readU8 ()
-                        cg = r.readU8 ()
-                        cb = r.readU8 ()
-                        cs = r.readU8 ()
-                        txt = r.readBytes MP/max_chat_bytes
-                        appendChat @ui_state (sid == 0) sname [cr, cg, cb, cs] txt
-                        when sid != 0, findPlayerIdx @players sid is val idx.
-                            psl = players.slice ()
-                            psl[idx].bubble_text.clear ()
-                            psl[idx].bubble_text.appendSlice txt
-                            psl[idx].bubble_timer <- 5.0
-                    ) catch ()
-                else when tag == MP/msg_s2c_snapshot.
-                    (do
-                        _st = r.readU32 ()
-                        ack_seq = r.readU32 ()
-                        cnt = r.readU16 ()
-                        pi = local U16 0
-                        while pi < cnt.
-                            pid = r.readU32 ()
-                            px = r.readF32 ()
-                            pz = r.readF32 ()
-                            pyaw = r.readF32 ()
-                            pspd = r.readF32 ()
-                            panim = r.readU8 ()
-                            em_u8 = r.readU8 ()
-                            if pid == ui_state.local_player_id.
-                                old_pred_x = local_pred.x
-                                old_pred_z = local_pred.z
-                                ;; Reconcile authoritative state + replay unacknowledged inputs.
-                                local_pred <- MP/PlayerKinematics{
-                                    .x = px
-                                    .z = pz
-                                    .yaw = pyaw
-                                    .speed = pspd
-                                    .anim_id = panim
-                                    .emote_timer = /refl/convert F32 em_u8 / 100.0
-                                }
-                                _ = input_ring.ackThrough ack_seq
-                                unacked = input_ring.items ()
-                                ui_i = local USize 0
-                                while ui_i < unacked.len.
-                                    MP/stepPlayerMovement @local_pred unacked[ui_i].input sim_dt
-                                    ui_i <- ui_i + 1
-                                shift_x = local_pred.x - old_pred_x
-                                shift_z = local_pred.z - old_pred_z
-                                err_sq = shift_x * shift_x + shift_z * shift_z
-                                ;; Keep `prev_local_pred` continuous and absorb real divergence smoothly.
-                                prev_local_pred.x <- prev_local_pred.x + shift_x
-                                prev_local_pred.z <- prev_local_pred.z + shift_z
-                                if err_sq >= 0.0001 and err_sq < 4.0.
-                                    visual_err_x <- visual_err_x - shift_x
-                                    visual_err_z <- visual_err_z - shift_z
-                                else when err_sq >= 4.0.
-                                    prev_local_pred <- local_pred
-                                    visual_err_x <- 0.0
-                                    visual_err_z <- 0.0
-                            else when findPlayerIdx @players pid is val idx.
-                                psl = players.slice ()
-                                pushRemoteSample @psl[idx] InterpSample{
-                                    .time_sec = now_sec
-                                    .x = px
-                                    .z = pz
-                                    .yaw = pyaw
-                                    .speed = pspd
-                                    .anim_id = panim
-                                }
-                            pi <- pi + 1
-                    ) catch ()
+                do
+                    handleServerMessage
+                        tag
+                        @r
+                        @ui_state
+                        @players
+                        @model
+                        @input_ring
+                        @cam
+                        @local_pred
+                        @prev_local_pred
+                        @visual_err_x
+                        @visual_err_z
+                        now_sec
+                        sim_dt
+                where
+                    /ctrl/Unwind err => reportClientNetError @ui_state "Failed to process server packet" err
 
             udp_peer <- pl
 
         ;; Build 3D-projected floating nametag & speech bubble positions for the upcoming UI pass.
         tsl_old = ui_state.tags.slice ()
         toi = local USize 0
+
         while toi < tsl_old.len.
             tsl_old[toi].name.deinit ()
             tsl_old[toi].bubble.deinit ()
             toi <- toi + 1
+
         ui_state.tags.clear ()
 
         vp_w = if mw.state.width > 0. /refl/convert F32 mw.state.width else F32 1280.0
@@ -1384,14 +1644,18 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             psl_t = players.slice ()
             ui_state.player_count <- /instr/castWrap U32 psl_t.len
             ti = local USize 0
+
             while ti < psl_t.len.
                 when psl_t[ti].bubble_timer > 0.0.
                     psl_t[ti].bubble_timer <- /math/max (F32 0.0) (psl_t[ti].bubble_timer - dt)
+
                 whead = /math/vec4 psl_t[ti].render_x head_y psl_t[ti].render_z 1.0
                 clip = last_view_proj.mulVec whead
+
                 when clip[3] > 0.05.
                     ndc_x = clip[0] / clip[3]
                     ndc_y = clip[1] / clip[3]
+
                     when ndc_x >= -1.1 and ndc_x <= 1.1 and ndc_y >= -1.1 and ndc_y <= 1.1.
                         tg = local TagOverlay{
                             .player_id = psl_t[ti].player_id
@@ -1400,14 +1664,19 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                             .color = psl_t[ti].color
                             .has_bubble = psl_t[ti].bubble_timer > 0.0
                         }
+
                         tg.name.appendSlice (psl_t[ti].name.slice ())
+
                         when tg.has_bubble.
                             tg.bubble.appendSlice (psl_t[ti].bubble_text.slice ())
+
                         ui_state.tags.append tg
+
                 ti <- ti + 1
 
         ;; Build Slate UI overlay for this frame.
         bridge.feedFromWindow mw @grout_inp dt @frame_inp
+
         _ = do
             if ui_state.phase == .playing.
                 buildPlayingUi @ui_state
@@ -1439,19 +1708,24 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         ;; Camera orbit & zoom when pointer is over the 3D scene.
         mx = grout_inp.mouse_x
         my = grout_inp.mouse_y
+
         if not out_hints.want_capture_pointer.
             orbit_btn = if ui_state.phase == .playing. KW/mouse_right else KW/mouse_left
+
             if grout_inp.isMouseDown orbit_btn.
                 when dragging_orbit.
                     cam.dragOrbit (mx - prev_mx) (my - prev_my)
+
                 dragging_orbit <- true
             else
                 dragging_orbit <- false
+
             when /math/abs grout_inp.scroll_y > 0.001.
                 cam.zoom grout_inp.scroll_y
                 cam.distance <- /math/clamp cam.distance 3.0 14.0
         else
             dragging_orbit <- false
+
         prev_mx <- mx
         prev_my <- my
 
@@ -1459,29 +1733,37 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             ;; Fixed `60 Hz` local player prediction & `C2S_INPUT` streaming.
             sim_accum <- sim_accum + dt
             substeps = local U32 0
+
             while sim_accum >= sim_dt and substeps < 6.
                 sim_accum <- sim_accum - sim_dt
                 in_x = local F32 0.0
                 in_z = local F32 0.0
                 btns = local U8 0
+
                 unless out_hints.want_capture_keyboard.
                     sy = /math/sin cam.yaw
                     cy = /math/cos cam.yaw
+
                     ;; Forward from camera toward player is `(-sy, -cy)`; right is `(cy, -sy)`.
                     when grout_inp.isKeyDown KW/key_w.
                         in_x <- in_x - sy
                         in_z <- in_z - cy
+
                     when grout_inp.isKeyDown KW/key_s.
                         in_x <- in_x + sy
                         in_z <- in_z + cy
+
                     when grout_inp.isKeyDown KW/key_d.
                         in_x <- in_x + cy
                         in_z <- in_z - sy
+
                     when grout_inp.isKeyDown KW/key_a.
                         in_x <- in_x - cy
                         in_z <- in_z + sy
+
                     when grout_inp.isKeyDown KW/key_shift.
                         btns <- btns bor MP/btn_sprint
+
                     when
                         substeps == 0
                         grout_inp.isKeyPressed KW/key_space or grout_inp.isKeyPressed KW/key_e
@@ -1494,6 +1776,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                     .facing_yaw = local_pred.yaw
                     .buttons = btns
                 }
+
                 seq = next_input_seq
                 next_input_seq <- /instr/addWrap U32 next_input_seq 1
                 input_ring.push seq pinp
@@ -1502,10 +1785,17 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
                 when udp_peer is val p.
                     pl = local p
+
                     when pl.isConnected ().
                         MP/encodeInput @tx_w seq pinp
-                        (pl.send GN/channel_unreliable_input .unreliable_sequenced (tx_w.data ()) now_ms) catch ()
+
+                        do
+                            pl.send GN/channel_unreliable_input .unreliable_sequenced (tx_w.data ()) now_ms
+                        where
+                            /ctrl/Unwind err => reportClientNetError @ui_state "Failed to send input" err
+
                     udp_peer <- pl
+
                 substeps <- substeps + 1
 
             ;; Decay residual reconciliation smoothing error.
@@ -1523,6 +1813,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             render_t = now_sec - 0.1
             psl_u = players.slice ()
             ui = local USize 0
+
             while ui < psl_u.len.
                 if psl_u[ui].player_id == ui_state.local_player_id.
                     psl_u[ui].render_x <- local_render_x
@@ -1531,14 +1822,17 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
                     psl_u[ui].anim_id <- local_pred.anim_id
                 else
                     evaluateRemoteInterp @psl_u[ui] render_t
+
                 when psl_u[ui].animator is val a.
                     al = local a
                     syncAnimatorClip @al @model psl_u[ui].anim_id dt
                     psl_u[ui].animator <- al
+
                 ui <- ui + 1
 
             ;; Third-person follow camera smoothly tracks interpolated local player.
             follow_t = 1.0 - /math/exp (-12.0 * dt)
+
             cam.target <- [
                 cam.target[0] + (local_render_x - cam.target[0]) * follow_t
                 1.15
@@ -1547,6 +1841,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
         else
             ;; Lobby preview turntable around local avatar.
             preview_anim.update @model dt
+
             unless dragging_orbit. cam.tick dt
 
         ;; Render 3D Vulkan 1.3 BDA scene + Slate SDF UI overlay.
@@ -1560,6 +1855,7 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             vp = cam.viewProjMatrix aspect
             last_view_proj <- vp
             eye = cam.eyePosition ()
+
             scene_u = mg/GpuSceneUniform{
                 .view_proj = vp
                 .camera_pos = [eye[0], eye[1], eye[2], 1.1]
@@ -1570,16 +1866,21 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
             }
 
             gltf_ren.beginFrame fid scene_u
+
             if ui_state.phase == .playing.
                 psl_r = players.slice ()
                 ri = local USize 0
+
                 while ri < psl_r.len.
                     when psl_r[ri].animator is val a.
                         al = local a
+
                         xform = (/math/Mat4.translation [psl_r[ri].render_x, 0.0, psl_r[ri].render_z]).mul
                             (/math/Mat4.rotationY psl_r[ri].render_yaw)
+
                         tint = MP/rgbaBytesToLinearTint psl_r[ri].color
                         gltf_ren.submitModel fid @model @al xform tint
+
                     ri <- ri + 1
             else
                 preview_tint = MP/rgbaBytesToLinearTint (currentColorBytes @ui_state)
@@ -1603,24 +1904,13 @@ private runClientGui = fun cli_cfg: ptr $Rc CliConfig -> () with [
 
     gpu.waitDeviceIdle ()
 
-public main = fun -> I32 with [/mem/ReadWrite 'C, /host/Interop].
-        cli_cfg = local parseCli ()
-        defer do
-            cli_cfg.bind_host.deinit ()
-            cli_cfg.join_addr.deinit ()
-            cli_cfg.name.deinit ()
-        if cli_cfg.mode == .dedicated_server.
-            runDedicatedServer @cli_cfg
-        else
-            runClientGui @cli_cfg
-        0
-    where
-        /ctrl/Err => fun err: /ctrl/Error -> I32 with [/host/Interop].
-            /io/println err.msg
-            1
-        /thread/onMainThread
-        /c/c_allocator
-        /time/host_clock
-        /fs/hostFsRead 'C
-        net/hostNet 'C
-        net/hostDns
+GN = /grout/net
+KW = /grout/window
+net = /net
+mg = /mosaic/gltf
+mi = /mosaic/image
+mui = /mosaic/ui
+sc = /slate/core
+st = /slate/text
+sw = /slate/widgets
+MP = ~/protocol

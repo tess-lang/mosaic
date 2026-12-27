@@ -3,18 +3,9 @@
 ;;; Fixed-width target-invariant layouts (`[/refl/isPortableLayout]`) shared across
 ;;; native host, Wasm32 plugins, and automated parity tests.
 
-Ecs = /grout/ecs
-Component = Ecs/Component
-Resource = Ecs/Resource
-Event = Ecs/Event
-Relation = Ecs/Relation
-GroutEcs = Ecs/GroutEcs
-Vec2 = /math/Vec2
-Vec2i = /math/IVec2
-Color = /mosaic/sdk/render/Color
-
 ;; tile kinds
 public tile_floor: U32 = 0
+
 public tile_floor_alt: U32 = 1
 public tile_wall: U32 = 2
 public tile_wall_cracked: U32 = 3
@@ -23,6 +14,7 @@ public tile_frost: U32 = 5
 
 ;; atlas sprite indices (8x8 grid in `generateSandboxAtlasImage`)
 public spr_floor: U32 = 0
+
 public spr_floor_alt: U32 = 1
 public spr_wall: U32 = 2
 public spr_wall_cracked: U32 = 3
@@ -41,16 +33,14 @@ public spr_white: U32 = 15
 
 ;; actor and status constants
 public actor_hero: U32 = 1
+
 public actor_goblin: U32 = 2
 public actor_wraith: U32 = 3
-
 public team_player: U32 = 1
 public team_enemy: U32 = 2
-
 public status_phase_shift: U32 = 1
 public status_burning: U32 = 2
 public status_chilled: U32 = 3
-
 public map_width: I32 = 20
 public map_height: I32 = 14
 
@@ -72,9 +62,7 @@ public Tile = struct {
 }
 
 public GridPos = Vec2i
-
 public WorldPos = Vec2
-
 public Velocity = Vec2
 
 public Sprite = struct {
@@ -206,5 +194,17 @@ public pulse01 = fun t: F32 -> F32.
     scaled = t * 1.25
     whole: I32 = /refl/convert scaled
     frac = scaled - /refl/convert F32 whole
+
     f = if frac < 0.0. frac + 1.0 else frac
     if f < 0.5. f * 2.0 else (1.0 - f) * 2.0
+
+Component = Ecs/Component
+Resource = Ecs/Resource
+Event = Ecs/Event
+Relation = Ecs/Relation
+GroutEcs = Ecs/GroutEcs
+Vec2 = /math/Vec2
+Vec2i = /math/IVec2
+Color = /mosaic/sdk/render/Color
+
+Ecs = /grout/ecs

@@ -5,6 +5,7 @@
     .entry = "mods/gameplay/main.tess"
     .target = "wasm32"
     .mod = "mod.data.tess"
+
     .deps = {
         .mosaic = "../../../.."
         .grout = "../../../../../grout"

@@ -2,8 +2,6 @@
 ;;; acquire/present loop (via `mw.withFrame` / `cmd.withRendering` / `cmd.withPipeline`),
 ;;; and mid-session `SwapChain` recreation on both X11 and Wayland with 0 validation errors.
 
-KW = /grout/window
-GF = /grout/window/glfw_ffi
 Vertex = ~/shaders/min_types/Vertex
 DynamicData = ~/shaders/min_types/DynamicData
 PushConstants = ~/shaders/min_types/PushConstants
@@ -37,6 +35,7 @@ runPresentScenarioInner = fun
                 .render_doc_compat = render_doc_compat
                 .application_name = "mosaic_swapchain_present_test"
                 .application_version = /mosaic/api/engine_version
+
                 .main_window = {
                     .title = "mosaic present test"
                     .width = 320
@@ -111,6 +110,7 @@ runPresentScenarioInner = fun
             while frame_idx < total_frames.
                 when exercise_recreate, frame_idx == 4.
                     mw.swap_chain.recreate [400, 300]
+
                     /ctrl/assert 'AssertionFailed (mw.swap_chain.handle != null and mw.swap_chain.swap_image_count >= 2).
                         "SwapChain recreation produced invalid swapchain"
 
@@ -124,11 +124,13 @@ runPresentScenarioInner = fun
                 did_present = mw.withFrame fid cmd fun tgt.
                     cmd.withRendering tgt.target clear_col fun.
                         cmd.setViewportAndScissor tgt.extent
+
                         cmd.withPipeline (@pipe) fun bound.
                             bound.pushConstants {
                                 .vbo = vbo_ptr
                                 .dyn_data = dyn_ptr
                             }
+
                             bound.draw 6 1 0 0
 
                 when did_present.
@@ -143,6 +145,9 @@ runPresentScenarioInner = fun
                 "expected every frame (including resize-recreate frames) to render and present without skipping"
             /ctrl/assert 'ValidationError (client.validationErrors () == 0).
                 "Vulkan validation layer reported errors during live SwapChain presentation"
+
+KW = /grout/window
+GF = /grout/window/glfw_ffi
 
 test client_present_loop_and_recreate_x11 = fun -> () with [
     /mem/ReadWrite 'C

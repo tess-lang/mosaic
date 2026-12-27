@@ -4,8 +4,6 @@
 ;;; `"grout.audio"` boundary effect, and provides `MosaicAudio` — an RAII desktop wrapper
 ;;; owning a heap-pinned `AudioEngine 'C` and a live vendored `miniaudio` `NativeAudioDevice`.
 
-GA = /grout/audio
-
 public ClipId = GA/ClipId
 public VoiceId = GA/VoiceId
 public BusId = GA/BusId
@@ -21,7 +19,6 @@ public PlayParams = GA/PlayParams
 public Listener3D = GA/Listener3D
 public AudioStats = GA/AudioStats
 public DecodedPcm = GA/DecodedPcm
-
 public decodeWav = GA/decodeWav
 public encodeWavPcm16 = GA/encodeWavPcm16
 public QoaHeader = GA/QoaHeader
@@ -30,7 +27,6 @@ public parseQoaHeader = GA/parseQoaHeader
 public decodeQoa = GA/decodeQoa
 public encodeQoa = GA/encodeQoa
 public decodeOgg = GA/decodeOgg
-
 public AudioEngine = GA/AudioEngine
 public NativeAudioDevice = GA/NativeAudioDevice
 public GroutAudio = GA/GroutAudio
@@ -60,12 +56,14 @@ public MosaicAudio = newtype struct {
     ].
         ebox = /mem/alloc 'C (GA/AudioEngine 'C) 1
         unwind defer /mem/free ebox
+
         ep = @ebox[0]
         ep.* <- (GA/AudioEngine 'C).init cfg.sample_rate
         unwind defer ep.deinit ()
 
         dev = local GA/NativeAudioDevice.open ep cfg
         unwind defer dev.close ()
+
         dev.start ()
 
         Self{
@@ -95,6 +93,7 @@ public MosaicAudio = newtype struct {
         /host/Interop
     ].
         (@self.device).close ()
+
         when self.engine_box is val ebox.
             (@ebox[0]).deinit ()
             /mem/free ebox
@@ -136,3 +135,5 @@ public MosaicAudio = newtype struct {
         match self.engine_box.
             val ebox => (@ebox[0]).stats ()
             null => GA/AudioStats{}
+
+GA = /grout/audio

@@ -2,19 +2,6 @@
 ;;; drains a `RenderQueue`, sorts quads stably by `z`, uploads into persistently mapped bda
 ;;; ring buffers, and executes one instanced draw call against a live hot-reloadable `HotPipeline`
 
-QuadInstance = ~/render2d/types/QuadInstance
-Camera2DUniform = ~/render2d/types/Camera2DUniform
-PushConstants2D = ~/render2d/types/PushConstants2D
-Camera2D = ~/render2d/camera/Camera2D
-SpriteAtlas = ~/render2d/atlas/SpriteAtlas
-RenderQueue = ~/sdk/render/RenderQueue
-ImageHandle = ~/gpu/shader_types/ImageHandle
-SamplerHandle = ~/gpu/shader_types/SamplerHandle
-
-InstanceRing = ~/gpu/gpu/SliceRingBuffer QuadInstance
-CameraRing = ~/gpu/gpu/RingBuffer Camera2DUniform
-HotPipe2D = ~/gpu/pipeline/HotPipeline PushConstants2D
-
 public default_max_instances : U32 = 16384
 
 public Renderer2D = fun R: Region -> Type.
@@ -76,6 +63,7 @@ public Renderer2D = fun R: Region -> Type.
             out.nearest_samp <- gpu.nearestSampler ()
             out
 
+        ;; tess-lint: allow(empty_catch) -- infallible Render2D teardown cannot unwind on GPU destroy
         deinit = fun self: ptr $RS Self, gpu: ptr $RG ~/gpu/gpu/Gpu -> ()
             with [
                 /mem/ReadWrite RS
@@ -88,9 +76,11 @@ public Renderer2D = fun R: Region -> Type.
             ].
                 self.staging.deinit ()
                 (@self.atlas).deinit gpu
+
                 when self.has_white.
                     gpu.destroyImage self.white_img catch ()
                     self.has_white <- false
+
                 (@self.cameras).deinit gpu catch ()
                 (@self.instances).deinit gpu catch ()
                 (@self.hot_pipe).deinit gpu
@@ -142,14 +132,18 @@ public Renderer2D = fun R: Region -> Type.
             default_samp = self.samplerHandle ()
 
             i = local USize 0
+
             while i < n.
                 q = queue.quadAt i
+
                 img_idx = if
                     q.image_handle == 0
                     q.sampler_handle == 0
                 .
                     default_img else q.image_handle
+
                 samp_idx = if q.sampler_handle == 0. default_samp else q.sampler_handle
+
                 self.staging.append {
                     .pos_size = [q.pos[0], q.pos[1], q.size[0], q.size[1]]
                     .uv_rect = q.uv
@@ -159,17 +153,21 @@ public Renderer2D = fun R: Region -> Type.
                     .img = ImageHandle.fromIndex img_idx
                     .samp = SamplerHandle.fromIndex samp_idx
                 }
+
                 i <- i + 1
 
             ;; stable insertion sort by `.z` (o(n) when pre-ordered by layer)
             st_sl = self.staging.slice ()
             si = local USize 1
+
             while si < st_sl.len.
                 key = st_sl[si]
                 j = local si
+
                 while j > 0, st_sl[j - 1].z > key.z.
                     st_sl[j] <- st_sl[j - 1]
                     j <- j - 1
+
                 st_sl[j] <- key
                 si <- si + 1
 
@@ -188,12 +186,26 @@ public Renderer2D = fun R: Region -> Type.
 
             cmd.withRendering target queue.clear_color fun.
                 cmd.setViewportAndScissor target.extent
+
                 when draw_count > 0.
                     cmd.withPipeline (@self.hot_pipe.active) fun bound.
                         bound.pushConstants {
                             .instances = inst_buf_ptr
                             .camera = cam_ptr
                         }
+
                         bound.draw 6 draw_count 0 0
 
             draw_count
+
+QuadInstance = ~/render2d/types/QuadInstance
+Camera2DUniform = ~/render2d/types/Camera2DUniform
+PushConstants2D = ~/render2d/types/PushConstants2D
+Camera2D = ~/render2d/camera/Camera2D
+SpriteAtlas = ~/render2d/atlas/SpriteAtlas
+RenderQueue = ~/sdk/render/RenderQueue
+ImageHandle = ~/gpu/shader_types/ImageHandle
+SamplerHandle = ~/gpu/shader_types/SamplerHandle
+InstanceRing = ~/gpu/gpu/SliceRingBuffer QuadInstance
+CameraRing = ~/gpu/gpu/RingBuffer Camera2DUniform
+HotPipe2D = ~/gpu/pipeline/HotPipeline PushConstants2D

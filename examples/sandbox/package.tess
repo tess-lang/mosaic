@@ -4,11 +4,13 @@
     .src = "."
     .entry = "main.tess"
     .target = "native"
+
     .deps = {
         .mosaic = "../.."
         .grout = "../../../grout"
         .tess = "../../../tess"
     }
+
     .c_headers = [
         "<stdio.h>"
         "<stdlib.h>"
@@ -16,14 +18,17 @@
         "<vulkan/vulkan.h>"
         "\"tess_wasmtime.h\""
     ]
+
     .include_dirs = [
         "../../bindgen"
         "../../../tess/deps/wasmtime"
     ]
+
     .lib_dirs = [
         "../../tess-out"
         "../../../grout/tess-out/lib"
     ]
+
     .libs = [
         "glfw"
         "grout_audio"

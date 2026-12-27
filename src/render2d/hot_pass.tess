@@ -5,9 +5,6 @@
 ;;; (`export_state` -> `on_reload`) and rollback on compile or ABI failures, and invokes
 ;;; each pass with a fixed C-ABI `RenderPassCtx` callback struct.
 
-Reload = /grout/reload
-Ren = ~/sdk/render
-
 public SubmitQuadCallback = ptr 'C (fun
     queue_opaque: opt ptr 'C Opaque
     x: F32
@@ -37,36 +34,6 @@ public RenderPassCtx = struct {
     .elapsed_sec: F32 = 0.0
 }
 
-private hostSubmitOverlayQuad = fun
-    queue_opaque: opt ptr 'C Opaque
-    x: F32
-    y: F32
-    w: F32
-    h: F32
-    r: F32
-    g: F32
-    b: F32
-    a: F32
-    z: F32
--> () with [/mem/ReadWrite 'C, /host/Interop].
-    when queue_opaque is val qp.
-        rq : ptr 'C (Ren/RenderQueue 'C) = /unsafe/eraseAction. /refl/bitCast (ptr 'C (Ren/RenderQueue 'C)) qp
-        /c/c_allocator.run fun.
-            rq.submitQuad Ren/QuadCmd{
-                .pos = [x, y]
-                .size = [w, h]
-                .uv = [0.0, 0.0, 1.0, 1.0]
-                .color = [r, g, b, a]
-                .rot = 0.0
-                .z = z
-                .image_handle = rq.white_image
-                .sampler_handle = rq.default_sampler
-            } catch ()
-
-private dupC = fun s: str $Rs -> /mem/ArrayList 'C U8
-    with [/mem/Read Rs, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
-        (/mem/ArrayList 'C U8).fromSlice s
-
 ;;; Host wrapper managing one hot-reloadable native `.so` custom render pass over `NativeReloader 'C`.
 public HotRenderPass = newtype struct {
     .pass_name: /mem/ArrayList 'C U8 = (/mem/ArrayList 'C U8).empty
@@ -93,11 +60,14 @@ public HotRenderPass = newtype struct {
     ].
         ctx_p = /mem/create 'C RenderPassCtx
         unwind defer /mem/destroy ctx_p
+
         ctx_p.* <- RenderPassCtx{
             .submit_quad_fn = hostSubmitOverlayQuad
         }
+
         ctx_opaque : opt ptr 'C Opaque = /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) ctx_p
         no_man : str 'Constant = ""
+
         Self{
             .pass_name = dupC pass_name
             .ctx = ctx_p
@@ -125,14 +95,17 @@ public HotRenderPass = newtype struct {
         /ctrl/Err
     ].
         /fs/mkdir 'C cache_dir
+
         desc = (Reload/NativeModuleDesc 'C){
             .name = dupC (self.pass_name.slice ())
             .source_path = dupC source_path
             .cache_dir = dupC cache_dir
         }
+
         Reload/runHostDynLibLoader 'C fun.
             (@self.compiler).run fun.
                 _ = (@self.reloader).loadModule @self.shell desc
+
         self.loaded <- true
 
     ;;; Bind `queue` into `RenderPassCtx` and execute the loaded `.so` render pass `step` hook.
@@ -148,6 +121,7 @@ public HotRenderPass = newtype struct {
         /ctrl/Err
     ].
         unless self.loaded. return 0
+
         cp = self.ctx orelse return 0
         cp.queue_opaque <- /unsafe/eraseAction. /refl/bitCast (ptr 'C Opaque) queue
         cp.viewport_w <- queue.viewport[0]
@@ -159,8 +133,10 @@ public HotRenderPass = newtype struct {
         cp.camera_y <- queue.camera_pos[1]
         cp.camera_zoom <- queue.camera_zoom
         cp.elapsed_sec <- cp.elapsed_sec + dt
+
         defer do
             cp.queue_opaque <- null
+
         Reload/runHostDynLibLoader 'C fun.
             (@self.reloader).callStep (self.pass_name.slice ()) @self.shell dt
 
@@ -196,6 +172,7 @@ public HotRenderPass = newtype struct {
         /ctrl/Err
     ].
         unless self.loaded. return 0
+
         Reload/runHostDynLibLoader 'C fun.
             (@self.compiler).run fun.
                 (@self.reloader).poll @self.shell events_out
@@ -224,11 +201,49 @@ public HotRenderPass = newtype struct {
                     _ = (@self.reloader).unloadAll @self.shell
             where
                 /ctrl/Err => fun _: /ctrl/Error -> (). ()
+
             self.loaded <- false
+
         (@self.reloader).deinit ()
         (@self.compiler).deinit ()
         (@self.shell).deinit ()
         self.pass_name.deinit ()
+
         when self.ctx is val cp.
             /mem/destroy cp
             self.ctx <- null
+
+private hostSubmitOverlayQuad = fun
+    queue_opaque: opt ptr 'C Opaque
+    x: F32
+    y: F32
+    w: F32
+    h: F32
+    r: F32
+    g: F32
+    b: F32
+    a: F32
+    z: F32
+-> () with [/mem/ReadWrite 'C, /host/Interop].
+    when queue_opaque is val qp.
+        rq : ptr 'C (Ren/RenderQueue 'C) = /unsafe/eraseAction. /refl/bitCast (ptr 'C (Ren/RenderQueue 'C)) qp
+
+        /c/c_allocator.run fun.
+            ;; tess-lint: allow(empty_catch) -- C-ABI overlay callback cannot unwind across FFI boundary
+            rq.submitQuad Ren/QuadCmd{
+                .pos = [x, y]
+                .size = [w, h]
+                .uv = [0.0, 0.0, 1.0, 1.0]
+                .color = [r, g, b, a]
+                .rot = 0.0
+                .z = z
+                .image_handle = rq.white_image
+                .sampler_handle = rq.default_sampler
+            } catch ()
+
+private dupC = fun s: str $Rs -> /mem/ArrayList 'C U8
+    with [/mem/Read Rs, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        (/mem/ArrayList 'C U8).fromSlice s
+
+Reload = /grout/reload
+Ren = ~/sdk/render

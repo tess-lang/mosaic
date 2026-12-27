@@ -4,10 +4,6 @@
 ;;; deterministic fixed-timestep accumulator (`SnapshotClock`). Runs identically as a standalone
 ;;; dedicated server (`runLoop`) or embedded non-blockingly inside a Listen-Server client (`step`).
 
-GN = /grout/net
-Ecs = /grout/ecs
-net = /net
-
 ;;; Configuration for a headless `mosaic/Server` instance.
 public ServerConfig = struct {
     ;;; IPv4/IPv6 bind address (`"0.0.0.0"` for all interfaces, `"127.0.0.1"` for loopback).
@@ -72,27 +68,33 @@ public Server = newtype struct {
     ].
         nbox = /mem/alloc 'C (GN/NetServer 'C) 1
         unwind defer /mem/free nbox
+
         scfg = GN/ServerConfig{
             .max_peers = cfg.max_peers
             .channel_cfg = cfg.channel_cfg
         }
+
         (@nbox[0]).* <- (GN/NetServer 'C).bindUdpHostPort cfg.bind_host cfg.port scfg
         unwind defer (@nbox[0]).deinit ()
 
         wbox = /mem/alloc 'C (Ecs/World 'C 'Ecs) 1
         unwind defer /mem/free wbox
+
         (@wbox[0]).* <- (Ecs/World 'C 'Ecs).init ()
 
         Self{
             .net_box = nbox
             .world_box = wbox
+
             .clock = GN/SnapshotClock{
                 .sim_hz = if cfg.tick_hz == 0. 60 else cfg.tick_hz
                 .snapshot_hz = if cfg.snapshot_hz == 0. 20 else cfg.snapshot_hz
             }
+
             .max_fixed_steps = if cfg.max_fixed_steps == 0. 8 else cfg.max_fixed_steps
         }
 
+    ;; tess-lint: allow(empty_catch) -- infallible Server teardown cannot unwind on ECS world cleanup
     ;;; Disconnect all active peers, close the server socket, and release ECS world memory.
     deinit = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
@@ -101,10 +103,12 @@ public Server = newtype struct {
         net/Net 'C
     ].
         self.running <- false
+
         when self.world_box is val wbox.
             (@wbox[0]).deinit () catch ()
             /mem/free wbox
             self.world_box <- null
+
         when self.net_box is val nbox.
             (@nbox[0]).deinit ()
             /mem/free nbox
@@ -191,6 +195,7 @@ public Server = newtype struct {
         ;; Deliver all peer connect/disconnect/timeout and inbound message events.
         ev_box = /mem/alloc 'C (GN/ServerEvent 'C) 1
         defer /mem/free ev_box
+
         loop do
             ev_opt = np.pollEvent ()
             ev = ev_opt orelse break
@@ -200,6 +205,7 @@ public Server = newtype struct {
 
         ;; Advance fixed-timestep accumulator.
         dt = self.clock.simDt ()
+
         if not self.has_stepped.
             self.has_stepped <- true
             self.last_step_ms <- now_ms
@@ -211,9 +217,11 @@ public Server = newtype struct {
             self.accum_sec <- self.accum_sec + el_sec
 
         steps = local U32 0
+
         while self.accum_sec >= dt and steps < self.max_fixed_steps.
             self.accum_sec <- self.accum_sec - dt
             self.tick_num <- /instr/addWrap U32 self.tick_num 1
+
             ctx = ServerTickCtx{
                 .tick = self.tick_num
                 .dt = dt
@@ -222,6 +230,7 @@ public Server = newtype struct {
                 .net = np
                 .world = wp
             }
+
             on_tick ctx
             steps <- steps + 1
 
@@ -265,11 +274,20 @@ public Server = newtype struct {
     ].
         t0_ns = /time/nowNs ()
         tick_ms_u64 = U64 (1000 / (if self.clock.sim_hz == 0. U32 60 else self.clock.sim_hz))
+
         sleep_slice = if tick_ms_u64 > 2. U64 2 else U64 1
+
         while self.running.
             now_ns = /time/nowNs ()
+
             el_ns = if now_ns > t0_ns. now_ns - t0_ns else I128 0
+
             now_ms = /instr/castWrap U64 (el_ns / 1_000_000)
             _ = self.step now_ms on_event on_tick
+
             when self.running.
                 /time/sleepMs sleep_slice
+
+GN = /grout/net
+Ecs = /grout/ecs
+net = /net

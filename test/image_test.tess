@@ -2,11 +2,6 @@
 ;;; `PluginHost.attachImages`, custom user-defined codec registration, and multi-mip GPU uploads
 ;;; of official Khronos KTX2, PNG, progressive JPEG, and BMP assets with zero validation errors.
 
-mi = /mosaic/image
-gpu_mod = /mosaic/gpu/gpu
-inst_mod = /mosaic/gpu/inst
-ph = /mosaic/plugin/host
-
 private sample_ktx2 : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_mip.ktx2"
 private sample_png : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_color_grid.png"
 private sample_jpg : str 'Constant = /comptime/embedFile "../../grout/test/fixtures/khronos_iron_bars.jpg"
@@ -22,6 +17,11 @@ private customDecode : mi/DecodeFn 'C = fun bytes, _ud.
     expected = USize w * USize h * 4
     /ctrl/assert 'InvalidMimg (bytes.len >= 8 + expected). "truncated MIMG"
     (mi/Image 'C).fromPixels2D w h .rgba8_unorm bytes[8 ..< 8 + expected] .srgb .straight
+
+mi = /mosaic/image
+gpu_mod = /mosaic/gpu/gpu
+inst_mod = /mosaic/gpu/inst
+ph = /mosaic/plugin/host
 
 test mosaic_image_headless_vulkan_mipmaps_khronos_ktx2_and_plugin_host = fun -> () with [
     /mem/ReadWrite 'C
@@ -44,6 +44,7 @@ test mosaic_image_headless_vulkan_mipmaps_khronos_ktx2_and_plugin_host = fun -> 
         ;; Verify PluginHost attachImages & detach.
         host = local ph/PluginHost.init ()
         defer (host.deinit () catch ())
+
         host.attachImages (images.storePtr ())
         /testing/expect. (host.hostContext ()).images != null
         host.attachImages null
@@ -54,12 +55,16 @@ test mosaic_image_headless_vulkan_mipmaps_khronos_ktx2_and_plugin_host = fun -> 
         ext_sl = empty_exts[0 ..< 0]
         inst = local inst_mod/Instance.init true "mosaic_image_test" /mosaic/api/engine_version ext_sl
         defer inst.deinit ()
+
         dev = local /mosaic/gpu/device/Device.init @inst null
         defer dev.deinit ()
+
         gpu = local gpu_mod/Gpu.init @dev
         defer gpu.deinit ()
+
         cmd = local /mosaic/gpu/cmd/CommandBuffer.init @gpu
         defer (cmd.deinit () catch ())
+
         cmd.reset ()
 
         ;; Decode official Khronos KTX2 (7 rainbow mips), PNG, JPEG, BMP, and custom MIMG via GroutImage.
@@ -71,10 +76,12 @@ test mosaic_image_headless_vulkan_mipmaps_khronos_ktx2_and_plugin_host = fun -> 
 
         custom_raw = local (/mem/ArrayList 'C U8).empty
         defer custom_raw.deinit ()
+
         custom_raw.appendSlice "MIMG"
         /bits/appendLeU16 @custom_raw 4
         /bits/appendLeU16 @custom_raw 4
         k = local USize 0
+
         while k < 16.
             custom_raw.append 60
             custom_raw.append 210

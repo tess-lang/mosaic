@@ -1,10 +1,6 @@
 ;;; Headless multi-client UDP loopback integration tests for `mosaic/Server` and the
 ;;; `greenman.glb` multiplayer arena protocol (runs in CI with zero GPU/GLFW dependencies).
 
-GN = /grout/net
-net = /net
-MP = ~/protocol
-
 private pumpAll = fun
     srv: ptr $Rs /mosaic/Server
     arena: ptr $Ra MP/ArenaServerState
@@ -23,14 +19,21 @@ private pumpAll = fun
 ].
     c1.tick now_ms
     c2.tick now_ms
+
     _ = srv.step now_ms
         fun ns, w, ev, t_ms. arena.onEvent ns w ev t_ms
         fun ctx. arena.onTick ctx
+
     c1.tick now_ms
     c2.tick now_ms
+
     _ = srv.step now_ms
         fun ns, w, ev, t_ms. arena.onEvent ns w ev t_ms
         fun ctx. arena.onTick ctx
+
+GN = /grout/net
+net = /net
+MP = ~/protocol
 
 test multiplayer_hex_color_and_tint_conversion = fun -> () with [/ctrl/Err].
     c_classic = MP/parseHexColor "classic"
@@ -38,6 +41,7 @@ test multiplayer_hex_color_and_tint_conversion = fun -> () with [/ctrl/Err].
 
     c_hex = MP/parseHexColor "#3b82f6"
     /testing/expect. c_hex is val v1 and v1[0] == 0x3b and v1[1] == 0x82 and v1[2] == 0xf6 and v1[3] == 255
+
     when c_hex is val vh.
         tint = MP/rgbaBytesToLinearTint vh
         /testing/expect. tint[2] > tint[0] and tint[3] > 0.99
@@ -57,14 +61,17 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                 .tick_hz = 60
                 .snapshot_hz = 20
                 .max_peers = 8
+
                 .channel_cfg = {
                     .heartbeat_ms = 80
                     .idle_timeout_ms = 10000
                     .rate_bytes_per_sec = 0
                 }
             }
+
             srv = local /mosaic/Server.init cfg
             defer srv.deinit ()
+
             srv_addr = srv.localAddr ()
             /testing/expect. srv_addr.port != 0
 
@@ -74,16 +81,19 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             now = local U64 100
             alice = local (GN/UdpChannelPeer 'C).connect srv_addr cfg.channel_cfg now
             defer alice.deinit ()
+
             bob = local (GN/UdpChannelPeer 'C).connect srv_addr cfg.channel_cfg now
             defer bob.deinit ()
 
             ;; Complete UDP 3-way cookie handshake for both clients.
             hs = local U32 0
+
             while hs < 12 and (not alice.isConnected () or not bob.isConnected ()).
                 pumpAll @srv @arena @alice @bob now
                 /time/sleepMs 2
                 now <- now + 20
                 hs <- hs + 1
+
             /testing/expect. alice.isConnected ()
             /testing/expect. bob.isConnected ()
             /testing/expect. srv.connectedCount () == 2
@@ -91,6 +101,7 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             ;; Both players send `C2S_HELLO` with custom display names and colors.
             w = local (GN/ByteWriter 'C).init ()
             defer w.deinit ()
+
             alice_col: array 4 U8 = [228, 62, 74, 255]
             bob_col: array 4 U8 = [64, 134, 245, 255]
             MP/encodeHello @w "Alice" alice_col
@@ -99,11 +110,13 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             bob.send GN/channel_reliable_control .reliable_ordered (w.data ()) now
 
             k = local U32 0
+
             while k < 6.
                 pumpAll @srv @arena @alice @bob now
                 /time/sleepMs 2
                 now <- now + 17
                 k <- k + 1
+
             /testing/expect. arena.joinedCount () == 2
 
             alice_id = local U32 0
@@ -138,6 +151,7 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             walk_inp = MP/PlayerInput{ .move_x = 1.0, .move_z = 0.0, .facing_yaw = 1.57, .buttons = MP/btn_emote }
             seq = local U32 1
             step = local U32 0
+
             while step < 12.
                 MP/encodeInput @w seq walk_inp
                 alice.send GN/channel_unreliable_input .unreliable_sequenced (w.data ()) now
@@ -150,6 +164,7 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             alice_ack = local U32 0
             alice_moved = local false
             alice_x = local F32 0.0
+
             loop do
                 m_opt = alice.pollMessage ()
                 m = local m_opt orelse break
@@ -159,9 +174,12 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                 when tag == MP/msg_s2c_snapshot.
                     _st = r.readU32 ()
                     ack = r.readU32 ()
+
                     when ack > alice_ack. alice_ack <- ack
+
                     cnt = r.readU16 ()
                     pi = local U16 0
+
                     while pi < cnt.
                         pid = r.readU32 ()
                         px = r.readF32 ()
@@ -170,10 +188,13 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                         pspd = r.readF32 ()
                         _panim = r.readU8 ()
                         _pem = r.readU8 ()
+
                         when pid == alice_id and pspd > 1.0.
                             alice_moved <- true
                             alice_x <- px
+
                         pi <- pi + 1
+
             /testing/expect. alice_ack >= 1
             /testing/expect. alice_moved
             /testing/expect. alice_x > 0.2
@@ -193,12 +214,14 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             MP/encodeChat @w "Hello from Alice!"
             alice.send GN/channel_reliable_control .reliable_ordered (w.data ()) now
             spam_i = local U32 0
+
             while spam_i < 6.
                 MP/encodeChat @w "burst"
                 alice.send GN/channel_reliable_control .reliable_ordered (w.data ()) now
                 spam_i <- spam_i + 1
 
             k2 = local U32 0
+
             while k2 < 8.
                 pumpAll @srv @arena @alice @bob now
                 /time/sleepMs 2
@@ -221,6 +244,7 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                     cg = r.readU8 ()
                     cb = r.readU8 ()
                     cs = r.readU8 ()
+
                     when pid == bob_id and cr == 245 and cg == 176 and cb == 48 and cs == 255.
                         alice_saw_bob_color <- true
 
@@ -238,8 +262,10 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                     _b = r.readU8 ()
                     _s = r.readU8 ()
                     txt = r.readBytes MP/max_chat_bytes
+
                     when sid == alice_id.
                         bob_chat_count <- bob_chat_count + 1
+
                         when /str/eql txt "Hello from Alice!".
                             bob_saw_greeting <- true
 
@@ -251,17 +277,21 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
             ;; Bob disconnects cleanly; Alice receives `S2C_PLAYER_LEFT` and server peer count drops to 1.
             bob.disconnect now
             k3 = local U32 0
+
             while k3 < 6.
                 alice.tick now
+
                 _ = srv.step now
                     fun ns, w_ecs, ev, t_ms. arena.onEvent ns w_ecs ev t_ms
                     fun ctx. arena.onTick ctx
+
                 alice.tick now
                 /time/sleepMs 2
                 now <- now + 20
                 k3 <- k3 + 1
 
             alice_saw_leave = local false
+
             loop do
                 m_opt = alice.pollMessage ()
                 m = local m_opt orelse break
@@ -271,6 +301,7 @@ test multiplayer_server_two_client_walk_color_chat_loopback = fun -> () with [
                 when tag == MP/msg_s2c_player_left.
                     pid = r.readU32 ()
                     _reason = r.readU8 ()
+
                     when pid == bob_id. alice_saw_leave <- true
 
             /testing/expect. alice_saw_leave
