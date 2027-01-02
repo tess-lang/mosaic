@@ -5,6 +5,7 @@ public DevicePtr = ~/gpu/shader_types/DevicePtr
 public DeviceBuf = ~/gpu/shader_types/DeviceBuf
 public ImageHandle = ~/gpu/shader_types/ImageHandle
 public SamplerHandle = ~/gpu/shader_types/SamplerHandle
+public StorageImageHandle = ~/gpu/shader_types/StorageImageHandle
 
 ;;; Pixel / attachment format abstraction.
 public Format = enum {
@@ -272,3 +273,87 @@ public RenderTarget = newtype struct {
 
     isValid = fun self: Self -> Bool.
         self.view != null
+
+;;; Face culling mode for graphics pipelines.
+public CullMode = enum {
+    .none
+    .front
+    .back
+}
+
+public cullModeToVk = fun mode: CullMode -> ~/ffi/vk/VkFlags.
+    match mode.
+        .none => ~/ffi/vk/VK_CULL_MODE_NONE
+        .front => ~/ffi/vk/VK_CULL_MODE_FRONT_BIT
+        .back => ~/ffi/vk/VK_CULL_MODE_BACK_BIT
+
+;;; Depth/stencil comparison operator.
+public CompareOp = enum {
+    .never
+    .less
+    .equal
+    .less_or_equal
+    .greater
+    .not_equal
+    .greater_or_equal
+    .always
+}
+
+public compareOpToVk = fun op: CompareOp -> ~/ffi/vk/VkCompareOp.
+    match op.
+        .never => ~/ffi/vk/VK_COMPARE_OP_NEVER
+        .less => ~/ffi/vk/VK_COMPARE_OP_LESS
+        .equal => ~/ffi/vk/VK_COMPARE_OP_EQUAL
+        .less_or_equal => ~/ffi/vk/VK_COMPARE_OP_LESS_OR_EQUAL
+        .greater => ~/ffi/vk/VK_COMPARE_OP_GREATER
+        .not_equal => ~/ffi/vk/VK_COMPARE_OP_NOT_EQUAL
+        .greater_or_equal => ~/ffi/vk/VK_COMPARE_OP_GREATER_OR_EQUAL
+        .always => ~/ffi/vk/VK_COMPARE_OP_ALWAYS
+
+;;; Color blending preset for graphics pipeline attachments.
+public BlendMode = enum {
+    .none
+    .premultiplied
+    .alpha
+    .additive
+}
+
+;;; Dynamic-rendering attachment load operation.
+public LoadOp = enum {
+    .load
+    .clear
+    .dont_care
+}
+
+public loadOpToVk = fun op: LoadOp -> ~/ffi/vk/VkAttachmentLoadOp.
+    match op.
+        .load => ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_LOAD
+        .clear => ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_CLEAR
+        .dont_care => ~/ffi/vk/VK_ATTACHMENT_LOAD_OP_DONT_CARE
+
+;;; Dynamic-rendering attachment store operation.
+public StoreOp = enum {
+    .store
+    .dont_care
+}
+
+public storeOpToVk = fun op: StoreOp -> ~/ffi/vk/VkAttachmentStoreOp.
+    match op.
+        .store => ~/ffi/vk/VK_ATTACHMENT_STORE_OP_STORE
+        .dont_care => ~/ffi/vk/VK_ATTACHMENT_STORE_OP_DONT_CARE
+
+;;; Color render target paired with explicit load/store operations and clear color for MRT rendering.
+public ColorAttachment = struct {
+    .target: RenderTarget = RenderTarget{}
+    .load_op: LoadOp = .clear
+    .store_op: StoreOp = .store
+    .clear_color: /math/Vec4 = [0.0, 0.0, 0.0, 1.0]
+}
+
+;;; Depth render target paired with explicit load/store operations and clear value for MRT rendering.
+public DepthAttachment = struct {
+    .target: RenderTarget = RenderTarget{}
+    .load_op: LoadOp = .clear
+    .store_op: StoreOp = .store
+    .clear_depth: ClearDepthStencil = ClearDepthStencil{}
+}

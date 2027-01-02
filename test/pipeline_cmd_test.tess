@@ -11,6 +11,90 @@ BadPushConstants = struct [/attr/scalar] {
     .vbo: /mosaic/gpu/shader_types/DeviceBuf Vertex
 }
 
+ComputeGpuPC = struct [/attr/scalar] {
+    .out_u32: /mosaic/gpu/DeviceBuf U32
+    .out_i32: /mosaic/gpu/DeviceBuf I32
+    .out_px: /mosaic/gpu/DeviceBuf F32
+    .src_img: /mosaic/gpu/ImageHandle
+    .src_samp: /mosaic/gpu/SamplerHandle
+    .dst_img: /mosaic/gpu/StorageImageHandle
+    .pad: U32 = 0
+}
+
+private compute_ergonomics_gpu_shader = shader [/attr/target .spirv64].
+    pc = shared 'PushConstant ComputeGpuPC
+    images = shared 'UniformConstant [/attr/binding 0 0] buffer /gpu/Image2D
+    samplers = shared 'UniformConstant [/attr/binding 0 1] buffer /gpu/Sampler
+    storage_images = shared 'UniformConstant [/attr/binding 0 2] buffer /gpu/StorageImage2D
+    gid = shared 'Input [/attr/builtin .globalInvocationId] vec 3 U32
+    wg_sum = shared 'Workgroup U32
+
+    public compMain = fun -> () with [
+        /attr/stage .compute
+        /attr/workgroupSize 4 1 1
+        /mem/Read 'PushConstant
+        /mem/Read 'Input
+        /mem/Read 'UniformConstant
+        /mem/ReadWrite 'Workgroup
+        /mem/ReadWrite 'Device
+        /unsafe/Transmute
+    ].
+        p: ComputeGpuPC = pc
+        id: vec 3 U32 = gid
+
+        when id[0] == 0. wg_sum <- 0
+
+        /gpu/workgroupBarrier ()
+        _ = /gpu/atomicAdd @wg_sum (id[0] + 1)
+        /gpu/workgroupBarrier ()
+
+        when id[0] == 0.
+            _ = /gpu/atomicAdd @p.out_u32[0] wg_sum
+
+        _ = /gpu/atomicMin @p.out_u32[1] (id[0] + 10)
+        _ = /gpu/atomicMax @p.out_u32[2] (id[0] + 10)
+        _ = /gpu/atomicExchange @p.out_u32[3] 77
+        _ = /gpu/atomicCAS @p.out_u32[4] 5 99
+        _ = /gpu/atomicMin @p.out_i32[0] (/instr/castWrap I32 id[0] - 5)
+        _ = /gpu/atomicMax @p.out_i32[1] (/instr/castWrap I32 id[0] - 2)
+
+        img = images[p.src_img.index ()]
+        samp = samplers[p.src_samp.index ()]
+        st = storage_images[p.dst_img.index ()]
+        sampled = /gpu/sample2dLod img samp (/math/vec2 0.5 0.5) 0.0
+        coord = /math/uvec2 id[0] 0
+        /gpu/imageStore st coord sampled
+        /gpu/storageBarrier ()
+        reloaded = /gpu/imageLoad st coord
+        base = id[0] * 4
+        p.out_px[base + 0] <- reloaded[0]
+        p.out_px[base + 1] <- reloaded[1]
+        p.out_px[base + 2] <- reloaded[2]
+        p.out_px[base + 3] <- reloaded[3]
+
+private mrt_test_shader = shader [/attr/target .spirv64].
+    vertex_index = shared 'Input [/attr/builtin .vertexIndex] U32
+    position = shared 'Output [/attr/builtin .position] vec 4 F32
+    out_albedo = shared 'Output [/attr/location 0] vec 4 F32
+    out_normal = shared 'Output [/attr/location 1] vec 4 F32
+
+    public vert = fun -> () with [
+        /attr/stage .vertex
+        /mem/Read 'Input
+        /mem/Write 'Output
+    ].
+        x: F32 = if vertex_index == 1. 3.0 else -1.0
+        y: F32 = if vertex_index == 2. 3.0 else -1.0
+
+        position <- /math/vec4 x y 0.5 1.0
+
+    public frag = fun -> () with [
+        /attr/stage .fragment
+        /mem/Write 'Output
+    ].
+        out_albedo <- /math/vec4 0.25 0.5 0.75 1.0
+        out_normal <- /math/vec4 0.0 1.0 0.0 1.0
+
 test swap_chain_helpers = fun -> () with [/ctrl/Err].
     ;; findActualExtent with fixed currentExtent
     caps_fixed = local /mem/zeroes /mosaic/ffi/vk/VkSurfaceCapabilitiesKHR
@@ -242,3 +326,201 @@ test headless_dynamic_rendering_and_hot_reload = fun -> () with [
 
             /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
                 "Vulkan validation layer reported errors during headless dynamic rendering & hot-reload"
+
+test headless_compute_storage_atomics_and_mrt = fun -> () with [
+    /mem/ReadWrite 'C
+    /host/Interop
+    /ctrl/Err
+].
+    /c/c_allocator.run fun.
+        empty_exts = local [null : /c/CStr]
+        ext_sl = empty_exts[0 ..< 0]
+        inst = local /mosaic/gpu/inst/Instance.init true "mosaic_compute_mrt_test" /mosaic/api/engine_version ext_sl
+        defer inst.deinit ()
+
+        dev = local /mosaic/gpu/device/Device.init @inst null
+        defer dev.deinit ()
+
+        gpu = local /mosaic/gpu/gpu/Gpu.init @dev
+        defer gpu.deinit ()
+
+        ;; 1. Compute pipeline: sample2dLod + bindless binding 2 StorageImage2D + Workgroup/Device atomics.
+        CompPipe = /mosaic/gpu/pipeline/Pipeline ComputeGpuPC
+        comp_pipe = local CompPipe.computeFromBlob @gpu compute_ergonomics_gpu_shader
+        defer comp_pipe.deinit @gpu
+
+        src_tex = gpu.createImage 2 2
+        defer (gpu.destroyImage src_tex catch ())
+
+        st_usage = ((/mosaic/gpu/ImageUsage.storage.union /mosaic/gpu/ImageUsage.sampled).union /mosaic/gpu/ImageUsage.transfer_dst)
+
+        dst_storage = gpu.createImageWith 4 1 .r8g8b8a8_unorm st_usage /mosaic/gpu/MemoryFlags.device_local
+        defer (gpu.destroyImage dst_storage catch ())
+
+        buf_usage = /mosaic/gpu/BufferUsage.storage.union /mosaic/gpu/BufferUsage.shader_device_address
+
+        host_mem = /mosaic/gpu/MemoryFlags.host_visible.union /mosaic/gpu/MemoryFlags.host_coherent
+        out_u32 = gpu.createBufferWith U32 5 buf_usage host_mem
+        defer (gpu.destroyBuffer out_u32 catch ())
+
+        out_i32 = gpu.createBufferWith I32 2 buf_usage host_mem
+        defer (gpu.destroyBuffer out_i32 catch ())
+
+        out_px = gpu.createBufferWith F32 16 buf_usage host_mem
+        defer (gpu.destroyBuffer out_px catch ())
+
+        u32_ptr = /unsafe/eraseAction (/refl/bitCast (ptr 'C buffer U32) (gpu.buffers.getMappedPtr out_u32.raw))
+        u32_sl : ptr 'C slice U32 = /unsafe/eraseAction u32_ptr[0 ..< 5]
+        u32_sl[0] <- 100
+        u32_sl[1] <- 1000
+        u32_sl[2] <- 0
+        u32_sl[3] <- 1
+        u32_sl[4] <- 5
+
+        i32_ptr = /unsafe/eraseAction (/refl/bitCast (ptr 'C buffer I32) (gpu.buffers.getMappedPtr out_i32.raw))
+        i32_sl : ptr 'C slice I32 = /unsafe/eraseAction i32_ptr[0 ..< 2]
+        i32_sl[0] <- 100
+        i32_sl[1] <- -100
+
+        px_ptr = /unsafe/eraseAction (/refl/bitCast (ptr 'C buffer F32) (gpu.buffers.getMappedPtr out_px.raw))
+        px_sl : ptr 'C slice F32 = /unsafe/eraseAction px_ptr[0 ..< 16]
+        px_sl[0] <- 0.0
+        px_sl[1] <- 0.0
+        px_sl[2] <- 0.0
+        px_sl[3] <- 0.0
+
+        ;; 2x2 solid red texture (255, 0, 128, 255)
+        src_pixels = local [
+            U8 255, 0, 128, 255
+            255, 0, 128, 255
+            255, 0, 128, 255
+            255, 0, 128, 255
+        ]
+
+        samp = gpu.nearestSampler ()
+
+        ;; 2. Offscreen 2-color MRT + depth pipeline with blending disabled and cull_mode = .none.
+        mrt_fmts = local [/mosaic/gpu/Format .r8g8b8a8_unorm, .r16g16b16a16_sfloat]
+        mrt_cfg = local /mosaic/gpu/GraphicsPipelineConfig.mrt mrt_fmts[0 ..< 2] .d32_sfloat
+
+        MrtPipe = /mosaic/gpu/pipeline/Pipeline ()
+        mrt_pipe = local MrtPipe.fromBlobWithConfig @gpu mrt_test_shader @mrt_cfg
+        defer mrt_pipe.deinit @gpu
+
+        col_usage = /mosaic/gpu/ImageUsage.color_attachment.union /mosaic/gpu/ImageUsage.sampled
+        depth_usage = /mosaic/gpu/ImageUsage.depth_stencil_attachment
+        mrt_albedo = gpu.createImageWith 16 16 .r8g8b8a8_unorm col_usage /mosaic/gpu/MemoryFlags.device_local
+        defer (gpu.destroyImage mrt_albedo catch ())
+
+        mrt_normal = gpu.createImageWith 16 16 .r16g16b16a16_sfloat col_usage /mosaic/gpu/MemoryFlags.device_local
+        defer (gpu.destroyImage mrt_normal catch ())
+
+        mrt_depth = gpu.createImageWith 16 16 .d32_sfloat depth_usage /mosaic/gpu/MemoryFlags.device_local
+        defer (gpu.destroyImage mrt_depth catch ())
+
+        cmd = local /mosaic/gpu/cmd/CommandBuffer.initWithCapacity @gpu 262144
+        defer (cmd.deinit () catch ())
+
+        cmd.reset ()
+        cmd.syncImage src_tex (src_pixels[0 ..< 16] catch unreachable)
+        cmd.transitionImageForSampled src_tex
+        cmd.transitionImageForStorage dst_storage
+
+        out_u32_ptr = gpu.bufferPtr out_u32
+        out_i32_ptr = gpu.bufferPtr out_i32
+        out_px_ptr = gpu.bufferPtr out_px
+
+        cmd.withPipeline @comp_pipe fun bound.
+            bound.pushConstants ComputeGpuPC{
+                .out_u32 = out_u32_ptr
+                .out_i32 = out_i32_ptr
+                .out_px = out_px_ptr
+                .src_img = src_tex.handle ()
+                .src_samp = samp.handle ()
+                .dst_img = dst_storage.storageHandle ()
+            }
+
+            bound.dispatch 1 1 1
+
+        ;; Render MRT clear pass followed by MRT load pass.
+        cmd.transitionImageForRender mrt_albedo
+        cmd.transitionImageForRender mrt_normal
+        cmd.transitionDepthForRender mrt_depth
+
+        mrt_clear_atts = local [
+            /mosaic/gpu/ColorAttachment{
+                .target = gpu.imageRenderTarget mrt_albedo
+                .load_op = .clear
+                .store_op = .store
+                .clear_color = [0.0, 0.0, 0.0, 1.0]
+            }
+
+            /mosaic/gpu/ColorAttachment{
+                .target = gpu.imageRenderTarget mrt_normal
+                .load_op = .clear
+                .store_op = .store
+                .clear_color = [0.0, 0.0, 0.0, 1.0]
+            }
+        ]
+
+        depth_clear = /mosaic/gpu/DepthAttachment{
+            .target = gpu.imageRenderTarget mrt_depth
+            .load_op = .clear
+            .store_op = .store
+            .clear_depth = /mosaic/gpu/ClearDepthStencil{ .depth = 1.0, .stencil = 0 }
+        }
+
+        cmd.withRenderingMrt mrt_clear_atts[0 ..< 2] depth_clear fun.
+            cmd.setViewportAndScissor [16, 16]
+
+            cmd.withPipeline @mrt_pipe fun bound.
+                bound.draw 3 1 0 0
+
+        mrt_load_atts = local [
+            /mosaic/gpu/ColorAttachment{
+                .target = gpu.imageRenderTarget mrt_albedo
+                .load_op = .load
+                .store_op = .store
+            }
+
+            /mosaic/gpu/ColorAttachment{
+                .target = gpu.imageRenderTarget mrt_normal
+                .load_op = .load
+                .store_op = .store
+            }
+        ]
+
+        depth_load = /mosaic/gpu/DepthAttachment{
+            .target = gpu.imageRenderTarget mrt_depth
+            .load_op = .load
+            .store_op = .store
+        }
+
+        cmd.withRenderingMrt mrt_load_atts[0 ..< 2] depth_load fun.
+            cmd.setViewportAndScissor [16, 16]
+
+            cmd.withPipeline @mrt_pipe fun bound.
+                bound.draw 3 1 0 0
+
+        cmd.submit ()
+        gpu.waitDeviceIdle ()
+
+        ;; Verify exact GPU compute atomic results on CPU readback:
+        ;; wg_sum = 1+2+3+4 = 10 -> out_u32[0] = 100 + 10 = 110
+        ;; min(1000, 10, 11, 12, 13) = 10; max(0, 10, 11, 12, 13) = 13
+        ;; exchange -> 77; CAS(5 -> 99) -> 99
+        ;; signed min(100, -5..-2) = -5; signed max(-100, -2..1) = 1
+        /ctrl/assert 'AssertionFailed (u32_sl[0] == 110). "GPU workgroup+device atomicAdd mismatch"
+        /ctrl/assert 'AssertionFailed (u32_sl[1] == 10). "GPU atomicMin U32 mismatch"
+        /ctrl/assert 'AssertionFailed (u32_sl[2] == 13). "GPU atomicMax U32 mismatch"
+        /ctrl/assert 'AssertionFailed (u32_sl[3] == 77). "GPU atomicExchange mismatch"
+        /ctrl/assert 'AssertionFailed (u32_sl[4] == 99). "GPU atomicCAS mismatch"
+        /ctrl/assert 'AssertionFailed (i32_sl[0] == -5). "GPU atomicMin I32 mismatch"
+        /ctrl/assert 'AssertionFailed (i32_sl[1] == 1). "GPU atomicMax I32 mismatch"
+
+        ;; Verify sample2dLod -> imageStore -> imageLoad round-trip pixel (255, 0, 128, 255) -> ~(1.0, 0.0, 0.5, 1.0).
+        /ctrl/assert 'AssertionFailed (px_sl[0] > 0.99 and px_sl[1] < 0.01 and px_sl[2] > 0.49 and px_sl[2] < 0.52 and px_sl[3] > 0.99).
+            "GPU sample2dLod + StorageImage2D imageStore/imageLoad round-trip mismatch"
+
+        /ctrl/assert 'ValidationError (inst.validationErrors () == 0).
+            "Vulkan validation layer reported errors during compute storage/atomics + MRT rendering"

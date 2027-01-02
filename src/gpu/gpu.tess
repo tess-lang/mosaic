@@ -59,6 +59,7 @@ public Gpu = newtype struct {
     .device: opt ptr 'C ~/gpu/device/Device = null
     .allocator: opt ptr 'C ~/gpu/alloc/VulkanAllocator = null
     .max_images: U32 = 0
+    .max_storage_images: U32 = 0
     .max_samplers: U32 = 0
     .descriptor_pool: ~/ffi/vk/VkDescriptorPool = null
     .descriptor_layout: ~/ffi/vk/VkDescriptorSetLayout = null
@@ -85,10 +86,22 @@ public Gpu = newtype struct {
                 idx_p.maxPerStageDescriptorUpdateAfterBindSampledImages
                 idx_p.maxDescriptorSetUpdateAfterBindSampledImages))
 
+        max_storage_images = local (/math/min
+            ~/gpu/image/max_capacity
+            (/math/min
+                idx_p.maxPerStageDescriptorUpdateAfterBindStorageImages
+                idx_p.maxDescriptorSetUpdateAfterBindStorageImages))
+
         global_limit = idx_p.maxUpdateAfterBindDescriptorsInAllPools
 
-        while max_samplers + max_images > global_limit, max_images > 1.
-            max_images <- max_images / 2
+        while
+            max_samplers + max_images + max_storage_images > global_limit
+            max_images > 1 or max_storage_images > 1
+        .
+            when max_images >= max_storage_images, max_images > 1.
+                max_images <- max_images / 2
+            else when max_storage_images > 1.
+                max_storage_images <- max_storage_images / 2
 
         pool_sizes = local [
             ~/ffi/vk/VkDescriptorPoolSize{
@@ -100,6 +113,11 @@ public Gpu = newtype struct {
                 .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_SAMPLER
                 .descriptorCount = max_samplers
             }
+
+            ~/ffi/vk/VkDescriptorPoolSize{
+                .type = ~/ffi/vk/VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                .descriptorCount = max_storage_images
+            }
         ]
 
         dpci = local ~/ffi/vk/VkDescriptorPoolCreateInfo{
@@ -107,7 +125,7 @@ public Gpu = newtype struct {
             .pNext = null
             .flags = ~/ffi/vk/VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT
             .maxSets = 1
-            .poolSizeCount = 2
+            .poolSizeCount = 3
             .pPoolSizes = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorPoolSize) @pool_sizes
         }
 
@@ -126,12 +144,12 @@ public Gpu = newtype struct {
         bind_flag: ~/ffi/vk/VkDescriptorBindingFlags = ~/ffi/vk/VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
             bor ~/ffi/vk/VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT
 
-        bind_flags = local [bind_flag, bind_flag]
+        bind_flags = local [bind_flag, bind_flag, bind_flag]
 
         bfci = local ~/ffi/vk/VkDescriptorSetLayoutBindingFlagsCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO
             .pNext = null
-            .bindingCount = 2
+            .bindingCount = 3
             .pBindingFlags = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorBindingFlags) @bind_flags
         }
 
@@ -154,13 +172,21 @@ public Gpu = newtype struct {
                 .stageFlags = bindless_stages
                 .pImmutableSamplers = null
             }
+
+            ~/ffi/vk/VkDescriptorSetLayoutBinding{
+                .binding = 2
+                .descriptorType = ~/ffi/vk/VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                .descriptorCount = max_storage_images
+                .stageFlags = bindless_stages
+                .pImmutableSamplers = null
+            }
         ]
 
         dslci = local ~/ffi/vk/VkDescriptorSetLayoutCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO
             .pNext = ~/util/asCOpaque @bfci
             .flags = ~/ffi/vk/VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT
-            .bindingCount = 2
+            .bindingCount = 3
             .pBindings = /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkDescriptorSetLayoutBinding) @bindings
         }
 
@@ -195,7 +221,7 @@ public Gpu = newtype struct {
 
         alloc_ptr.* <- ~/gpu/alloc/VulkanAllocator.init
             device.handle
-            device.mem_props
+            @device.mem_props
             device.props.limits.bufferImageGranularity
             device.props.limits.nonCoherentAtomSize
 
@@ -203,6 +229,7 @@ public Gpu = newtype struct {
             .device = ~/util/asCPtr device
             .allocator = alloc_ptr
             .max_images = max_images
+            .max_storage_images = max_storage_images
             .max_samplers = max_samplers
             .descriptor_pool = desc_pool
             .descriptor_layout = desc_layout
@@ -210,7 +237,7 @@ public Gpu = newtype struct {
             .command_pool = cmd_pool
             .buffers = ~/gpu/buf/BufferStore.init device.handle alloc_ptr
             .samplers = ~/gpu/sampler/SamplerStore.init device.handle desc_set max_samplers
-            .images = ~/gpu/image/ImageStore.init device.handle alloc_ptr desc_set max_images
+            .images = ~/gpu/image/ImageStore.init device.handle alloc_ptr desc_set max_images max_storage_images
         }
 
     deinit = fun self: ptr $R Self -> () with [

@@ -21,6 +21,107 @@ public ReloadStatus = enum {
     .failed
 }
 
+;;; Maximum color attachments supported by `GraphicsPipelineConfig` and `CommandBuffer.withRenderingMrt`.
+public max_color_attachments : USize = 8
+
+;;; Explicit Vulkan 1.3 dynamic-rendering graphics pipeline configuration supporting MRT,
+;;; configurable blending, face culling, and depth testing.
+public GraphicsPipelineConfig = newtype struct {
+    .kind: PipelineKind = .p2d
+    .color_formats: array 8 ~/gpu/types/Format = [.unknown] ** 8
+    .color_format_count: U32 = 0
+    .depth_format: ~/gpu/types/Format = .unknown
+    .blend_enable: Bool = true
+    .blend_mode: ~/gpu/types/BlendMode = .premultiplied
+    .cull_mode: ~/gpu/types/CullMode = .back
+    .depth_test_enable: Bool = false
+    .depth_write_enable: Bool = false
+    .depth_compare_op: ~/gpu/types/CompareOp = .less
+    .samples: ~/gpu/util/SampleCount = .s1
+} with
+    ;;; Construct a legacy single-target config matching `PipelineDimensions`.
+    fromDimensions = fun
+        dimensions: PipelineDimensions
+        format: ~/gpu/types/Format
+        samples: ~/gpu/util/SampleCount
+    -> Self.
+        fmts = local [~/gpu/types/Format .unknown] ** 8
+        fmts[0] <- format
+
+        match dimensions.
+            .d2d => Self{
+                .kind = .p2d
+                .color_formats = fmts
+                .color_format_count = 1
+                .depth_format = .unknown
+                .blend_enable = true
+                .blend_mode = .premultiplied
+                .cull_mode = .back
+                .depth_test_enable = false
+                .depth_write_enable = false
+                .depth_compare_op = .always
+                .samples = samples
+            }
+
+            .d3d => Self{
+                .kind = .p3d
+                .color_formats = fmts
+                .color_format_count = 1
+                .depth_format = .d32_sfloat
+                .blend_enable = true
+                .blend_mode = .premultiplied
+                .cull_mode = .back
+                .depth_test_enable = true
+                .depth_write_enable = true
+                .depth_compare_op = .less
+                .samples = samples
+            }
+
+            .d3d_double_sided => Self{
+                .kind = .p3d
+                .color_formats = fmts
+                .color_format_count = 1
+                .depth_format = .d32_sfloat
+                .blend_enable = true
+                .blend_mode = .premultiplied
+                .cull_mode = .none
+                .depth_test_enable = true
+                .depth_write_enable = true
+                .depth_compare_op = .less
+                .samples = samples
+            }
+
+    ;;; Construct an MRT config from a slice of color attachment formats (up to 8).
+    mrt = fun
+        color_formats: ptr $RF slice ~/gpu/types/Format
+        depth_format: ~/gpu/types/Format
+    -> Self with [/mem/Read RF, /ctrl/Err].
+        /ctrl/assert 'InvalidArgs (color_formats.len <= max_color_attachments).
+            "GraphicsPipelineConfig supports at most 8 color attachments"
+
+        fmts = local [~/gpu/types/Format .unknown] ** 8
+        i = local USize 0
+
+        while i < color_formats.len.
+            fmts[i] <- color_formats[i]
+            i <- i + 1
+
+        has_depth = depth_format != .unknown
+
+        Self{
+            .kind = if has_depth. .p3d else .p2d
+            .color_formats = fmts
+            .color_format_count = /instr/castWrap U32 color_formats.len
+            .depth_format = depth_format
+            .blend_enable = false
+            .blend_mode = .none
+            .cull_mode = .none
+            .depth_test_enable = has_depth
+            .depth_write_enable = has_depth
+            .depth_compare_op = if has_depth. .less else .always
+            .samples = .s1
+        }
+
 ;;; Low-level untyped Vulkan graphics pipeline (used internally by `Pipeline PC` and `CommandBuffer`).
 public RawPipeline = newtype struct {
     .kind: PipelineKind = .p2d
@@ -28,18 +129,19 @@ public RawPipeline = newtype struct {
     .layout: ~/ffi/vk/VkPipelineLayout = null
     .push_constants: PushConstantList = PushConstantList.empty
 } with
-    graphicsWithEntries = fun
+    ;;; Build a graphics pipeline from explicit `GraphicsPipelineConfig` (supports 0..8 MRT targets,
+    ;;; configurable blending, face culling, and depth testing).
+    graphicsWithConfig = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
         vertex_mod: ~/gpu/gpu/ShaderModule
         vertex_entry: /c/CStr
         fragment_mod: ~/gpu/gpu/ShaderModule
         fragment_entry: /c/CStr
-        dimensions: PipelineDimensions
-        format: ~/ffi/vk/VkFormat
-        samples: ~/gpu/util/SampleCount
+        cfg: ptr $RC GraphicsPipelineConfig
         push_constants: ptr $RP slice ~/ffi/vk/VkPushConstantRange
     -> Self with [
         /mem/Read RG
+        /mem/Read RC
         /mem/Read RP
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -49,13 +151,25 @@ public RawPipeline = newtype struct {
         dev = gpu.deviceHandle ()
         /ctrl/assert 'InvalidState (dev != null). "Gpu missing device handle"
 
-        kind: PipelineKind = match dimensions.
-            .d2d => .p2d
-            .d3d | .d3d_double_sided => .p3d
+        /ctrl/assert 'InvalidArgs (USize cfg.color_format_count <= max_color_attachments).
+            "GraphicsPipelineConfig supports at most 8 color attachments"
 
-        ds_state = local (match dimensions.
-            .d2d => depthStencilState2D ()
-            .d3d | .d3d_double_sided => depthStencilState3D ())
+        st_op = defaultStencilOp ()
+
+        ds_state = local ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
+            .pNext = null
+            .flags = 0
+            .depthTestEnable = if cfg.depth_test_enable. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .depthWriteEnable = if cfg.depth_write_enable. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .depthCompareOp = ~/gpu/types/compareOpToVk cfg.depth_compare_op
+            .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
+            .stencilTestEnable = ~/ffi/vk/VK_FALSE
+            .front = st_op
+            .back = st_op
+            .minDepthBounds = 0.0
+            .maxDepthBounds = 1.0
+        }
 
         pc_list = local PushConstantList.empty
         layout = local ~/ffi/vk/VkPipelineLayout null
@@ -82,18 +196,22 @@ public RawPipeline = newtype struct {
         rc_pl = ~/ffi/vk/vkCreatePipelineLayout dev (~/util/asCPtr @plci) null (~/util/asCPtr @layout)
         ~/gpu/util/checkVk rc_pl "vkCreatePipelineLayout failed"
 
-        color_fmt = local format
+        n_col = USize cfg.color_format_count
+        color_fmts = local [~/ffi/vk/VkFormat 0] ** 8
+        ci = local USize 0
 
-        depth_fmt: ~/ffi/vk/VkFormat = match dimensions.
-            .d2d => ~/ffi/vk/VK_FORMAT_UNDEFINED
-            .d3d | .d3d_double_sided => ~/ffi/vk/VK_FORMAT_D32_SFLOAT
+        while ci < n_col.
+            color_fmts[ci] <- ~/gpu/types/formatToVk cfg.color_formats[ci]
+            ci <- ci + 1
+
+        depth_fmt = ~/gpu/types/formatToVk cfg.depth_format
 
         rendering_ci = local ~/ffi/vk/VkPipelineRenderingCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO
             .pNext = null
             .viewMask = 0
-            .colorAttachmentCount = 1
-            .pColorAttachmentFormats = ~/util/asCPtr @color_fmt
+            .colorAttachmentCount = cfg.color_format_count
+            .pColorAttachmentFormats = if n_col > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkFormat) @color_fmts else null
             .depthAttachmentFormat = depth_fmt
             .stencilAttachmentFormat = ~/ffi/vk/VK_FORMAT_UNDEFINED
         }
@@ -146,7 +264,7 @@ public RawPipeline = newtype struct {
             .depthClampEnable = ~/ffi/vk/VK_FALSE
             .rasterizerDiscardEnable = ~/ffi/vk/VK_FALSE
             .polygonMode = ~/ffi/vk/VK_POLYGON_MODE_FILL
-            .cullMode = if dimensions == .d3d_double_sided. ~/ffi/vk/VK_CULL_MODE_NONE else ~/ffi/vk/VK_CULL_MODE_BACK_BIT
+            .cullMode = ~/gpu/types/cullModeToVk cfg.cull_mode
             .frontFace = ~/ffi/vk/VK_FRONT_FACE_COUNTER_CLOCKWISE
             .depthBiasEnable = ~/ffi/vk/VK_FALSE
             .depthBiasConstantFactor = 0.0
@@ -155,23 +273,9 @@ public RawPipeline = newtype struct {
             .lineWidth = 1.0
         }
 
-        msaa_state = local ~/gpu/util/sampleCountCreateInfo samples
-
-        rgba_mask = ~/ffi/vk/VK_COLOR_COMPONENT_R_BIT
-            bor ~/ffi/vk/VK_COLOR_COMPONENT_G_BIT
-            bor ~/ffi/vk/VK_COLOR_COMPONENT_B_BIT
-            bor ~/ffi/vk/VK_COLOR_COMPONENT_A_BIT
-
-        blend_att = local ~/ffi/vk/VkPipelineColorBlendAttachmentState{
-            .blendEnable = ~/ffi/vk/VK_TRUE
-            .srcColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
-            .dstColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
-            .colorBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
-            .srcAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
-            .dstAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
-            .alphaBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
-            .colorWriteMask = rgba_mask
-        }
+        msaa_state = local ~/gpu/util/sampleCountCreateInfo cfg.samples
+        blend_att = makeBlendAttachment cfg.blend_enable cfg.blend_mode
+        blend_atts = local [blend_att] ** 8
 
         blend_state = local ~/ffi/vk/VkPipelineColorBlendStateCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO
@@ -179,8 +283,8 @@ public RawPipeline = newtype struct {
             .flags = 0
             .logicOpEnable = ~/ffi/vk/VK_FALSE
             .logicOp = ~/ffi/vk/VK_LOGIC_OP_COPY
-            .attachmentCount = 1
-            .pAttachments = ~/util/asCPtr @blend_att
+            .attachmentCount = cfg.color_format_count
+            .pAttachments = if n_col > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkPipelineColorBlendAttachmentState) @blend_atts else null
             .blendConstants = [0.0, 0.0, 0.0, 0.0]
         }
 
@@ -241,11 +345,32 @@ public RawPipeline = newtype struct {
         ~/gpu/util/checkVk rc_gp "vkCreateGraphicsPipelines failed"
 
         Self{
-            .kind = kind
+            .kind = cfg.kind
             .handle = pipe
             .layout = layout
             .push_constants = pc_list
         }
+
+    graphicsWithEntries = fun
+        gpu: ptr $RG ~/gpu/gpu/Gpu
+        vertex_mod: ~/gpu/gpu/ShaderModule
+        vertex_entry: /c/CStr
+        fragment_mod: ~/gpu/gpu/ShaderModule
+        fragment_entry: /c/CStr
+        dimensions: PipelineDimensions
+        format: ~/ffi/vk/VkFormat
+        samples: ~/gpu/util/SampleCount
+        push_constants: ptr $RP slice ~/ffi/vk/VkPushConstantRange
+    -> Self with [
+        /mem/Read RG
+        /mem/Read RP
+        /mem/ReadWrite 'C
+        /mem/Alloc 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        cfg = local GraphicsPipelineConfig.fromDimensions dimensions (~/gpu/types/formatFromVk format) samples
+        graphicsWithConfig gpu vertex_mod vertex_entry fragment_mod fragment_entry @cfg push_constants
 
     graphics = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
@@ -372,17 +497,15 @@ public Pipeline = fun PC: Type -> Type.
     newtype struct {
         .raw: RawPipeline = RawPipeline{ .../refl/defaults }
     } with
-        ;;; Build a typed graphics pipeline from a multi-stage `ShaderProgram`,
-        ;;; validating stages, push-constant size/align/layout_hash, and deriving ranges automatically.
-        fromProgram = fun
+        ;;; Build a typed graphics pipeline from a multi-stage `ShaderProgram` and explicit `GraphicsPipelineConfig`.
+        fromProgramWithConfig = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             program: ptr $RP ~/gpu/shader/ShaderProgram
-            dimensions: PipelineDimensions
-            format: ~/gpu/types/Format
-            samples: ~/gpu/util/SampleCount
+            cfg: ptr $RC GraphicsPipelineConfig
         -> Self with [
             /mem/Read RG
             /mem/Read RP
+            /mem/Read RC
             /mem/ReadWrite 'C
             /mem/Alloc 'C
             /host/Interop
@@ -398,7 +521,6 @@ public Pipeline = fun PC: Type -> Type.
 
             v_entry = mf.vertEntryCStr ()
             f_entry = mf.fragEntryCStr ()
-            vk_fmt = ~/gpu/types/formatToVk format
 
             if pc_size == 0.
                 /ctrl/assert 'ShaderManifestMismatch (not mf.has_push_constant or mf.push_constant_size == 0).
@@ -407,15 +529,13 @@ public Pipeline = fun PC: Type -> Type.
                 empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
                 empty_sl = (@empty_arr)[0 ..< 0]
 
-                raw = RawPipeline.graphicsWithEntries
+                raw = RawPipeline.graphicsWithConfig
                     gpu
                     program.module
                     v_entry
                     program.module
                     f_entry
-                    dimensions
-                    vk_fmt
-                    samples
+                    cfg
                     empty_sl
 
                 Self{ .raw = raw }
@@ -438,20 +558,126 @@ public Pipeline = fun PC: Type -> Type.
                 }
                 pc_arr = local [pc_range]
                 pc_sl = (@pc_arr)[0 ..< 1]
-                raw = RawPipeline.graphicsWithEntries
+                raw = RawPipeline.graphicsWithConfig
                     gpu
                     program.module
                     v_entry
                     program.module
                     f_entry
-                    dimensions
-                    vk_fmt
-                    samples
+                    cfg
                     pc_sl
                 Self{ .raw = raw }
 
+        ;;; Build a typed graphics pipeline from an inline `/gpu/ShaderBlob` and explicit `GraphicsPipelineConfig`.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
+        fromBlobWithConfig = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            blob: /gpu/ShaderBlob
+            cfg: ptr $RC GraphicsPipelineConfig
+        -> Self with [
+            /mem/Read RG
+            /mem/Read RC
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
+            defer prog.deinit gpu
+
+            fromProgramWithConfig gpu @prog cfg
+
+        ;;; Build a typed compute pipeline from a validated `ShaderProgram`.
+        computeFromProgram = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            program: ptr $RP ~/gpu/shader/ShaderProgram
+        -> Self with [
+            /mem/Read RG
+            /mem/Read RP
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            pc_size = /instr/castWrap U32 (/refl/sizeOf PC)
+            pc_align = /instr/castWrap U32 (USize (/refl/alignOf PC))
+            pc_hash = /refl/layoutHash PC
+            mf = @program.manifest
+
+            /ctrl/assert 'ShaderManifestMismatch mf.has_compute.
+                "compute pipeline requires a compute stage in .tess-spv.json"
+
+            c_entry = mf.compEntryCStr ()
+
+            if pc_size == 0.
+                /ctrl/assert 'ShaderManifestMismatch (not mf.has_push_constant or mf.push_constant_size == 0).
+                    "shader manifest expects push constants but Pipeline PC is zero-sized"
+
+                empty_arr = local [~/ffi/vk/VkPushConstantRange{ .stageFlags = 0, .offset = 0, .size = 0 }]
+                empty_sl = (@empty_arr)[0 ..< 0]
+                raw = RawPipeline.compute gpu program.module c_entry empty_sl
+                Self{ .raw = raw }
+            else do
+                /ctrl/assert 'ShaderManifestMismatch mf.has_push_constant.
+                    "Pipeline PC expects push constants but .tess-spv.json declares none"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_size == pc_size).
+                    "push constant byte size mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_align == pc_align).
+                    "push constant alignment mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (mf.push_constant_layout_hash == pc_hash).
+                    "push constant layout_hash mismatch between host PC and .tess-spv.json"
+                /ctrl/assert 'ShaderManifestMismatch (not mf.push_constant_stages.isEmpty ()).
+                    "push constant stage mask is empty in .tess-spv.json"
+
+                pc_range = ~/ffi/vk/VkPushConstantRange{
+                    .stageFlags = mf.push_constant_stages.toVk ()
+                    .offset = mf.push_constant_offset
+                    .size = pc_size
+                }
+                pc_arr = local [pc_range]
+                pc_sl = (@pc_arr)[0 ..< 1]
+                raw = RawPipeline.compute gpu program.module c_entry pc_sl
+                Self{ .raw = raw }
+
+        ;;; Build a typed compute pipeline directly from an inline `/gpu/ShaderBlob`.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
+        computeFromBlob = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            blob: /gpu/ShaderBlob
+        -> Self with [
+            /mem/Read RG
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            prog = local ~/gpu/shader/ShaderProgram.fromBlob gpu blob
+            defer prog.deinit gpu
+
+            computeFromProgram gpu @prog
+
+        ;;; Build a typed graphics pipeline from a multi-stage `ShaderProgram`,
+        ;;; validating stages, push-constant size/align/layout_hash, and deriving ranges automatically.
+        fromProgram = fun
+            gpu: ptr $RG ~/gpu/gpu/Gpu
+            program: ptr $RP ~/gpu/shader/ShaderProgram
+            dimensions: PipelineDimensions
+            format: ~/gpu/types/Format
+            samples: ~/gpu/util/SampleCount
+        -> Self with [
+            /mem/Read RG
+            /mem/Read RP
+            /mem/ReadWrite 'C
+            /mem/Alloc 'C
+            /host/Interop
+            /ctrl/Err
+        ].
+            cfg = local GraphicsPipelineConfig.fromDimensions dimensions format samples
+            fromProgramWithConfig gpu program @cfg
+
         ;;; Build a typed graphics pipeline directly from an inline `/gpu/ShaderBlob`
         ;;; without any disk I/O or JSON parsing.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
         fromBlob = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             blob: /gpu/ShaderBlob
@@ -529,6 +755,7 @@ public HotPipeline = fun PC: Type -> Type.
     } with
         ;;; Initialize a hot-reloadable pipeline from an inline `/gpu/ShaderBlob`.
         ;;; Supports programmatic live swaps via `swapFromBlob`, `swapFromBytes`, and `swapFromEmbedded`.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
         fromBlob = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             blob: /gpu/ShaderBlob
@@ -617,6 +844,7 @@ public HotPipeline = fun PC: Type -> Type.
             self.program.manifest.spv_hash
 
         ;;; Atomically swap the live pipeline to a new inline `/gpu/ShaderBlob`, preserving the active pipeline on error.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
         swapFromBlob = fun
             self: ptr $R Self
             gpu: ptr $RG ~/gpu/gpu/Gpu
@@ -756,6 +984,48 @@ public HotPipeline = fun PC: Type -> Type.
                 /ctrl/Err => fun _: /ctrl/Error -> ReloadStatus.
                     .failed
 
+makeBlendAttachment = fun blend_enable: Bool, mode: ~/gpu/types/BlendMode -> ~/ffi/vk/VkPipelineColorBlendAttachmentState.
+    rgba_mask = ~/ffi/vk/VK_COLOR_COMPONENT_R_BIT
+        bor ~/ffi/vk/VK_COLOR_COMPONENT_G_BIT
+        bor ~/ffi/vk/VK_COLOR_COMPONENT_B_BIT
+        bor ~/ffi/vk/VK_COLOR_COMPONENT_A_BIT
+
+    eff_enable = blend_enable and mode != .none
+
+    match mode.
+        .alpha => ~/ffi/vk/VkPipelineColorBlendAttachmentState{
+            .blendEnable = if eff_enable. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .srcColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_SRC_ALPHA
+            .dstColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .colorBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .srcAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .alphaBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .colorWriteMask = rgba_mask
+        }
+
+        .additive => ~/ffi/vk/VkPipelineColorBlendAttachmentState{
+            .blendEnable = if eff_enable. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .srcColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .colorBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .srcAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .alphaBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .colorWriteMask = rgba_mask
+        }
+
+        _ => ~/ffi/vk/VkPipelineColorBlendAttachmentState{
+            .blendEnable = if eff_enable. ~/ffi/vk/VK_TRUE else ~/ffi/vk/VK_FALSE
+            .srcColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstColorBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .colorBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .srcAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE
+            .dstAlphaBlendFactor = ~/ffi/vk/VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
+            .alphaBlendOp = ~/ffi/vk/VK_BLEND_OP_ADD
+            .colorWriteMask = rgba_mask
+        }
+
 defaultStencilOp = fun -> ~/ffi/vk/VkStencilOpState.
     keep: ~/ffi/vk/VkStencilOp = ~/ffi/vk/VK_STENCIL_OP_KEEP
 
@@ -767,42 +1037,6 @@ defaultStencilOp = fun -> ~/ffi/vk/VkStencilOpState.
         .compareMask = 0
         .writeMask = 0
         .reference = 0
-    }
-
-depthStencilState2D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
-    st = defaultStencilOp ()
-
-    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
-        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
-        .pNext = null
-        .flags = 0
-        .depthTestEnable = ~/ffi/vk/VK_FALSE
-        .depthWriteEnable = ~/ffi/vk/VK_FALSE
-        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_ALWAYS
-        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
-        .stencilTestEnable = ~/ffi/vk/VK_FALSE
-        .front = st
-        .back = st
-        .minDepthBounds = 0.0
-        .maxDepthBounds = 1.0
-    }
-
-depthStencilState3D = fun -> ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo.
-    st = defaultStencilOp ()
-
-    ~/ffi/vk/VkPipelineDepthStencilStateCreateInfo{
-        .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO
-        .pNext = null
-        .flags = 0
-        .depthTestEnable = ~/ffi/vk/VK_TRUE
-        .depthWriteEnable = ~/ffi/vk/VK_TRUE
-        .depthCompareOp = ~/ffi/vk/VK_COMPARE_OP_LESS
-        .depthBoundsTestEnable = ~/ffi/vk/VK_FALSE
-        .stencilTestEnable = ~/ffi/vk/VK_FALSE
-        .front = st
-        .back = st
-        .minDepthBounds = 0.0
-        .maxDepthBounds = 1.0
     }
 
 PushConstantList = /mem/ArrayList 'C ~/ffi/vk/VkPushConstantRange

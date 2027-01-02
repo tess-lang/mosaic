@@ -481,7 +481,7 @@ private runGltfDemo = fun -> () with [
             lx = /math/cos state.light_yaw * 0.72
             lz = /math/sin state.light_yaw * 0.72
 
-            scene_u = mg/GpuSceneUniform{
+            scene_u = local mg/GpuSceneUniform{
                 .view_proj = cam.viewProjMatrix aspect
                 .camera_pos = [eye[0], eye[1], eye[2], 1.1]
                 .light_dir = [lx, 0.85, lz, 2.9]
@@ -490,7 +490,7 @@ private runGltfDemo = fun -> () with [
                 .ambient_ground = [0.10, 0.12, 0.16, /refl/convert F32 state.debug_mode]
             }
 
-            gltf_ren.beginFrame fid scene_u
+            gltf_ren.beginFrame fid @scene_u
             gltf_ren.submitModel fid @model @animator /math/Mat4.identity
             gltf_ren.renderPass gpu cmd fid tgt.target clear_col
 

@@ -11,6 +11,7 @@ public Client = newtype struct {
     .cmd1: opt ptr 'C ~/gpu/cmd/CommandBuffer = null
     .glfw: KW/GlfwRuntime = KW/GlfwRuntime{}
 } with
+    ;; tess-lint: allow(large_value_param) -- public Config value API allows inline struct literals
     init = fun config: ~/api/Config -> Self with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C

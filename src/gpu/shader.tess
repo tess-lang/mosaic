@@ -22,6 +22,7 @@ public ShaderManifest = newtype struct {
     .push_constant_stages: ~/gpu/types/ShaderStageFlags = ~/gpu/types/ShaderStageFlags.none
     .uses_bindless_images: Bool = false
     .uses_bindless_samplers: Bool = false
+    .uses_bindless_storage_images: Bool = false
 } with
     deinit = fun self: ptr $R Self -> () with [/mem/ReadWrite R, /mem/Alloc 'C].
         self.vert_entry.deinit ()
@@ -180,6 +181,11 @@ public ShaderManifest = newtype struct {
                         "descriptor set 0 binding 1 must be sampler_array"
 
                     out.uses_bindless_samplers <- true
+                else if d_bind == 2.
+                    /ctrl/assert 'ShaderManifestMismatch (/mem/eql d_kind "storage_image_array").
+                        "descriptor set 0 binding 2 must be storage_image_array"
+
+                    out.uses_bindless_storage_images <- true
                 else
                     /ctrl/fail 'ShaderManifestMismatch "unsupported descriptor binding index in Mosaic bindless layout"
 
@@ -206,6 +212,7 @@ public ShaderManifest = newtype struct {
         parseWithMode json_bytes false
 
     ;;; Build and bindless-validate a `ShaderManifest` directly from an inline `/gpu/ShaderBlob` without JSON parsing.
+    ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
     fromBlob = fun blob: /gpu/ShaderBlob -> Self with [
         /mem/ReadWrite 'C
         /mem/Alloc 'C
@@ -266,6 +273,11 @@ public ShaderManifest = newtype struct {
                     "descriptor set 0 binding 1 must be sampler_array"
 
                 out.uses_bindless_samplers <- true
+            else if b.binding == 2.
+                /ctrl/assert 'ShaderManifestMismatch (b.kind == .storage_image_array).
+                    "descriptor set 0 binding 2 must be storage_image_array"
+
+                out.uses_bindless_storage_images <- true
             else
                 /ctrl/fail 'ShaderManifestMismatch "unsupported descriptor binding index in Mosaic bindless layout"
 
@@ -303,6 +315,7 @@ public ShaderProgram = newtype struct {
         }
 
     ;;; Create a `ShaderProgram` directly from an inline `/gpu/ShaderBlob` with zero JSON parsing.
+    ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
     fromBlob = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
         blob: /gpu/ShaderBlob

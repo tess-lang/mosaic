@@ -81,6 +81,8 @@ public Device = newtype struct {
         features_12.descriptorBindingUpdateUnusedWhilePending <- t
         features_12.descriptorBindingSampledImageUpdateAfterBind <- t
         features_12.shaderSampledImageArrayNonUniformIndexing <- t
+        features_12.descriptorBindingStorageImageUpdateAfterBind <- t
+        features_12.shaderStorageImageArrayNonUniformIndexing <- t
         features_12.scalarBlockLayout <- t
 
         features_13 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceVulkan13Features
@@ -91,6 +93,8 @@ public Device = newtype struct {
         features_10 = local /mem/zeroes ~/ffi/vk/VkPhysicalDeviceFeatures
         features_10.samplerAnisotropy <- t
         features_10.shaderInt64 <- t
+        features_10.shaderStorageImageReadWithoutFormat <- t
+        features_10.shaderStorageImageWriteWithoutFormat <- t
 
         dci = local ~/ffi/vk/VkDeviceCreateInfo{
             .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO

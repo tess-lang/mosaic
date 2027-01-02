@@ -378,6 +378,21 @@ private buildBindgenAbi = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build
     fcmd.arg (gen_bind.slice ())
     ctx.runChecked @fcmd "failed to format bindgen_abi_bindings.tess"
 
+    raw = /fs/readFile R (gen_bind.slice ())
+    defer /mem/free raw
+
+    needle : str 'Constant = "    init = fun bridge: WasmBridge -> Self."
+    allow_line : str 'Constant = "    ;; tess-lint: allow(large_value_param) -- generated WasmBridge value constructor\n"
+
+    when not /str/contains raw "allow(large_value_param)", /str/indexOf raw needle is val idx.
+        patched = local (OwnedStr R).empty
+        defer patched.deinit ()
+
+        patched.appendSlice raw[0 ..< idx]
+        patched.appendSlice allow_line
+        patched.appendSlice raw[idx ..< raw.len]
+        /fs/writeFile (gen_bind.slice ()) (patched.slice ())
+
 private regenBindings = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
     ffi_dir = local ctx.path "src/ffi"
     defer ffi_dir.deinit ()
@@ -909,6 +924,8 @@ private lintSubpackage = fun
     defer cmd.deinit ()
 
     cmd.arg "lint"
+    cmd.arg "-W"
+    cmd.arg "all"
     cmd.arg "-Werror"
     cmd.arg "--manifest"
     cmd.arg (man_p.slice ())
@@ -921,7 +938,7 @@ private lintSubpackage = fun
     ctx.runChecked @cmd fail_msg
 
 private runLint = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeBuildEffects R).
-    ctx.log "Running tess lint -Werror across mosaic/ (src, examples, build.tess)"
+    ctx.log "Running tess lint -W all -Werror across mosaic/ (src, examples, build.tess)"
     man_p = local ctx.path "package.tess"
     defer man_p.deinit ()
 
@@ -929,6 +946,8 @@ private runLint = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeB
     defer cmd.deinit ()
 
     cmd.arg "lint"
+    cmd.arg "-W"
+    cmd.arg "all"
     cmd.arg "-Werror"
     cmd.arg "--manifest"
     cmd.arg (man_p.slice ())
@@ -939,13 +958,13 @@ private runLint = fun ctx: ptr $R (/build/BuildCtx R) -> () with (/build/NativeB
     cmd.setCwd (ctx.rootDir ())
     ctx.runChecked @cmd "mosaic lint check failed"
 
-    ctx.log "Running tess lint -Werror across mosaic/test/"
+    ctx.log "Running tess lint -W all -Werror across mosaic/test/"
     lintSubpackage ctx "test/package.tess" "test" null "mosaic test lint check failed"
 
-    ctx.log "Running tess lint -Werror across mosaic/examples/multiplayer/"
+    ctx.log "Running tess lint -W all -Werror across mosaic/examples/multiplayer/"
     lintSubpackage ctx "examples/multiplayer/package.tess" "examples/multiplayer" null "mosaic multiplayer lint check failed"
 
-    ctx.log "Running tess lint -Werror across mosaic/examples/sandbox/ and mods"
+    ctx.log "Running tess lint -W all -Werror across mosaic/examples/sandbox/ and mods"
     lintSubpackage ctx "examples/sandbox/package.tess" "examples/sandbox" null "mosaic sandbox lint check failed"
     lintSubpackage ctx "examples/sandbox/mods/gameplay/package.tess" "examples/sandbox/mods/gameplay" null "mosaic sandbox gameplay mod lint check failed"
     lintSubpackage ctx "examples/sandbox/mods/behavior/package.tess" "examples/sandbox/mods/behavior" "examples/sandbox/test/plugins/behavior_mod_v2.tess" "mosaic sandbox behavior mod lint check failed"

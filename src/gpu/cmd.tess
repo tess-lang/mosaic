@@ -40,6 +40,14 @@ public BoundPipeline = fun PC: Type -> Type.
         -> () with [/host/Interop].
             ~/ffi/vk/vkCmdDraw self.cmd_handle vertex_count instance_count first_vertex first_instance
 
+        dispatch = fun
+            self: Self
+            group_x: U32
+            group_y: U32
+            group_z: U32
+        -> () with [/host/Interop].
+            ~/ffi/vk/vkCmdDispatch self.cmd_handle group_x group_y group_z
+
 public CommandBuffer = newtype struct {
     .gpu: opt ptr 'C ~/gpu/gpu/Gpu = null
     .handle: ~/ffi/vk/VkCommandBuffer = null
@@ -174,10 +182,10 @@ public CommandBuffer = newtype struct {
     queueImageBarrier = fun
         self: ptr $R Self
         img: ~/gpu/image/Image
-        barrier: ~/ffi/vk/VkImageMemoryBarrier
-    -> () with [/mem/ReadWrite R, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
+        barrier: ptr $Rb ~/ffi/vk/VkImageMemoryBarrier
+    -> () with [/mem/ReadWrite R, /mem/Read Rb, /mem/ReadWrite 'C, /mem/Alloc 'C, /ctrl/Err].
         self.barrier_images.append img
-        self.barriers.append barrier
+        self.barriers.append barrier.*
 
     reset = fun self: ptr $R Self -> () with [
         /mem/ReadWrite R
@@ -418,6 +426,52 @@ public CommandBuffer = newtype struct {
 
         gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
 
+    ;;; Transition a color `Image` into `VK_IMAGE_LAYOUT_GENERAL` for compute storage read/write (`binding 2`).
+    transitionImageForStorage = fun self: ptr $R Self, image: ~/gpu/image/Image -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+
+        self.transitionImageLayoutRange
+            slot.state.handle
+            slot.state.layout
+            ~/ffi/vk/VK_IMAGE_LAYOUT_GENERAL
+            ~/ffi/vk/VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+            (~/ffi/vk/VK_ACCESS_MEMORY_READ_BIT bor ~/ffi/vk/VK_ACCESS_MEMORY_WRITE_BIT)
+            ~/ffi/vk/VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+            (~/ffi/vk/VK_ACCESS_SHADER_READ_BIT bor ~/ffi/vk/VK_ACCESS_SHADER_WRITE_BIT)
+            slot.mip_levels
+
+        gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_GENERAL
+
+    ;;; Transition a color `Image` into `VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL` for graphics/compute sampling (`binding 0`).
+    transitionImageForSampled = fun self: ptr $R Self, image: ~/gpu/image/Image -> () with [
+        /mem/Read R
+        /mem/ReadWrite 'C
+        /host/Interop
+        /ctrl/Err
+    ].
+        gpu = self.gpu orelse /ctrl/fail 'InvalidState "CommandBuffer uninitialized"
+        slot = gpu.images.getSlot image
+
+        when slot.state.layout == ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL. return
+
+        self.transitionImageLayoutRange
+            slot.state.handle
+            slot.state.layout
+            ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            ~/ffi/vk/VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+            (~/ffi/vk/VK_ACCESS_MEMORY_READ_BIT bor ~/ffi/vk/VK_ACCESS_MEMORY_WRITE_BIT)
+            (~/ffi/vk/VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT bor ~/ffi/vk/VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT)
+            ~/ffi/vk/VK_ACCESS_SHADER_READ_BIT
+            slot.mip_levels
+
+        gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+
     transitionImageLayoutRange = fun
         self: ptr $R Self
         image: ~/ffi/vk/VkImage
@@ -590,6 +644,97 @@ public CommandBuffer = newtype struct {
 
         body ()
 
+    ;;; Begin a dynamic rendering pass with 0..8 color attachments and optional depth target,
+    ;;; each specifying its own `LoadOp`, `StoreOp`, and clear value.
+    beginRenderingMrt = fun
+        self: ptr $R Self
+        color_attachments: ptr $RC slice ~/gpu/types/ColorAttachment
+        depth_attachment: opt ~/gpu/types/DepthAttachment
+        area: ~/ffi/vk/VkRect2D
+    -> () with [/mem/ReadWrite R, /mem/Read RC, /host/Interop, /ctrl/Err].
+        /ctrl/assert 'InvalidState (self.area == null). "beginRenderingMrt called while already rendering"
+
+        /ctrl/assert 'InvalidArgs (color_attachments.len <= ~/gpu/pipeline/max_color_attachments).
+            "beginRenderingMrt supports at most 8 color attachments"
+
+        self.flush ()
+
+        zero_att = /mem/zeroes ~/ffi/vk/VkRenderingAttachmentInfo
+        vk_colors = local [zero_att] ** 8
+        ci = local USize 0
+
+        while ci < color_attachments.len.
+            ca = color_attachments[ci]
+
+            vk_colors[ci] <- {
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+                .pNext = null
+                .imageView = ca.target.view
+                .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                .resolveMode = ~/ffi/vk/VK_RESOLVE_MODE_NONE
+                .resolveImageView = null
+                .resolveImageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+                .loadOp = ~/gpu/types/loadOpToVk ca.load_op
+                .storeOp = ~/gpu/types/storeOpToVk ca.store_op
+                .clearValue = ~/ffi/vk/VkClearValue{ .color = { .float32 = /math/vec4ToArray ca.clear_color } }
+            }
+
+            ci <- ci + 1
+
+        vk_depth = local zero_att
+        has_depth = local false
+
+        when depth_attachment is val da.
+            has_depth <- true
+
+            vk_depth <- {
+                .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO
+                .pNext = null
+                .imageView = da.target.view
+                .imageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                .resolveMode = ~/ffi/vk/VK_RESOLVE_MODE_NONE
+                .resolveImageView = null
+                .resolveImageLayout = ~/ffi/vk/VK_IMAGE_LAYOUT_UNDEFINED
+                .loadOp = ~/gpu/types/loadOpToVk da.load_op
+                .storeOp = ~/gpu/types/storeOpToVk da.store_op
+                .clearValue = ~/ffi/vk/VkClearValue{ .depthStencil = da.clear_depth.toVk () }
+            }
+
+        ri = local ~/ffi/vk/VkRenderingInfo{
+            .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_RENDERING_INFO
+            .pNext = null
+            .flags = 0
+            .renderArea = area
+            .layerCount = 1
+            .viewMask = 0
+            .colorAttachmentCount = /instr/castWrap U32 color_attachments.len
+            .pColorAttachments = if color_attachments.len > 0. /unsafe/eraseAction. /refl/bitCast (opt ptr 'C ~/ffi/vk/VkRenderingAttachmentInfo) @vk_colors else null
+            .pDepthAttachment = if has_depth. ~/util/asCPtr @vk_depth else null
+            .pStencilAttachment = null
+        }
+
+        ~/ffi/vk/vkCmdBeginRendering self.handle (~/util/asCPtr @ri)
+        self.area <- area
+
+    ;;; Scoped `defer`-backed multi-render-target (MRT) dynamic rendering block with per-attachment `LoadOp`/`StoreOp`.
+    withRenderingMrt = fun
+        self: ptr $R Self
+        color_attachments: ptr $RC slice ~/gpu/types/ColorAttachment
+        depth_attachment: opt ~/gpu/types/DepthAttachment
+        body: fun -> () with [/ctrl/Err, ...$Rest]
+    -> () with [/mem/ReadWrite R, /mem/Read RC, /mem/Read 'C, /host/Interop, /ctrl/Err, ...Rest].
+        extent = if color_attachments.len > 0.
+            color_attachments[0].target.extent
+        else match depth_attachment.
+            val da => da.target.extent
+            null => /ctrl/fail 'InvalidArgs "withRenderingMrt requires at least one color or depth attachment"
+
+        area = (~/gpu/types/Rect2D.fromExtent extent).toVk ()
+        self.beginRenderingMrt color_attachments depth_attachment area
+        defer (self.endRendering () catch ())
+
+        body ()
+
     getOffset = fun self: ptr $R Self -> /math/IVec2 with [/mem/Read R, /ctrl/Err].
         a = self.area orelse /ctrl/fail 'InvalidState "getOffset requires active render area"
         [a.offset.x, a.offset.y]
@@ -753,7 +898,7 @@ public CommandBuffer = newtype struct {
                 ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
                 eff_mips
 
-            post_barrier = ~/ffi/vk/VkImageMemoryBarrier{
+            post_barrier = local ~/ffi/vk/VkImageMemoryBarrier{
                 .sType = ~/ffi/vk/VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER
                 .pNext = null
                 .srcAccessMask = ~/ffi/vk/VK_ACCESS_TRANSFER_WRITE_BIT
@@ -773,7 +918,7 @@ public CommandBuffer = newtype struct {
                 }
             }
 
-            self.queueImageBarrier image post_barrier
+            self.queueImageBarrier image @post_barrier
             gpu.images.setLayout image ~/ffi/vk/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
 
         staging_vk = gpu.buffers.getHandle self.staging.managed_buffer

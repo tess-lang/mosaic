@@ -125,10 +125,12 @@ test mosaic_gltf_headless_vulkan_bda_greenman_skinning_and_plugin_host = fun -> 
 
             eye = cam.eyePosition ()
 
-            ren.beginFrame fid mg/GpuSceneUniform{
+            scene_u = local mg/GpuSceneUniform{
                 .view_proj = cam.viewProjMatrix 1.0
                 .camera_pos = [eye[0], eye[1], eye[2], 1.0]
             }
+
+            ren.beginFrame fid @scene_u
 
             ren.submitModel fid @model @animator /math/Mat4.identity
             /testing/expect. ren.frameDrawCount () >= 1

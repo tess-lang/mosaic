@@ -16,3 +16,8 @@ public ImageHandle = newtype U32 with
 public SamplerHandle = newtype U32 with
     fromIndex = fun idx: U32 -> Self. Self idx
     index = fun self: Self -> U32. U32 self
+
+;;; Strongly-typed bindless storage-image descriptor index (`U32` layout, binding 2).
+public StorageImageHandle = newtype U32 with
+    fromIndex = fun idx: U32 -> Self. Self idx
+    index = fun self: Self -> U32. U32 self

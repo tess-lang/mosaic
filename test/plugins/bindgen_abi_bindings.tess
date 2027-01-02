@@ -140,6 +140,8 @@ public verifyLayouts = fun -> () with [/ctrl/Err].
 public Guest = newtype struct {
     .bridge: WasmBridge
 } with
+    ;; Generated WasmBridge value constructor.
+    ;; tess-lint: allow(large_value_param)
     init = fun bridge: WasmBridge -> Self.
         { .bridge = bridge }
 

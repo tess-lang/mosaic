@@ -21,6 +21,7 @@ public Renderer2D = fun R: Region -> Type.
     } with
         ;;; Initialize `Renderer2D` directly from an inline `/gpu/ShaderBlob` (e.g. `~/render2d/shader/render2d_shader`)
         ;;; and a `/grout/asset/AssetServer` `.tesspack` sprite atlas manifest with RGBA pixel data.
+        ;; tess-lint: allow(large_value_param) -- by-value ShaderBlob preserves Shader <: ShaderBlob implicit coercion
         initFromInlineShader = fun
             gpu: ptr $RG ~/gpu/gpu/Gpu
             init_cmd: ptr $RC ~/gpu/cmd/CommandBuffer

@@ -15,6 +15,8 @@ public DeviceCandidate = struct {
 public RequiredFeatures = struct {
     .sampler_anisotropy: Bool = true
     .shader_int64: Bool = true
+    .shader_storage_image_read_without_format: Bool = true
+    .shader_storage_image_write_without_format: Bool = true
     .buffer_device_address: Bool = true
     .descriptor_indexing: Bool = true
     .runtime_descriptor_array: Bool = true
@@ -22,6 +24,8 @@ public RequiredFeatures = struct {
     .descriptor_binding_update_unused_while_pending: Bool = true
     .descriptor_binding_sampled_image_update_after_bind: Bool = true
     .shader_sampled_image_array_non_uniform_indexing: Bool = true
+    .descriptor_binding_storage_image_update_after_bind: Bool = true
+    .shader_storage_image_array_non_uniform_indexing: Bool = true
     .scalar_block_layout: Bool = true
     .dynamic_rendering: Bool = true
 }
@@ -216,6 +220,19 @@ public Instance = newtype struct {
 
         when req.sampler_anisotropy, f2.features.samplerAnisotropy != t. return false
         when req.shader_int64, f2.features.shaderInt64 != t. return false
+
+        when
+            req.shader_storage_image_read_without_format
+            f2.features.shaderStorageImageReadWithoutFormat != t
+        .
+            return false
+
+        when
+            req.shader_storage_image_write_without_format
+            f2.features.shaderStorageImageWriteWithoutFormat != t
+        .
+            return false
+
         when req.buffer_device_address, f12.bufferDeviceAddress != t. return false
         when req.descriptor_indexing, f12.descriptorIndexing != t. return false
         when req.runtime_descriptor_array, f12.runtimeDescriptorArray != t. return false
@@ -241,6 +258,18 @@ public Instance = newtype struct {
         when
             req.shader_sampled_image_array_non_uniform_indexing
             f12.shaderSampledImageArrayNonUniformIndexing != t
+        .
+            return false
+
+        when
+            req.descriptor_binding_storage_image_update_after_bind
+            f12.descriptorBindingStorageImageUpdateAfterBind != t
+        .
+            return false
+
+        when
+            req.shader_storage_image_array_non_uniform_indexing
+            f12.shaderStorageImageArrayNonUniformIndexing != t
         .
             return false
 

@@ -16,6 +16,7 @@ public Window = newtype struct {
 } with
     ;;; Pre-device initialization: creates the vendored GLFW 3.4 window via `/grout/window/GlfwWindow`
     ;;; and its `VkSurfaceKHR` before logical device creation.
+    ;; tess-lint: allow(large_value_param) -- public WindowConfig value API allows inline struct literals
     beginPreinit = fun
         inst: ptr $RI ~/gpu/inst/Instance
         config: ~/api/WindowConfig
@@ -85,6 +86,7 @@ public Window = newtype struct {
         (@self.grout_win).destroy ()
 
     ;;; Convenience one-shot initialization for windows created after `Gpu` already exists.
+    ;; tess-lint: allow(large_value_param) -- public WindowConfig value API allows inline struct literals
     init = fun
         gpu: ptr $RG ~/gpu/gpu/Gpu
         config: ~/api/WindowConfig

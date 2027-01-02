@@ -482,13 +482,13 @@ public VulkanAllocator = newtype struct {
     ;;; Initialize a `VulkanAllocator` for `device` using its cached physical-device properties.
     init = fun
         device: Vk/VkDevice
-        mem_props: Vk/VkPhysicalDeviceMemoryProperties
+        mem_props: ptr $Rm Vk/VkPhysicalDeviceMemoryProperties
         buffer_image_granularity: U64
         non_coherent_atom_size: U64
-    -> Self.
+    -> Self with [/mem/Read Rm].
         Self{
             .device = device
-            .mem_props = mem_props
+            .mem_props = mem_props.*
             .buffer_image_granularity = if buffer_image_granularity > 0. buffer_image_granularity else 1
             .non_coherent_atom_size = if non_coherent_atom_size > 0. non_coherent_atom_size else 1
         }

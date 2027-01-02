@@ -758,9 +758,9 @@ public GltfRenderer = newtype struct {
     beginFrame = fun
         self: ptr $Rs Self
         frame_id: FR/FrameId
-        scene: GT/GpuSceneUniform
-    -> () with [/mem/ReadWrite Rs, /mem/ReadWrite 'C, /ctrl/Err].
-        self.frame_ring.write frame_id scene
+        scene: ptr $Ru GT/GpuSceneUniform
+    -> () with [/mem/ReadWrite Rs, /mem/Read Ru, /mem/ReadWrite 'C, /ctrl/Err].
+        self.frame_ring.write frame_id scene.*
         self.batches.clear ()
         self.draw_meta.clear ()
         self.frame_draws <- 0
